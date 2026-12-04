@@ -27,14 +27,14 @@ type Config struct {
 }
 
 // New builds every cryptographic component from cfg, all sharing one
-// KeyManager. ctx bounds the KeyManager's secret watch, if the source
-// supports hot rotation, so it should live as long as the application.
+// KeyManager. It loads the secrets once, with ctx, and starts nothing:
+// [Services.Watch] follows a source that reports new secrets.
 func New(ctx context.Context, cfg Config, tel *telemetry.Telemetry) (Services, error) {
 	if cfg.Secrets == nil {
 		return Services{}, errs.NewConfigurationError("crypto.New", "a SecretSource is required", nil)
 	}
-	// Checked before the key manager starts its watch, which would outlive
-	// a failed New until ctx ends.
+	// Checked first, so that a wrong setting fails before the secrets are
+	// loaded.
 	if _, err := cfg.Password.withDefaults(); err != nil {
 		return Services{}, err
 	}

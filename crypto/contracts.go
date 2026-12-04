@@ -31,6 +31,17 @@ type Services struct {
 	AtRest     Encryptor
 }
 
+// Watch runs the secret watch of the key manager New built until ctx is
+// done; see [DefaultKeyManager.Watch]. With any other key manager it returns
+// nil at once.
+func (s Services) Watch(ctx context.Context) error {
+	km, ok := s.Keys.(*DefaultKeyManager)
+	if !ok {
+		return nil
+	}
+	return km.Watch(ctx)
+}
+
 type KeyPurpose string
 
 const (
@@ -325,9 +336,23 @@ type SecretSource interface {
 	Load(ctx context.Context) (secrets map[int]string, current int, err error)
 }
 
-// WatchableSecretSource is optional contract for sources that can poll secret updates.
-// The KeyManager checks if watching is implemented and falls back to basic SecretSource if not.
+// WatchableSecretSource is an optional contract for sources that report new
+// secrets while the process runs. [DefaultKeyManager.Watch] calls its Watch.
+// A key manager over a plain SecretSource keeps the secrets of its first load
+// until the process restarts.
 type WatchableSecretSource interface {
 	SecretSource
+
+	// Watch blocks until the context ends and leaves nothing running when it
+	// returns. It calls onUpdate each time it reads the source's state.
+	//
+	// Each call to onUpdate gives the full state, as Load returns it, and may
+	// repeat the last one. Watch makes one call at a time, in the order it
+	// learned of the states, and none after it returns.
+	//
+	// Watch returns nil when ctx is done. It returns an error only when it
+	// stops before that: at once when it can't watch, such as for a
+	// configuration error, or later when the source can no longer report
+	// changes. One failed load is not a reason to stop.
 	Watch(ctx context.Context, onUpdate func(secrets map[int]string, current int)) error
 }

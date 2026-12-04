@@ -90,7 +90,7 @@ A component that needs periodic work offers it this way, and leaves the schedule
 
 ### What is started can be stopped
 
-A goroutine a component does start ends with a context or has a `Close`. The goroutine `PollingWatcher.Watch` starts ends when its context is done. `DefaultMailer` starts its workers with the first background send, and `Close` waits for the queued messages.
+A goroutine a component does start ends with a context or has a `Close`. `PollingWatcher.Watch` starts none: it blocks until its context is done, so its caller runs it in a goroutine and can wait for it. `DefaultMailer` starts its workers with the first background send, and `Close` waits for the queued messages.
 
 A platform stops a process with `SIGTERM` and kills it some seconds later. Work that has no stop is cut off there.
 

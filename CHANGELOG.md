@@ -56,6 +56,7 @@ Tags are never moved or deleted after they are pushed.
 - The [Callers](docs/api/callers.md) page lists the permissions of the two-factor plugin: `two_factor:read`, `two_factor:manage`, and `user:reset_two_factor`.
 - `errs.CodeJWTTooLarge` (`token_too_large`). `crypto.VerifyJWT` and `JWTProvider.Verify` refuse a token over 64 KiB, or with a header over 8 KiB, with it, before any of the token is decoded.
 - `errs.CodeUnknownKeyVersion`, the code of the error the key manager returns for a key version it does not hold. A `crypto.KeyManager` of your own returns it too, so that an internal JWT naming such a version is a refused token.
+- `crypto.DefaultKeyManager.Watch` and `crypto.Services.Watch` follow a `WatchableSecretSource` until their context is done, and apply each new secret it reports. `engine.Boot` runs the watch, as before.
 
 ### Changed
 
@@ -64,6 +65,8 @@ Tags are never moved or deleted after they are pushed.
 - `VerifyJWT` and `JWTProvider.Verify` check the signature before they decode the claims. A token whose signature does not match is refused with `invalid_signature`, also when its claims are not a JSON object, which was `malformed_token`.
 - A header without `alg`, or with an `alg` or a `kid` that is not a string, is refused with `malformed_token`. A missing `alg` was `algorithm_mismatch`, and a `kid` that was not a string was read as no `kid`.
 - An internal JWT whose `kid` is not its key version as Behemoth writes it, such as `01`, `+1`, or a word, is refused with `unknown_signing_key`. A `kid` that was not a number was `malformed_token`, and `01` or `+1` was read as version 1.
+- `crypto.WatchableSecretSource.Watch` blocks until its context is done, and then returns nil. It calls `onUpdate` one call at a time, and never after it returns. It used to start a goroutine and return at once. A source of your own that still does that keeps working, but nothing can wait for its goroutine to end. `crypto.PollingWatcher.Watch` now blocks the same way.
+- `crypto.New` and `crypto.NewDefaultKeyManager` load the secrets once and start no watch. They used to start it, bound to the context they were given. A key manager you build yourself follows its source only while its `Watch` runs.
 
 ### Fixed
 

@@ -36,14 +36,17 @@ type derivedKeyCacheKey struct {
 }
 
 type DefaultKeyManager struct {
-	mu      sync.RWMutex
-	secrets map[int][]byte
-	current int
-	cache   map[derivedKeyCacheKey][]byte
-	cfg     KeyManagerConfig
-	tel     *telemetry.Telemetry
+	mu           sync.RWMutex
+	secrets      map[int][]byte
+	secretSource SecretSource
+	current      int
+	cache        map[derivedKeyCacheKey][]byte
+	cfg          KeyManagerConfig
+	tel          *telemetry.Telemetry
 }
 
+// NewDefaultKeyManager loads source once, with ctx, and returns a key manager over its secrets.
+// It doesn't start any watcher process: See [DefaultKeyManager.Watch].
 func NewDefaultKeyManager(ctx context.Context, cfg KeyManagerConfig, source SecretSource, tel *telemetry.Telemetry) (*DefaultKeyManager, error) {
 	tel = telemetry.OrDefault(tel).Named("crypto")
 	raw, current, err := source.Load(ctx)
@@ -56,19 +59,9 @@ func NewDefaultKeyManager(ctx context.Context, cfg KeyManagerConfig, source Secr
 		return nil, err
 	}
 
-	km, err := buildKeyManager(decoded, current, cfg, tel)
+	km, err := buildKeyManager(decoded, current, source, cfg, tel)
 	if err != nil {
 		return nil, err
-	}
-
-	if watchable, ok := source.(WatchableSecretSource); ok {
-		if err := watchable.Watch(ctx, km.applyUpdate); err != nil {
-			tel.Logger.Warn(ctx, "failed to start secret watch; rotation will require a restart", telemetry.ErrorFields(err))
-		} else {
-			tel.Logger.Info(ctx, "secret hot-rotation enabled", nil)
-		}
-	} else {
-		tel.Logger.Info(ctx, "secret source does not support hot rotation; rotation requires a restart", nil)
 	}
 
 	return km, nil
@@ -102,6 +95,27 @@ func (km *DefaultKeyManager) Versions() []int {
 	}
 	slices.Sort(versions)
 	return versions
+}
+
+// Watch follows the key manager's source until ctx is done, and applies each
+// new state it reports. It blocks, and returns nil once ctx is done. Over a
+// source that is not a [WatchableSecretSource] it returns nil immediately. When
+// the source's watch stops with an error, Watch logs a warning and returns
+// the error.
+func (km *DefaultKeyManager) Watch(ctx context.Context) error {
+	if watchable, ok := km.secretSource.(WatchableSecretSource); ok {
+		km.tel.Logger.Info(ctx, "secret hot-rotation enabled", nil)
+
+		// Watch is a blocking call
+		if err := watchable.Watch(ctx, km.applyUpdate); err != nil {
+			km.tel.Logger.Warn(ctx, "the secret watch stopped; rotation will require a restart", telemetry.ErrorFields(err))
+			return err
+		}
+	} else {
+		km.tel.Logger.Info(ctx, "secret source does not support hot rotation; rotation requires a restart", nil)
+	}
+
+	return nil
 }
 
 func decodeAndValidate(raw map[int]string, current int, cfg KeyManagerConfig) (map[int][]byte, error) {
@@ -264,17 +278,18 @@ func (km *DefaultKeyManager) RemoveVersion(version int) error {
 	return nil
 }
 
-func buildKeyManager(secrets map[int][]byte, current int, cfg KeyManagerConfig, tel *telemetry.Telemetry) (*DefaultKeyManager, error) {
+func buildKeyManager(secrets map[int][]byte, current int, source SecretSource, cfg KeyManagerConfig, tel *telemetry.Telemetry) (*DefaultKeyManager, error) {
 	if _, ok := secrets[current]; !ok {
 		return nil, errs.NewConfigurationError("KeyManager.Build",
 			fmt.Sprintf("current version %d missing after decode", current), nil) // defensive; decodeAndValidate already guarantees this
 	}
 
 	return &DefaultKeyManager{
-		secrets: secrets,
-		current: current,
-		cache:   make(map[derivedKeyCacheKey][]byte),
-		cfg:     cfg,
-		tel:     tel,
+		secrets:      secrets,
+		current:      current,
+		cache:        make(map[derivedKeyCacheKey][]byte),
+		secretSource: source,
+		cfg:          cfg,
+		tel:          tel,
 	}, nil
 }

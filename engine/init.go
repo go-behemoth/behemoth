@@ -356,6 +356,10 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		return nil, err
 	}
 
+	// The secret watch runs until ctx ends, as it did when crypto.New started
+	// it. The key manager logs a watch that stops.
+	go cryptoSuite.Watch(ctx)
+
 	// Registration phase
 	hookRegistry := dispatch.NewHookRegistry(app.Hooks)
 	for _, name := range order {

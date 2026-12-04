@@ -53,7 +53,13 @@ An update never removes a version: what was signed or sealed under an old versio
 
 `Current` reads the current version once, under the lock, and derives the key of that version. Reading it twice would let a rotation in between return one version's key with the other's number.
 
-`PollingWatcher` loads its source every interval in a goroutine that ends with the context `Watch` was given. A load that fails is skipped. An interval that is not positive is a configuration error, and nothing starts.
+`NewDefaultKeyManager` loads the source once and starts nothing. `DefaultKeyManager.Watch` runs the source's `Watch` with `applyUpdate`, and `Boot` runs it in a goroutine through `Services.Watch`. Over a source that can't be watched, it returns at once. When the source's watch stops with an error, it logs a warning and returns the error: rotation then needs a restart.
+
+`Watch` is not on the `KeyManager` interface. The hasher, the signers, and the encryptor take a `KeyManager` and never start a watch, and every `KeyManager` of an application would have to implement it. `Services.Watch` reaches the key manager `New` built with a type check instead.
+
+A watch calls `onUpdate` one call at a time, and never after it returns. `applyUpdate` sets the current version to the one the update names, so two calls that overlap could apply an older state after a newer one. It also records an audit event, by default a row in `audit_log`, so a call after the watch returned could come after the application closed its database.
+
+`PollingWatcher.Watch` loads its source every interval until its context is done, then returns nil. It starts no goroutine, so once it returns nothing loads anymore. A load that fails is skipped. An interval that is not positive is a configuration error, returned at once.
 
 ## Invariants
 
@@ -117,9 +123,15 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestRandomizerReadFailure` | same | a failed or short read of `crypto/rand` |
 | `TestPollingWatcherReportsEachLoad` | `crypto/polling_watcher_test.go` | each load is reported, a change within an interval |
 | `TestPollingWatcherSkipsAFailedLoad` | same | a failed load is not reported, the next good one is |
-| `TestPollingWatcherStopsWithItsContext` | same | no load after the context is done |
-| `TestPollingWatcherRefusesAnIntervalThatIsNotPositive` | same | a configuration error, and nothing polls |
+| `TestPollingWatcherReturnsWhenItsContextIsDone` | same | `Watch` blocks while its context is live, and returns nil once it is done |
+| `TestPollingWatcherEndsALoadInProgress` | same | a load that hangs ends with the context, `Watch` still returns nil, and the load is not reported |
+| `TestPollingWatcherRefusesAnIntervalThatIsNotPositive` | same | a configuration error, returned at once, and nothing polls |
 | `TestKeyManagerRotatesThroughAPollingWatcher` | same | a rotation is picked up and audited once, polls that find nothing new are not |
+| `TestKeyManagerWatchRunsTheSourcesWatch` | `crypto/watch_test.go` | the constructor starts no watch; `Watch` blocks while the source's watch runs, and returns nil after it once the context is done |
+| `TestKeyManagerWatchReturnsAtOnceOverAPlainSource` | same | over a source that can't be watched, `Watch` returns nil at once |
+| `TestKeyManagerWatchReturnsTheSourcesError` | same | the error of a source's watch that stops is returned, with one Warn line |
+| `TestServicesWatchRunsTheKeyManagersWatch` | same | `New` starts no watch; `Services.Watch` runs the key manager's watch until the context is done |
+| `TestServicesWatchReturnsAtOnceWithAnotherKeyManager` | same | with a key manager `New` did not build, `Services.Watch` returns nil at once |
 | `TestDefaultKeyManager_CurrentDuringRotation` | `crypto/key_manager_test.go` | the key and the version `Current` returns agree while rotations run; with `-race`, no unlocked read |
 | `TestDefaultKeyManager_UpdateThatChangesNothing` | same | an update that changes nothing is neither logged nor audited |
 | `TestDefaultKeyManager_RefusesANewSecretForAHeldVersion` | same | an update that changes a held version's secret is refused whole, with an Error line that does not carry the secret, also when it adds a version or moves the current one |

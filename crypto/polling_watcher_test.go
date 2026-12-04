@@ -87,12 +87,19 @@ func (u *updates) all() []update {
 	return append([]update(nil), u.got...)
 }
 
+// pollingWatch returns the Watch of a polling watcher that loads src every
+// interval and reports to onUpdate, ready for startWatch.
+func pollingWatch(src crypto.SecretSource, interval time.Duration, onUpdate func(map[int]string, int)) func(context.Context) error {
+	w := crypto.NewPollingWatcher(src, interval)
+	return func(ctx context.Context) error { return w.Watch(ctx, onUpdate) }
+}
+
 // The watcher loads its source every interval and reports each load, so a
 // change reaches the callback within an interval.
 func TestPollingWatcherReportsEachLoad(t *testing.T) {
 	src := newPollSource(map[int]string{1: secretV1}, 1)
 	var got updates
-	require.NoError(t, crypto.NewPollingWatcher(src, pollInterval).Watch(t.Context(), got.record))
+	watchUntilEnd(t, pollingWatch(src, pollInterval, got.record))
 
 	require.Eventually(t, func() bool { return len(got.all()) >= 3 }, 5*time.Second, pollInterval)
 	for _, u := range got.all() {
@@ -114,7 +121,7 @@ func TestPollingWatcherSkipsAFailedLoad(t *testing.T) {
 	src := newPollSource(nil, 0)
 	src.set(nil, 0, errors.New("vault sealed"))
 	var got updates
-	require.NoError(t, crypto.NewPollingWatcher(src, pollInterval).Watch(t.Context(), got.record))
+	watchUntilEnd(t, pollingWatch(src, pollInterval, got.record))
 
 	src.waitForLoads(t, 3)
 	assert.Empty(t, got.all(), "a failed load reaches nobody")
@@ -124,44 +131,72 @@ func TestPollingWatcherSkipsAFailedLoad(t *testing.T) {
 	assert.Equal(t, update{map[int]string{1: secretV1}, 1}, got.all()[0])
 }
 
-// The goroutine Watch starts ends when its context is done: the source is
-// no longer loaded.
-func TestPollingWatcherStopsWithItsContext(t *testing.T) {
+// Watch blocks while its context is live, and returns nil once it is done:
+// a context that ends is how a watch stops, not an error.
+func TestPollingWatcherReturnsWhenItsContextIsDone(t *testing.T) {
 	src := newPollSource(map[int]string{1: secretV1}, 1)
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	var got updates
-	require.NoError(t, crypto.NewPollingWatcher(src, pollInterval).Watch(ctx, got.record))
+	run := startWatch(ctx, pollingWatch(src, pollInterval, got.record))
+
 	src.waitForLoads(t, 2)
+	require.False(t, isClosed(run.done), "Watch returned while its context was live")
 
 	cancel()
-	time.Sleep(20 * pollInterval) // a tick already due may still load once
-	stopped := src.loadCount()
-	time.Sleep(50 * pollInterval)
-	assert.Equal(t, stopped, src.loadCount(), "no load after the context is done")
+	assert.NoError(t, run.wait(t))
 }
 
-// An interval that is not positive is a configuration error, and nothing
-// starts. A ticker would panic on it, in a goroutine, which no caller could
-// recover.
+// hangingSource is a SecretSource whose loads wait for their context to be
+// done, like loads from a backend that does not answer. It closes loading
+// when the first load starts.
+type hangingSource struct {
+	loading chan struct{}
+	once    sync.Once
+}
+
+func (s *hangingSource) Load(ctx context.Context) (map[int]string, int, error) {
+	s.once.Do(func() { close(s.loading) })
+	<-ctx.Done()
+	return nil, 0, ctx.Err()
+}
+
+// Watch gives its context to each load, so a load that hangs ends with the
+// context, and Watch still returns nil soon after. The load that ended is
+// not reported.
+func TestPollingWatcherEndsALoadInProgress(t *testing.T) {
+	src := &hangingSource{loading: make(chan struct{})}
+	ctx, cancel := context.WithCancel(t.Context())
+	var got updates
+	run := startWatch(ctx, pollingWatch(src, pollInterval, got.record))
+
+	waitClosed(t, src.loading, "no load started")
+	cancel()
+	assert.NoError(t, run.wait(t))
+	assert.Empty(t, got.all(), "a load that failed reaches nobody")
+}
+
+// An interval that is not positive is a configuration error: Watch returns
+// it at once and loads nothing. A ticker would panic on it, in the goroutine
+// that runs the watch, where nothing recovers it.
 func TestPollingWatcherRefusesAnIntervalThatIsNotPositive(t *testing.T) {
 	for _, interval := range []time.Duration{0, -time.Second} {
 		src := newPollSource(map[int]string{1: secretV1}, 1)
-		err := crypto.NewPollingWatcher(src, interval).Watch(t.Context(), func(map[int]string, int) {})
+		err := startWatch(t.Context(), pollingWatch(src, interval, func(map[int]string, int) {})).wait(t)
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "interval %s: %v", interval, err)
-		time.Sleep(10 * pollInterval)
 		assert.Zero(t, src.loadCount(), "interval %s: nothing polls", interval)
 	}
 }
 
-// A key manager over a polling watcher picks up a rotation within an
-// interval, and keeps the old version. A poll that finds the same secrets
-// is not a rotation: only the poll that found the new version is logged and
-// audited.
+// A key manager whose Watch runs over a polling watcher picks up a rotation
+// within an interval, and keeps the old version. A poll that finds the same
+// secrets is not a rotation: only the poll that found the new version is
+// logged and audited.
 func TestKeyManagerRotatesThroughAPollingWatcher(t *testing.T) {
 	src := newPollSource(map[int]string{1: secretV1}, 1)
 	tel, rec := telemetrytest.New()
 	km, err := crypto.NewDefaultKeyManager(t.Context(), crypto.KeyManagerConfig{}, crypto.NewPollingWatcher(src, pollInterval), tel)
 	require.NoError(t, err)
+	watchUntilEnd(t, km.Watch)
 	old, err := km.GetByVersion(crypto.KeyPurposeTokenHash, 1)
 	require.NoError(t, err)
 
