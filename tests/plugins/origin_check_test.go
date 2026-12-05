@@ -15,6 +15,7 @@ import (
 	"github.com/go-behemoth/behemoth/httpapi"
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -40,14 +41,17 @@ func bootRouter(t *testing.T, router httpapi.RouterConfig) (*core.AuthContext, m
 	mounted := mountedRoutes{}
 	app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(context.Background(), app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, context.Background(), app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
 		Router: router,
 		HTTP:   mounted,
 	})
-	return ac, mounted, err
+	if err != nil {
+		return nil, mounted, err
+	}
+	return inst.Auth, mounted, nil
 }
 
 // Boot puts the origin check in front of every route when the session token

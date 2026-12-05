@@ -58,7 +58,7 @@ The span names the host and not the URL. A query can hold a secret, and a path c
 
 ## How plugins get the client
 
-`Boot` validates `BootConfig.Outbound`, builds the client with `outbound.NewClient(cfg.Outbound, tel)`, and sets `AuthContext.HTTPClient` before the first `Init`. The field is never nil on an `AuthContext` that `Boot` returns.
+`Boot` validates `BootConfig.Outbound`, builds the client with `outbound.NewClient(cfg.Outbound, tel)`, and sets `AuthContext.HTTPClient` before the first `Init`. The field is never nil on an `AuthContext` that `Boot` builds.
 
 A plugin that calls out uses `ac.HTTPClient`, unless an option of its own names a client. It never builds an `http.Client{}` of its own: such a client has no timeout, follows redirects, and records no span.
 

@@ -1,11 +1,13 @@
 // Package engine assembles Behemoth. Prepare collects what the plugins declare:
 // hook points, token kinds, rate-limit rules, and tables. Boot builds the
-// services over a database and returns the AuthContext the application and
-// the plugins use.
+// services over a database and returns an Instance. Its Auth field is the
+// AuthContext the application and the plugins use, and its Close method
+// stops the background work Boot started.
 package engine
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"strings"
@@ -298,13 +300,16 @@ type IndexChecker interface {
 	CheckIndexes(ctx context.Context, tables []schema.Table) (warnings []string, err error)
 }
 
-// Boot turns a PreparedApp into a running AuthContext. db must have been
-// built with app.Resolver, otherwise application queries and migrations
-// disagree on physical table and column names.
+// Boot turns a PreparedApp into a running [Instance], whose Auth holds the
+// AuthContext. db must have been built with app.Resolver, otherwise
+// application queries and migrations disagree on physical table and column
+// names.
 //
-// ctx bounds long-lived background work Boot starts (e.g. the KeyManager's
-// secret watch), so it should live as long as the application.
-func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootConfig) (*core.AuthContext, error) {
+// ctx bounds Boot itself: the database checks and the first load of the
+// secrets. The work Boot starts, such as the secret watch, keeps ctx's
+// values but not its cancellation or its deadline: it runs until
+// [Instance.Close]. A Boot that fails calls Close itself before it returns.
+func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootConfig) (_ *Instance, err error) {
 	if app == nil {
 		return nil, errs.NewConfigurationError("Boot", "Boot requires the result of Prepare", nil)
 	}
@@ -355,10 +360,6 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	if err != nil {
 		return nil, err
 	}
-
-	// The secret watch runs until ctx ends, as it did when crypto.New started
-	// it. The key manager logs a watch that stops.
-	go cryptoSuite.Watch(ctx)
 
 	// Registration phase
 	hookRegistry := dispatch.NewHookRegistry(app.Hooks)
@@ -420,6 +421,21 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	if err := checkCookieAgainstBaseURL(cfg.Router.Carrier.WithDefaults(), cfg.Router.BaseURL); err != nil {
 		return nil, errs.NewConfigurationError("Boot", err.Error(), err)
 	}
+
+	mailer := messaging.NewMailer(cfg.Mail, tel)
+	sms := messaging.NewSMS(cfg.SMS, tel)
+	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
+	inst := &Instance{cancel: cancel, mail: mailer, sms: sms}
+
+	defer func() {
+		if err == nil {
+			return
+		}
+		if cerr := inst.Close(ctx); cerr != nil {
+			err = errors.Join(err, cerr)
+		}
+	}()
+
 	ac := &core.AuthContext{
 		DB:          db,
 		KV:          kv,
@@ -433,10 +449,12 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		HTTPClient: outbound.NewClient(cfg.Outbound, tel),
 		// The session manager applies the same defaults to the same value.
 		SessionConfig: cfg.Session.WithDefaults(),
-		Mailer:        messaging.NewMailer(cfg.Mail, tel),
-		SMS:           messaging.NewSMS(cfg.SMS, tel),
+		Mailer:        mailer,
+		SMS:           sms,
 		Public:        schema.NewPublicView(app.Schemas.All()), // the registry was frozen by Prepare
 	}
+	inst.Auth = ac
+
 	if err := dispatch.CheckDataHookPoints(app.Hooks); err != nil {
 		return nil, err
 	}
@@ -524,7 +542,10 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		}
 	}
 	logBootSummary(ctx, tel.Named("boot").Logger, order, len(router.Routes()), cfg)
-	return ac, nil
+	// Last, so that a Boot that fails has started no watch. The key manager
+	// logs a watch that stops, so its error is not needed here.
+	inst.running.Go(func() { _ = cryptoSuite.Watch(runCtx) })
+	return inst, nil
 }
 
 // checkCookieAgainstBaseURL reports a session cookie that can't work with

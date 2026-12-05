@@ -38,6 +38,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/go-behemoth/behemoth"
@@ -73,12 +75,13 @@ func main() {
 		log.Fatal(err)
 	}
 	mux := http.NewServeMux()
-	if _, err := engine.Boot(ctx, app, db, engine.BootConfig{
+	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 		Crypto:  cryptoCfg,
 		HTTP:    nethttp.New(mux),
 		Session: core.SessionConfig{ExpiresIn: 24 * time.Hour},
 		Router:  httpapi.RouterConfig{Carrier: httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader}},
-	}); err != nil {
+	})
+	if err != nil {
 		log.Fatal(err)
 	}
 
@@ -86,8 +89,25 @@ func main() {
 	if addr == "" {
 		addr = ":8080"
 	}
+
+	// 4. Serve until Ctrl-C, or the SIGTERM that docker compose down sends.
+	// The server finishes its requests, then Close stops what Boot started.
+	stopped, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	server := &http.Server{Addr: addr, Handler: mux}
+	go func() {
+		if err := server.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
 	log.Printf("listening on %s", addr)
-	log.Fatal(http.ListenAndServe(addr, mux))
+	<-stopped.Done()
+	stop() // from here, a second signal ends the process at once
+	if err := server.Shutdown(ctx); err != nil {
+		log.Print(err)
+	}
+	if err := inst.Close(ctx); err != nil {
+		log.Print(err)
+	}
 }
 
 // cryptoConfig reads the master secret (hex, at least 32 bytes) from

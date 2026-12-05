@@ -26,6 +26,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/magiclink"
 	dbschema "github.com/go-behemoth/behemoth/schema"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -43,7 +44,7 @@ func bootPasswords(t *testing.T, session core.SessionConfig, carrier httpapi.Tok
 	mounted := mountedRoutes{}
 	app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(context.Background(), app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, context.Background(), app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -52,7 +53,10 @@ func bootPasswords(t *testing.T, session core.SessionConfig, carrier httpapi.Tok
 		HTTP:    mounted,
 		Hooks:   hookFn,
 	})
-	return ac, mounted, err
+	if err != nil {
+		return nil, mounted, err
+	}
+	return inst.Auth, mounted, nil
 }
 
 // callHeaders invokes a mounted route the way call does, with request
@@ -381,7 +385,7 @@ ALTER TABLE users ADD COLUMN risk_note TEXT;`)
 	require.NoError(t, err)
 	// The adapter is built with the resolver, so it reads the contributed
 	// columns into the model.
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, app.Resolver), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, app.Resolver), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -389,7 +393,7 @@ ALTER TABLE users ADD COLUMN risk_note TEXT;`)
 		HTTP: mounted,
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { ac.Mailer.Close(context.Background()) })
+	ac := inst.Auth
 
 	// lastMail waits for a message of kind and returns the latest.
 	lastMail := func(kind core.MailKind) core.MailMessage {

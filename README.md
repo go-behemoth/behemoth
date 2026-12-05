@@ -55,7 +55,7 @@ Use one version for every Behemoth module in your `go.mod`.
 
 This quick start builds a server with email and password sign-in on PostgreSQL and `net/http`. You need Go 1.26 or later, Docker, and `openssl`.
 
-Setup has two steps. `Prepare` collects the declarations of your plugins and schema, with no database. `Boot` connects them to a database and a router.
+Setup has two steps. `Prepare` collects the declarations of your plugins and schema, with no database. `Boot` connects them to a database and a router, and returns an instance that you close when the server stops.
 
 1. Start PostgreSQL, and set the two variables the application reads:
 
@@ -141,6 +141,8 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
    	"log"
    	"net/http"
    	"os"
+   	"os/signal"
+   	"syscall"
    	"time"
 
    	"github.com/go-behemoth/behemoth/core"
@@ -172,7 +174,7 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
 
    	// 3. Runtime: sessions and the routes, on your own mux.
    	mux := http.NewServeMux()
-   	_, err = engine.Boot(ctx, app, db, engine.BootConfig{
+   	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
    		Crypto: crypto.Config{
    			// The master secret: 64 hex characters, from `openssl rand -hex 32`.
    			Secrets: crypto.StaticSecretSource{
@@ -191,7 +193,23 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
    		log.Fatal(err)
    	}
 
-   	log.Fatal(http.ListenAndServe(":8080", mux))
+   	// 4. Serve until Ctrl-C or SIGTERM. The server finishes its requests,
+   	// then Close stops what Boot started.
+   	stopped, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+   	server := &http.Server{Addr: ":8080", Handler: mux}
+   	go func() {
+   		if err := server.ListenAndServe(); err != http.ErrServerClosed {
+   			log.Fatal(err)
+   		}
+   	}()
+   	<-stopped.Done()
+   	stop() // from here, a second Ctrl-C ends the process at once
+   	if err := server.Shutdown(ctx); err != nil {
+   		log.Print(err)
+   	}
+   	if err := inst.Close(ctx); err != nil {
+   		log.Print(err)
+   	}
    }
    ```
 
@@ -219,7 +237,7 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
 
    The sign-up answers `201 Created` with the new user. The sign-in answers `200 OK` and carries the session token in the `Set-Auth-Token` header. A client sends it back as `Authorization: Bearer TOKEN`. Without the `Router` setting in `main.go`, the token travels in a cookie.
 
-7. Stop PostgreSQL when you are done: `docker rm -f behemoth-db`.
+7. Stop the server with Ctrl-C, and PostgreSQL when you are done: `docker rm -f behemoth-db`.
 
 To protect your own routes and read who is signed in, see [Sessions](./docs/api/sessions.md). To call the same flows from code, without a router, see [Email and password](./docs/api/emailpassword.md#call-the-flows-from-code).
 

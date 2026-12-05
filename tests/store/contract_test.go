@@ -443,7 +443,7 @@ func TestBootChecksMongoIndexes(t *testing.T) {
 	db := mongoAdapter.NewMongoAdapter(client, "boot", app.Resolver)
 	tel, rec := telemetrytest.New()
 	boot := func() error {
-		_, err := engine.Boot(ctx, app, db, engine.BootConfig{
+		_, err := testutils.Boot(t, ctx, app, db, engine.BootConfig{
 			Crypto: crypto.Config{
 				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("cd", 32)}, Current: 1},
 			},

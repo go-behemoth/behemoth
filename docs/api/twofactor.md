@@ -20,7 +20,7 @@ second := twofactor.New(twofactor.Options{
 
 app, err := engine.Prepare([]core.Plugin{passwords, second}, engine.PrepareConfig{})
 // ...
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Mail: core.MailConfig{Sender: mailSender}, // for the email method
 	// ...
 })

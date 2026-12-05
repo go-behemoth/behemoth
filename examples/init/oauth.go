@@ -89,11 +89,13 @@ func oauthToken(ctx context.Context, email, provider string) error {
 		return err
 	}
 	defer obs.shutdown(ctx)
-	ac, plugs, sqlDB, err := boot(ctx, nil, obs.tel)
+	inst, plugs, sqlDB, err := boot(ctx, nil, obs.tel)
 	if err != nil {
 		return err
 	}
 	defer sqlDB.Close()
+	defer inst.Close(ctx) // runs before sqlDB.Close: the instance stops first
+	ac := inst.Auth
 	if plugs.oauth == nil {
 		return errors.New("no provider is configured: set GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET, or see oauth.go")
 	}

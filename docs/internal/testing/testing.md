@@ -9,6 +9,7 @@ The code lives in:
 - `scripts/coverage_targets.txt`: the coverage target of each published package
 - `.github/codecov.yml`: what Codecov does with the uploaded profile
 - `tests/testutils/test_setup.go`: the database containers and their images
+- `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
 - `tests/plugins/faults_test.go`, `tests/plugins/plugin_contract_test.go`: the failure injection tests
 
 ---
@@ -22,7 +23,10 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/storage`, `tests/storage/migrations` | each storage adapter and migration driver against its database | Docker: PostgreSQL, MySQL, SQL Server, MongoDB, and Redis containers |
 | `tests/store` | the store, and the session and token managers | Docker for the store contract on every database; SQLite for the rest |
 | `tests/plugins` | the plugins, booted by `engine.Boot` over SQLite | nothing |
+| `tests/engine` | the `Instance` that `engine.Boot` returns: what `Close` stops and waits for, and how a `Boot` that fails stops what it started | nothing |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
+
+Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
 
 The container suites start the oldest release of each database that Behemoth supports ([`docs/api/supported-databases.md`](../../api/supported-databases.md)). A `BEHEMOTH_TEST_*_IMAGE` variable names another image.
 

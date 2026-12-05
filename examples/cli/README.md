@@ -8,7 +8,7 @@ The server and the command line start from the same function, `auth.Prepare`, so
 
 | File | Holds |
 | --- | --- |
-| `main.go` | The server: `Prepare`, `Boot`, and Behemoth's routes on a `net/http` mux. |
+| `main.go` | The server: `Prepare`, `Boot`, Behemoth's routes on a `net/http` mux, and a graceful shutdown. |
 | `auth/behemoth.go` | `Prepare`, `OpenDB`, and `MigrationBackend`, which the server and the command line share. |
 | `auth/schema.go` | The application's own schema: a `plan` column on `users`, and a `notes` table. |
 | `cmd/behemoth/main.go` | The command line, written by hand, for where there is no Go toolchain. |

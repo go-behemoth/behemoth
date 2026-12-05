@@ -7,14 +7,13 @@ It works like the [mail sender](mail.md), with a code where a mail has a link.
 ## The sender
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	SMS: core.SMSConfig{
 		Sender: core.SMSSenderFunc(func(ctx context.Context, msg core.SMSMessage) error {
 			return provider.Send(ctx, msg.To, textFor(msg.Kind, msg.Code))
 		}),
 	},
 })
-defer ac.SMS.Close(context.Background())
 ```
 
 | `SMSMessage` field | Content |
@@ -38,7 +37,7 @@ The sender and the queue behave as follows:
 - Your provider's API key belongs to your sender. It is not part of `SMSConfig`.
 - A plugin either waits for your sender or queues the message. The phone number plugin queues by default (`WaitForSend`).
 - The queue is in memory and does not retry, like the mailer's. If you need retries, use a sender that puts the message on your own queue.
-- Call `ac.SMS.Close(ctx)` at shutdown. Mail and SMS have separate queues.
+- Mail and SMS have separate queues. At shutdown, the instance's `Close` closes both, and waits for the messages still queued. See [Shut down](routers.md#shut-down).
 - Messages are counted in `behemoth.sms.sent`, by kind and result (`sent`, `error`, `dropped`).
 
 ## One-time codes

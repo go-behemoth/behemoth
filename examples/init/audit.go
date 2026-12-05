@@ -20,11 +20,13 @@ func audit(ctx context.Context, email string, limit int) error {
 		return err
 	}
 	defer obs.shutdown(ctx)
-	ac, _, sqlDB, err := boot(ctx, nil, obs.tel)
+	inst, _, sqlDB, err := boot(ctx, nil, obs.tel)
 	if err != nil {
 		return err
 	}
 	defer sqlDB.Close()
+	defer inst.Close(ctx) // runs before sqlDB.Close: the instance stops first
+	ac := inst.Auth
 
 	filter := telemetry.AuditFilter{Limit: limit}
 	if email != "" {

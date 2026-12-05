@@ -553,10 +553,11 @@ func TestBootWiresStoreToPluginHooks(t *testing.T) {
 	ctx := context.Background()
 	app, err := engine.Prepare([]core.Plugin{usernamePlugin{}}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(ctx, app, usersDB(t), engine.BootConfig{Crypto: crypto.Config{
+	inst, err := testutils.Boot(t, ctx, app, usersDB(t), engine.BootConfig{Crypto: crypto.Config{
 		Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 	}})
 	require.NoError(t, err)
+	ac := inst.Auth
 	require.NotNil(t, ac.Store)
 
 	u := &models.User{Email: "grace@example.com"}
@@ -584,7 +585,7 @@ func TestBootRegistersApplicationHooks(t *testing.T) {
 	var sawUsername any
 	rejected := errors.New("rejected by the application")
 	reject := false
-	ac, err := engine.Boot(ctx, app, usersDB(t), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, usersDB(t), engine.BootConfig{
 		Crypto: cryptoCfg,
 		Hooks: func(reg core.HookRegistry) error {
 			if err := reg.OnBefore(hooks.HookUserBeforeCreate, func(_ *core.HookContext, row behemoth.M) (behemoth.M, error) {
@@ -606,6 +607,7 @@ func TestBootRegistersApplicationHooks(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	u := &models.User{Email: "grace@example.com"}
 	require.NoError(t, ac.Store.CreateUser(ctx, u))
@@ -623,7 +625,7 @@ func TestBootRegistersApplicationHooks(t *testing.T) {
 	// A registration error is a boot error.
 	app, err = engine.Prepare(nil, engine.PrepareConfig{})
 	require.NoError(t, err)
-	_, err = engine.Boot(ctx, app, usersDB(t), engine.BootConfig{
+	_, err = testutils.Boot(t, ctx, app, usersDB(t), engine.BootConfig{
 		Crypto: cryptoCfg,
 		Hooks: func(reg core.HookRegistry) error {
 			return reg.OnBefore("no.such.point", func(_ *core.HookContext, p behemoth.M) (behemoth.M, error) { return p, nil }, nil)
@@ -651,7 +653,7 @@ func TestAppNameIsConfigurableAndChecked(t *testing.T) {
 
 	// The application asks to run before the plugin, which names it "shop".
 	var sawUsername any = "unset"
-	ac, err := engine.Boot(ctx, app, usersDB(t), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, usersDB(t), engine.BootConfig{
 		Crypto: cryptoCfg,
 		Hooks: func(reg core.HookRegistry) error {
 			return reg.OnBefore(hooks.HookUserBeforeCreate, func(_ *core.HookContext, row behemoth.M) (behemoth.M, error) {
@@ -661,6 +663,7 @@ func TestAppNameIsConfigurableAndChecked(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 	require.NoError(t, ac.Store.CreateUser(ctx, &models.User{Email: "grace@example.com"}))
 	assert.NotEqual(t, "grace", sawUsername, "the application's handler ran before the plugin's")
 
@@ -681,7 +684,7 @@ func TestSecondHandlerOnAPointIsRejected(t *testing.T) {
 	require.NoError(t, err)
 	pass := func(_ *core.HookContext, row behemoth.M) (behemoth.M, error) { return row, nil }
 
-	_, err = engine.Boot(ctx, app, usersDB(t), engine.BootConfig{
+	_, err = testutils.Boot(t, ctx, app, usersDB(t), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 		},
@@ -744,13 +747,14 @@ func TestDataHooksSeeTheRequestBeingHandled(t *testing.T) {
 	app, err := engine.Prepare([]core.Plugin{plugin}, engine.PrepareConfig{})
 	require.NoError(t, err)
 	driver := &capturingDriver{}
-	ac, err := engine.Boot(ctx, app, usersDB(t), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, usersDB(t), engine.BootConfig{
 		HTTP: driver,
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 	require.Len(t, driver.routes, 1)
 
 	// Called the way every adapter calls a route: a RequestContext built from
@@ -793,12 +797,12 @@ func TestBootChecksTheDatabaseHasTransactions(t *testing.T) {
 	require.NoError(t, err)
 
 	standalone := errs.NewConfigurationError("test", "standalone server", nil)
-	_, err = engine.Boot(ctx, app, noTransactionsDB{Database: usersDB(t), err: standalone}, cfg)
+	_, err = testutils.Boot(t, ctx, app, noTransactionsDB{Database: usersDB(t), err: standalone}, cfg)
 	require.Error(t, err)
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
 	assert.ErrorIs(t, err, standalone)
 
-	_, err = engine.Boot(ctx, app, noTransactionsDB{Database: usersDB(t)}, cfg)
+	_, err = testutils.Boot(t, ctx, app, noTransactionsDB{Database: usersDB(t)}, cfg)
 	assert.NoError(t, err, "a database whose check passes boots")
 }
 
@@ -1125,7 +1129,7 @@ func TestDeleteUserUnderBoot(t *testing.T) {
 	}
 	kv := &memoryKV{entries: map[string]string{}}
 	tel, rec := telemetrytest.New()
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(sqlDB, app.Resolver), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(sqlDB, app.Resolver), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 		},
@@ -1151,6 +1155,7 @@ func TestDeleteUserUnderBoot(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	u := &models.User{Email: "ada@example.com"}
 	require.NoError(t, ac.Store.CreateUser(ctx, u))
@@ -1203,7 +1208,7 @@ func TestDeletedUsersSessionStaysOutOfTheCache(t *testing.T) {
 	t.Cleanup(func() { sqlDB.Close() })
 	createTables(t, sqliteAdapter.NewSQLiteDriver(sqlDB, app.Resolver), app.Schemas.All())
 	kv := &interleavingKV{memoryKV: &memoryKV{}}
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(sqlDB, app.Resolver), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(sqlDB, app.Resolver), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 		},
@@ -1211,6 +1216,7 @@ func TestDeletedUsersSessionStaysOutOfTheCache(t *testing.T) {
 		KV:      kv,
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	u := &models.User{Email: "ada@example.com"}
 	require.NoError(t, ac.Store.CreateUser(ctx, u))
@@ -1279,7 +1285,7 @@ func TestSessionsChangedDuringTheirUsersDeletionStayOutOfTheCache(t *testing.T) 
 			app, err := engine.Prepare(nil, engine.PrepareConfig{})
 			require.NoError(t, err)
 			db := newPausingDB(contractBackends()[backend](t, app.Schemas.All(), app.Resolver))
-			ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+			inst, err := testutils.Boot(t, ctx, app, db, engine.BootConfig{
 				Crypto: crypto.Config{
 					Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 				},
@@ -1287,6 +1293,7 @@ func TestSessionsChangedDuringTheirUsersDeletionStayOutOfTheCache(t *testing.T) 
 				KV:      &memoryKV{},
 			})
 			require.NoError(t, err)
+			ac := inst.Auth
 
 			t.Run("a promotion", func(t *testing.T) {
 				u := &models.User{Email: "ada@example.com"}
@@ -1341,7 +1348,7 @@ func TestCommittedDataPointsUnderBoot(t *testing.T) {
 	require.NoError(t, err)
 
 	var seen []string
-	ac, err := engine.Boot(ctx, app, usersDB(t), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, usersDB(t), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 		},
@@ -1363,6 +1370,7 @@ func TestCommittedDataPointsUnderBoot(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	u := &models.User{Email: "ada@example.com"}
 	require.NoError(t, ac.Store.CreateUser(ctx, u), "an after-commit handler's error does not fail the write")

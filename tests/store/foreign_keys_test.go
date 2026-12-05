@@ -18,6 +18,7 @@ import (
 	gormAdapter "github.com/go-behemoth/behemoth/storage/adapters/gorm"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
@@ -80,7 +81,7 @@ func TestBootAndForeignKeys(t *testing.T) {
 		require.NoError(t, err)
 		createTables(t, sqliteAdapter.NewSQLiteDriver(db, app.Resolver), app.Schemas.All())
 		tel, rec := telemetrytest.New()
-		_, err = engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, app.Resolver), engine.BootConfig{
+		_, err = testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, app.Resolver), engine.BootConfig{
 			Crypto: crypto.Config{
 				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
 			},

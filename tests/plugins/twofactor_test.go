@@ -74,14 +74,11 @@ func tryBootTwoFactor(t *testing.T, opts twofactor.Options, configure func(*engi
 	if configure != nil {
 		configure(&cfg)
 	}
-	app.ac, err = engine.Boot(context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), cfg)
+	inst, err := testutils.Boot(t, context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), cfg)
 	if err != nil {
 		return nil, err
 	}
-	t.Cleanup(func() {
-		app.ac.Mailer.Close(context.Background())
-		app.ac.SMS.Close(context.Background())
-	})
+	app.ac = inst.Auth
 	return app, nil
 }
 

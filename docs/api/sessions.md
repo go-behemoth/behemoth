@@ -7,7 +7,7 @@ A sign-in creates a session and gives the client a token for it. The client send
 Two settings shape sessions. `BootConfig.Session` says how long a session lasts. `BootConfig.Router.Carrier` says how its token travels over HTTP, and sets the cookie's attributes. Every field of both is optional.
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Session: core.SessionConfig{ExpiresIn: 24 * time.Hour},
 	Router: httpapi.RouterConfig{
 		Carrier: httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader},
@@ -103,7 +103,7 @@ There is no combination with the body. A token is never read from a request's bo
 | Development over plain HTTP on a host other than `localhost` | `CookieInsecure: true` |
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Router: httpapi.RouterConfig{
 		BaseURL: "https://auth.example.com",
 		Carrier: httpapi.TokenCarrierConfig{
@@ -230,7 +230,7 @@ A browser attaches the session cookie to every request to your API, including on
 Configure the check with two fields of `BootConfig.Router`:
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Router: httpapi.RouterConfig{
 		BaseURL:        "https://auth.example.com",
 		TrustedOrigins: []string{"https://app.example.com"},

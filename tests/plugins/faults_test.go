@@ -224,7 +224,7 @@ func bootFaultApp(t *testing.T) *faultApp {
 	require.NoError(t, err)
 	testutils.MigrateApp(t, db, prepared)
 
-	app.ac, err = engine.Boot(context.Background(), prepared, faultyDB{Database: sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), f: app.faults}, engine.BootConfig{
+	inst, err := testutils.Boot(t, context.Background(), prepared, faultyDB{Database: sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), f: app.faults}, engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("5a", 32)}, Current: 1},
 			// The lowest cost Argon2id takes: the flows hash passwords many times.
@@ -237,10 +237,7 @@ func bootFaultApp(t *testing.T) *faultApp {
 		Hooks:   func(reg core.HookRegistry) error { return app.onEveryPoint(reg, prepared.Hooks.All()) },
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() {
-		app.ac.Mailer.Close(context.Background())
-		app.ac.SMS.Close(context.Background())
-	})
+	app.ac = inst.Auth
 	return app
 }
 

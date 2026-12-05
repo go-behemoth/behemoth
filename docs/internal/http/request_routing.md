@@ -20,18 +20,18 @@ Two guideline documents apply to anyone who adds or changes a route: [`../guidel
 `[Convention, important]` Behemoth never owns the HTTP server. The application creates its framework instance (`*gin.Engine`, `*echo.Echo`, `chi.Router`, `*http.ServeMux`, `*fiber.App`), registers its own routes on it, and hands it to `Boot` wrapped in an adapter:
 
 ```go
-engine := gin.New()
-engine.GET("/", ...) // the application's own routes
+ginEngine := gin.New()
+ginEngine.GET("/", ...) // the application's own routes
 
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: cryptoCfg,
 	Router: httpapi.RouterConfig{BasePath: "/api/auth"}, // optional; defaults shown
-	HTTP:   ginadapter.New(engine),
+	HTTP:   ginadapter.New(ginEngine),
 })
-engine.Run(addr)
+ginEngine.Run(addr)
 ```
 
-Behemoth adds its routes to that instance and touches nothing else on it: no `engine.Use()`, no 404 handler, no server settings. `BootConfig.HTTP == nil` builds and conflict-checks the route table without mounting it (workers, CLIs that boot but don't serve), so a routing misconfiguration fails `Boot` the same way in every process.
+Behemoth adds its routes to that instance and touches nothing else on it: no `ginEngine.Use()`, no 404 handler, no server settings. `BootConfig.HTTP == nil` builds and conflict-checks the route table without mounting it (workers, CLIs that boot but don't serve), so a routing misconfiguration fails `Boot` the same way in every process.
 
 `[Question, resolved]` "Should adapters register themselves through a blank import (`_ ".../adapters/gin"`) and a global driver registry, like `database/sql`?" No. A `database/sql` driver is a stateless factory and the caller still names it (`sql.Open("postgres", ...)`); a framework driver needs the application's own instance, which a self-registering `init()` cannot reach. A registry would force either an adapter-owned engine handed back as `any`, or a `(name string, engine any)` pair. That is no shorter for the user, it is untyped, and it adds global state shared by every app in the process (including parallel tests). Passing the driver value in `BootConfig.HTTP` is the same one line, type-checked.
 

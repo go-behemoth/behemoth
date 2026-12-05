@@ -88,7 +88,7 @@ type SMSConfig struct {
 // that must not show the provider's latency in its response time uses
 // SendAsync.
 //
-// AuthContext.SMS is never nil on an AuthContext Boot returns.
+// AuthContext.SMS is never nil on the AuthContext Boot builds.
 type SMS interface {
 	// Configured reports whether a sender was given.
 	Configured() bool
@@ -99,6 +99,6 @@ type SMS interface {
 	// memory, as the mailer's is.
 	SendAsync(ctx context.Context, msg SMSMessage) error
 	// Close stops accepting background sends and waits for the queued ones
-	// to finish, or for ctx to end. The application calls it at shutdown.
+	// to finish, or for ctx to end. engine.Instance.Close calls it at shutdown.
 	Close(ctx context.Context) error
 }

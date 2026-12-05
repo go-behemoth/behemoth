@@ -7,6 +7,8 @@ import (
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"github.com/go-behemoth/behemoth/core"
@@ -38,7 +40,7 @@ func main() {
 
 	// 3. Runtime: sessions and the routes, on your own mux.
 	mux := http.NewServeMux()
-	_, err = engine.Boot(ctx, app, db, engine.BootConfig{
+	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 		Crypto: crypto.Config{
 			// The master secret: 64 hex characters, from `openssl rand -hex 32`.
 			Secrets: crypto.StaticSecretSource{
@@ -57,5 +59,21 @@ func main() {
 		log.Fatal(err)
 	}
 
-	log.Fatal(http.ListenAndServe(":8080", mux))
+	// 4. Serve until Ctrl-C or SIGTERM. The server finishes its requests,
+	// then Close stops what Boot started.
+	stopped, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	server := &http.Server{Addr: ":8080", Handler: mux}
+	go func() {
+		if err := server.ListenAndServe(); err != http.ErrServerClosed {
+			log.Fatal(err)
+		}
+	}()
+	<-stopped.Done()
+	stop() // from here, a second Ctrl-C ends the process at once
+	if err := server.Shutdown(ctx); err != nil {
+		log.Print(err)
+	}
+	if err := inst.Close(ctx); err != nil {
+		log.Print(err)
+	}
 }

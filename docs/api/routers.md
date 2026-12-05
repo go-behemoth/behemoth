@@ -19,7 +19,7 @@ The framework adapters are separate modules, so your application downloads Gin o
 Every adapter has one function, `New`, and its result goes into `BootConfig.HTTP`:
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: cryptoCfg,
 	Router: httpapi.RouterConfig{BasePath: "/api/auth"}, // optional; the default is shown
 	HTTP:   nethttp.New(mux),
@@ -32,6 +32,51 @@ These hold for all of them:
 - Register your own routes before `Boot`. If one of them is the same route as one of Behemoth's, `Boot` returns an error and your route is left as it was.
 - With `HTTP` left nil, `Boot` builds and checks the routes without serving them. Use that in a worker or a CLI.
 
+## Shut down
+
+`Boot` returns an `*engine.Instance`. Its `Auth` field is the `*core.AuthContext`, which the examples in these pages call `ac`. Plugins receive the same value in `Init`. Its `Close` method stops what `Boot` started: the secret watch, and the queues that send mail and text messages in the background. `Close` returns when all of it has stopped and the queued messages are sent, or when its context ends. Its error names what did not finish, such as `mail queue: context deadline exceeded`.
+
+`Close` leaves alone what you gave `Boot`, such as your router, your database, and your telemetry. Stop things in this order:
+
+1. Your HTTP server, so that the requests still running finish while the queues still take their messages.
+2. The instance, with `Close`.
+3. Your telemetry, then your database.
+
+```go
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
+	Crypto: cryptoCfg,
+	HTTP:   nethttp.New(mux),
+})
+if err != nil {
+	log.Fatal(err)
+}
+
+stopped, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+defer stop()
+server := &http.Server{Addr: ":8080", Handler: mux}
+go func() {
+	if err := server.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}()
+<-stopped.Done()
+
+// The shutdown gets ten seconds, from a context the signal did not end.
+shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+if err := server.Shutdown(shutdownCtx); err != nil {
+	log.Print(err)
+}
+if err := inst.Close(shutdownCtx); err != nil {
+	log.Print(err)
+}
+// Then flush your telemetry, and close your database.
+```
+
+The context you give `Boot` bounds `Boot` alone: the database checks and the first load of the secrets. What `Boot` starts keeps the values of that context, but not its deadline or its cancellation, and runs until `Close`. So you can give `Boot` a context with a timeout. When `Boot` fails, it stops what it started before it returns, and there is no instance to close.
+
+[examples/quickstart](../../examples/quickstart) is a complete server that stops this way.
+
 ## net/http
 
 ```go
@@ -40,7 +85,7 @@ import "github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
 mux := http.NewServeMux()
 mux.HandleFunc("GET /{$}", home) // your own routes
 
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: cryptoCfg,
 	HTTP:   nethttp.New(mux),
 })
@@ -86,7 +131,7 @@ Give Behemoth a mux of its own and register that mux, wrapped, on yours:
 ```go
 authMux := http.NewServeMux()
 
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: cryptoCfg,
 	HTTP:   nethttp.New(authMux),
 })
@@ -111,7 +156,7 @@ import (
 fiberApp := fiber.New()
 fiberApp.Get("/", home) // your own routes
 
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: cryptoCfg,
 	HTTP:   fiberadapter.New(fiberApp),
 })
@@ -158,8 +203,8 @@ Fiber differs from the `net/http` routers in a few ways that reach your hooks an
 ```go
 import ginadapter "github.com/go-behemoth/behemoth/plugins/adapters/gin"
 
-engine := gin.New()
-// HTTP: ginadapter.New(engine)
+ginEngine := gin.New()
+// HTTP: ginadapter.New(ginEngine)
 ```
 
 ```go
@@ -181,7 +226,7 @@ The Echo adapter returns an error for a route that your Echo instance already ha
 The Gin and chi adapters also take a group. Behemoth's routes then sit behind the group's prefix and its middleware:
 
 ```go
-auth := engine.Group("", logRequests)
+auth := ginEngine.Group("", logRequests)
 // HTTP: ginadapter.New(auth)
 ```
 

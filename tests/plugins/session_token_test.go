@@ -25,6 +25,7 @@ import (
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,11 +77,11 @@ func bootSessionTokens(t *testing.T, jwtCfg crypto.JWTConfig, hookFn func(reg co
 	for _, fn := range configure {
 		fn(&cfg)
 	}
-	app.ac, err = engine.Boot(ctx, prepared, sqliteAdapter.NewSQLiteAdapter(db, nil), cfg)
+	inst, err := testutils.Boot(t, ctx, prepared, sqliteAdapter.NewSQLiteAdapter(db, nil), cfg)
 	if err != nil {
 		return nil, err
 	}
-	t.Cleanup(func() { app.ac.Mailer.Close(context.Background()) })
+	app.ac = inst.Auth
 
 	app.user = &models.User{Email: "ada@example.com"}
 	require.NoError(t, app.ac.Store.CreateUser(ctx, app.user))

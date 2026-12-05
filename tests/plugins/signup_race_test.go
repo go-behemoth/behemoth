@@ -20,6 +20,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
 	"github.com/go-behemoth/behemoth/plugins/username"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -123,7 +124,7 @@ func bootRace(t *testing.T, withUsernames bool, hookFn func(reg core.HookRegistr
 	prepared, err := engine.Prepare(plugins, engine.PrepareConfig{})
 	require.NoError(t, err)
 	app.db = &lookupGap{Database: sqliteAdapter.NewSQLiteAdapter(sqlDB, prepared.Resolver)}
-	app.ac, err = engine.Boot(context.Background(), prepared, app.db, engine.BootConfig{
+	inst, err := testutils.Boot(t, context.Background(), prepared, app.db, engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -131,6 +132,7 @@ func bootRace(t *testing.T, withUsernames bool, hookFn func(reg core.HookRegistr
 		Hooks:  hookFn,
 	})
 	require.NoError(t, err)
+	app.ac = inst.Auth
 	return app
 }
 

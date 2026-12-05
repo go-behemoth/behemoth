@@ -186,7 +186,7 @@ There are two places to get one, and both run during `Boot`.
 An application registers its handlers with `BootConfig.Hooks`. No plugin is needed:
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: cryptoCfg,
 	Hooks: func(reg core.HookRegistry) error {
 		return reg.OnBefore(hooks.HookUserBeforeCreate, requireCompanyEmail, nil)
@@ -560,7 +560,7 @@ Published entries follow these rules:
 Every rule, behemoth's and the plugins', route and hook, has a name. `BootConfig.RateLimit` changes a rule's limit, or turns the rule off, by that name:
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	RateLimit: core.RateLimitConfig{
 		Limits: map[string]core.Limit{
 			engine.RuleSignInAddress: {Max: 20, Window: time.Minute},

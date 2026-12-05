@@ -5,7 +5,7 @@ Some plugins have to send a message: a sign-in link, a link that confirms an add
 ## Setup
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Mail: core.MailConfig{
 		Sender: core.MailSenderFunc(func(ctx context.Context, msg core.MailMessage) error {
 			return mailQueue.Enqueue(ctx, msg.To, subjectFor(msg.Kind), msg.URL)
@@ -13,7 +13,6 @@ ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	},
 	// ...
 })
-defer ac.Mailer.Close(context.Background())
 ```
 
 `Sender` is a `core.MailSender`, an interface with one method, `Send(ctx, msg) error`. `core.MailSenderFunc` turns a function into one. Return an error when the message was not delivered or handed off.
@@ -71,8 +70,8 @@ Background sends run on a small pool inside Behemoth:
 
 Background sends behave as follows:
 
-- **The queue is in memory and does not retry.** A message that fails is gone, and messages still waiting are lost if the process stops without `Close`. If you need retries or durability, use a sender that puts the message on your own queue. It then returns quickly in both modes.
-- **Call `ac.Mailer.Close(ctx)` at shutdown.** It stops accepting messages and waits for the queued ones, or for `ctx` to end.
+- **The queue is in memory and does not retry.** A message that fails is gone, and messages still waiting are lost if the process stops without closing the instance. If you need retries or durability, use a sender that puts the message on your own queue. It then returns quickly in both modes.
+- **Close the instance at shutdown.** `Close` on the `*engine.Instance` that `Boot` returns stops the queue from taking messages, and waits for the queued ones or for its context to end. Call it after your HTTP server has stopped: a message queued after it is refused. See [Shut down](routers.md#shut-down).
 - **A background send does not see the request's cancellation.** It keeps the context's values, such as the request ID in its log lines, and runs under `SendTimeout`.
 - **The workers start with the first background send.** A process that never sends starts none.
 

@@ -53,7 +53,7 @@ An update never removes a version: what was signed or sealed under an old versio
 
 `Current` reads the current version once, under the lock, and derives the key of that version. Reading it twice would let a rotation in between return one version's key with the other's number.
 
-`NewDefaultKeyManager` loads the source once and starts nothing. `DefaultKeyManager.Watch` runs the source's `Watch` with `applyUpdate`, and `Boot` runs it in a goroutine through `Services.Watch`. Over a source that can't be watched, it returns at once. When the source's watch stops with an error, it logs a warning and returns the error: rotation then needs a restart.
+`NewDefaultKeyManager` loads the source once and starts nothing. `DefaultKeyManager.Watch` runs the source's `Watch` with `applyUpdate`, and `Boot` runs it in a goroutine through `Services.Watch`, until `Instance.Close`. Over a source that can't be watched, it returns at once. When the source's watch stops with an error, it logs a warning and returns the error: rotation then needs a restart.
 
 `Watch` is not on the `KeyManager` interface. The hasher, the signers, and the encryptor take a `KeyManager` and never start a watch, and every `KeyManager` of an application would have to implement it. `Services.Watch` reaches the key manager `New` built with a type check instead.
 

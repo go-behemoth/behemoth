@@ -13,7 +13,7 @@ plugin := emailpassword.New(emailpassword.Options{})
 
 app, err := engine.Prepare([]core.Plugin{plugin}, engine.PrepareConfig{})
 // ...
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{ /* ... */ })
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{ /* ... */ })
 ```
 
 The plugin's name is `emailpassword` (`emailpassword.PluginName`). Use it in `PluginMeta.Dependencies` to build on the plugin, and in `HookOptions.Before`/`After` to order a handler around it.
@@ -57,7 +57,7 @@ plugin := emailpassword.New(emailpassword.Options{
 Sign-up, sign-in, and the password reset each hash a password. A sign-in for an unknown email hashes one too, so that its answer takes as long as a wrong password's. A hash with `crypto.DefaultParams` holds 64 MiB of memory while it runs. `crypto.Config.PasswordLimit` bounds how many hashes run at once in the process, so a burst of requests waits for the hasher instead of exhausting the process's memory:
 
 ```go
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: crypto.Config{
 		Secrets: SECRET_SOURCE,
 		PasswordLimit: crypto.PasswordLimit{
@@ -277,7 +277,7 @@ plugin := emailpassword.New(emailpassword.Options{
 	},
 })
 
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Mail: core.MailConfig{
 		Sender: core.MailSenderFunc(func(ctx context.Context, msg core.MailMessage) error {
 			return mailQueue.Enqueue(ctx, msg.To, subjectFor(msg.Kind), msg.URL)

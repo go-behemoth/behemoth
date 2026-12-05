@@ -31,6 +31,7 @@ import (
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -353,7 +354,7 @@ func TestEmailPasswordThroughPrepareAndBoot(t *testing.T) {
 			return nil
 		}
 	}
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -372,6 +373,7 @@ func TestEmailPasswordThroughPrepareAndBoot(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	routes := map[string]httpapi.Route{}
 	for _, r := range p.Routes() {
@@ -438,7 +440,7 @@ func TestEmailPasswordSignUpReturnsADataHooksVeto(t *testing.T) {
 
 	veto := errs.NewInvalidInputError("test", "user", "this email domain is not allowed", nil)
 	var failures []core.FailureReason
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -462,6 +464,7 @@ func TestEmailPasswordSignUpReturnsADataHooksVeto(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	var signUp httpapi.Route
 	for _, r := range p.Routes() {
@@ -541,7 +544,7 @@ func TestEmailPasswordFlowsShareValuesAndRunWithoutARequest(t *testing.T) {
 	}
 	after := func(hctx *core.HookContext, _ any) error { record(hctx); return nil }
 
-	_, err = engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	_, err = testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -729,7 +732,7 @@ func TestSignInRouteIsRateLimited(t *testing.T) {
 	mounted := mountedRoutes{}
 	app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -739,6 +742,7 @@ func TestSignInRouteIsRateLimited(t *testing.T) {
 		HTTP:      mounted,
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	signIn := mounted["/api/auth/sign-in/email"]
 	require.NotNil(t, signIn.Handler)
@@ -816,7 +820,7 @@ func TestSignInLimitsHoldForEveryTransport(t *testing.T) {
 		p := emailpassword.New(emailpassword.Options{})
 		app, err := engine.Prepare([]core.Plugin{p}, engine.PrepareConfig{})
 		require.NoError(t, err)
-		_, err = engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+		_, err = testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 			Crypto: crypto.Config{
 				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 			},
@@ -920,7 +924,7 @@ CREATE TABLE tokens (
 	p := emailpassword.New(emailpassword.Options{})
 	app, err := engine.Prepare([]core.Plugin{p, limitsPlugin{}}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -938,6 +942,7 @@ CREATE TABLE tokens (
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 	limited := func(err error) bool { return errs.IsCategory(err, errs.CategoryRateLimited) }
 
 	// Sign-up: one per email, counted on the normalized form.
@@ -1066,7 +1071,7 @@ func TestEmailPasswordLogging(t *testing.T) {
 	p := emailpassword.New(emailpassword.Options{})
 	app, err := engine.Prepare([]core.Plugin{p}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil).WithLogger(tel.Logger), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil).WithLogger(tel.Logger), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -1076,6 +1081,7 @@ func TestEmailPasswordLogging(t *testing.T) {
 		HTTP:      mounted,
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	find := func(level slog.Level, component string) []telemetrytest.LogEntry {
 		var out []telemetrytest.LogEntry
@@ -1163,7 +1169,7 @@ func TestSessionCheckThroughTheRouter(t *testing.T) {
 	mounted := mountedRoutes{}
 	app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -1173,6 +1179,7 @@ func TestSessionCheckThroughTheRouter(t *testing.T) {
 		HTTP:      mounted,
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	require.Equal(t, http.StatusCreated,
 		call(t, ac, mounted["/api/auth/sign-up/email"], `{"email":"ada@example.com","password":"my-primus-stove"}`).Code)
@@ -1238,7 +1245,7 @@ func bootedPlugin(t *testing.T, tel *telemetry.Telemetry, appHooks func(reg core
 	p := emailpassword.New(emailpassword.Options{})
 	app, err := engine.Prepare([]core.Plugin{p}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	ac, err := engine.Boot(context.Background(), app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+	inst, err := testutils.Boot(t, context.Background(), app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -1248,6 +1255,7 @@ func bootedPlugin(t *testing.T, tel *telemetry.Telemetry, appHooks func(reg core
 		Hooks:     appHooks,
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 	// Each route as the router runs it, without the router's other stages:
 	// the authentication stage, then the route's middlewares.
 	stage := httpapi.AuthenticateRequests(ac.Authenticator, headerCarrier, nil)

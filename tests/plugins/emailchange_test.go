@@ -22,6 +22,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
 	"github.com/go-behemoth/behemoth/plugins/emailverification"
 	"github.com/go-behemoth/behemoth/telemetry"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -575,7 +576,7 @@ func TestEmailChangeIsOptIn(t *testing.T) {
 		opts.LinkURL = "https://app.example.com/verify"
 		prepared, err := engine.Prepare([]core.Plugin{emailverification.New(opts)}, engine.PrepareConfig{})
 		require.NoError(t, err, name)
-		_, err = engine.Boot(ctx, prepared, app.ac.DB, engine.BootConfig{
+		_, err = testutils.Boot(t, ctx, prepared, app.ac.DB, engine.BootConfig{
 			Crypto: crypto.Config{
 				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 			},

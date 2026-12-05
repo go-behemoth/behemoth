@@ -24,6 +24,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/oauth"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	"github.com/go-behemoth/behemoth/store"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/go-behemoth/behemoth/utils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -166,11 +167,11 @@ func bootOAuth(t *testing.T, opts oauth.Options, hookFn func(reg core.HookRegist
 	for _, fn := range configure {
 		fn(&cfg)
 	}
-	app.ac, err = engine.Boot(ctx, prepared, sqliteAdapter.NewSQLiteAdapter(db, nil), cfg)
+	inst, err := testutils.Boot(t, ctx, prepared, sqliteAdapter.NewSQLiteAdapter(db, nil), cfg)
 	if err != nil {
 		return nil, err
 	}
-	t.Cleanup(func() { app.ac.Mailer.Close(context.Background()) })
+	app.ac = inst.Auth
 	return app, nil
 }
 

@@ -23,6 +23,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
 	"github.com/go-behemoth/behemoth/plugins/phonenumber"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -96,7 +97,7 @@ func bootPhones(t *testing.T, opts phonenumber.Options, hookFn func(reg core.Hoo
 	app.phones = phonenumber.New(app.passwords, opts)
 	prepared, err := engine.Prepare([]core.Plugin{app.passwords, app.phones}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	app.ac, err = engine.Boot(context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
+	inst, err := testutils.Boot(t, context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
@@ -106,7 +107,7 @@ func bootPhones(t *testing.T, opts phonenumber.Options, hookFn func(reg core.Hoo
 		Hooks:  hookFn,
 	})
 	require.NoError(t, err)
-	t.Cleanup(func() { app.ac.SMS.Close(context.Background()) })
+	app.ac = inst.Auth
 	return app
 }
 
@@ -761,7 +762,7 @@ func TestPhoneNumberOptionsAndWiring(t *testing.T) {
 	require.NoError(t, err)
 	prepared, err := engine.Prepare([]core.Plugin{passwords, phonenumber.New(passwords, phonenumber.Options{})}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	_, err = engine.Boot(ctx, prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
+	_, err = testutils.Boot(t, ctx, prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},

@@ -29,7 +29,7 @@ verification := emailverification.New(emailverification.Options{
 
 app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{}), verification}, engine.PrepareConfig{})
 // ...
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Mail: core.MailConfig{Sender: sender}, // see Mail
 	// ...
 })

@@ -38,7 +38,7 @@ db := mongoAdapter.NewMongoAdapter(client, "auth", app.Resolver)
 if err := db.EnsureIndexes(ctx, app.Schemas.All()); err != nil {
 	return err
 }
-ac, err := engine.Boot(ctx, app, db, bootCfg) // calls db.CheckIndexes
+inst, err := engine.Boot(ctx, app, db, bootCfg) // calls db.CheckIndexes
 ```
 
 `app.Schemas.All()` is every declared table with the contributions of other declarers merged in, so an index a plugin adds with `ExtendIndex` and a unique column it adds with `ExtendColumn` are covered without the application listing them.

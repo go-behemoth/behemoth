@@ -18,7 +18,7 @@ if err := db.EnsureIndexes(ctx, app.Schemas.All()); err != nil {
 	return err
 }
 
-ac, err := engine.Boot(ctx, app, db, bootCfg)
+inst, err := engine.Boot(ctx, app, db, bootCfg)
 ```
 
 Two things are required, and `Boot` checks both:

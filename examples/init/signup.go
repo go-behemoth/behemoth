@@ -24,11 +24,12 @@ func signup(ctx context.Context, email, password, invite string) error {
 		return err
 	}
 	defer obs.shutdown(ctx) // a short-lived command has to flush before it exits
-	_, plugs, sqlDB, err := boot(ctx, nil, obs.tel)
+	inst, plugs, sqlDB, err := boot(ctx, nil, obs.tel)
 	if err != nil {
 		return err
 	}
 	defer sqlDB.Close()
+	defer inst.Close(ctx) // runs before sqlDB.Close: the instance stops first
 
 	ctx = identity.WithCaller(ctx, identity.System("example-signup"))
 	input := behemoth.M{"email": email, "password": password}

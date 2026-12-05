@@ -22,7 +22,7 @@ tel := telemetry.New(
 	nil, // metrics: none
 )
 
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto:    cryptoCfg,
 	Telemetry: tel,
 })
@@ -546,14 +546,14 @@ tel := telemetry.New(
 	telemetry.WithTracer(behemothotel.NewTracer(tracerProvider)),
 )
 
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{Crypto: cryptoCfg, Telemetry: tel})
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{Crypto: cryptoCfg, Telemetry: tel})
 
-// Before the process exits:
+// Before the process exits, after inst.Close:
 tracerProvider.Shutdown(ctx)
 meterProvider.Shutdown(ctx)
 ```
 
-- **Shut the providers down before exiting.** They export in batches, so a process that stops without it loses its last few seconds of traces and metrics. For a server, that means handling SIGINT and SIGTERM. For a short command, call `Shutdown` before it returns.
+- **Shut the providers down before exiting.** They export in batches, so a process that stops without it loses its last few seconds of traces and metrics. For a server, that means handling SIGINT and SIGTERM. For a short command, call `Shutdown` before it returns. Shut them down after the instance's `Close`, so that the spans and metrics of the last background sends are exported too. See [Shut down](routers.md#shut-down).
 - **Jaeger** needs nothing special. Jaeger accepts OTLP, so point the trace exporter at it: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/v1/traces`. Jaeger takes traces and no metrics, so set the traces variable and not the general one, or the metric exporter logs errors.
 - **Incoming traces** are picked up by your framework's middleware, such as `otelgin`, `otelecho`, or `otelhttp`, not by Behemoth. Add it to your router as usual.
 - **SQL statements** as spans come from your driver's instrumentation, such as `otelsql`. They appear under Behemoth's `behemoth.store.*` spans.

@@ -64,7 +64,7 @@ Your server calls the same `Prepare` and passes its result to `Boot`:
 app, err := auth.Prepare()
 // ...
 db := postgres.NewPostgresAdapter(sqlDB, app.Resolver)
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{ /* ... */ })
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{ /* ... */ })
 ```
 
 Because both start from one function, the tables a migration creates are the tables your server reads. `MigrationBackend` is the only code you write for the command alone.

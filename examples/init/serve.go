@@ -51,7 +51,7 @@ func serve(ctx context.Context) error {
 	}
 	ginEngine.GET("/", func(c *gin.Context) { c.String(http.StatusOK, "my app") })
 
-	ac, plugs, sqlDB, err := boot(ctx, ginadapter.New(ginEngine), obs.tel)
+	inst, plugs, sqlDB, err := boot(ctx, ginadapter.New(ginEngine), obs.tel)
 	if err != nil {
 		return err
 	}
@@ -82,21 +82,22 @@ func serve(ctx context.Context) error {
 	defer cancel()
 	log.Print("shutting down")
 	err = server.Shutdown(shutdownCtx)
-	// Links are mailed in the background. Close waits for the messages
-	// still queued, so a link requested just before the stop is not lost.
-	err = errors.Join(err, ac.Mailer.Close(shutdownCtx))
+	// Then what Boot started. Links are mailed in the background, and Close
+	// waits for the messages still queued, so a link requested just before
+	// the stop is not lost.
+	err = errors.Join(err, inst.Close(shutdownCtx))
 	return errors.Join(err, obs.shutdown(shutdownCtx)) // flush traces and metrics last
 }
 
 // boot runs Prepare and Boot. driver mounts behemoth's routes on the
 // application's HTTP framework; nil boots without serving, which is what the
 // other commands do. It returns the plugins, for a command that calls one
-// directly. The returned *sql.DB is the caller's to close.
+// directly. The caller closes the instance, and then the returned *sql.DB.
 //
 // tel is the application's telemetry (telemetry.go). The same logger goes to
 // the database adapter, so SQL statements are logged at debug with the
 // request ID of the request that ran them.
-func boot(ctx context.Context, driver httpapi.FrameworkDriver, tel *telemetry.Telemetry) (*core.AuthContext, appPlugins, *sql.DB, error) {
+func boot(ctx context.Context, driver httpapi.FrameworkDriver, tel *telemetry.Telemetry) (*engine.Instance, appPlugins, *sql.DB, error) {
 	// 1. Declarations: plugins, hooks, tokens, rate limits, schema -> resolver.
 	plugs := plugins()
 	app, err := engine.Prepare(plugs.all, prepareConfig())
@@ -117,7 +118,7 @@ func boot(ctx context.Context, driver httpapi.FrameworkDriver, tel *telemetry.Te
 		sqlDB.Close()
 		return nil, appPlugins{}, nil, err
 	}
-	ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 		Crypto:    cryptoCfg,
 		HTTP:      driver,
 		Telemetry: tel,
@@ -147,7 +148,7 @@ func boot(ctx context.Context, driver httpapi.FrameworkDriver, tel *telemetry.Te
 	}
 	// Boot has logged its own summary line ("behemoth booted") through tel.
 	log.Printf("schema resolver: todos -> %s", app.Resolver.Resolve("todos"))
-	return ac, plugs, sqlDB, nil
+	return inst, plugs, sqlDB, nil
 }
 
 // cryptoConfig reads the master secret (hex, >= 32 bytes) from

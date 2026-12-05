@@ -23,6 +23,7 @@ import (
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -79,9 +80,9 @@ func bootVerification(t *testing.T, opts emailverification.Options, configure ..
 		fn(&cfg)
 	}
 	app.gap = &lookupGap{Database: sqliteAdapter.NewSQLiteAdapter(db, nil)}
-	app.ac, err = engine.Boot(ctx, prepared, app.gap, cfg)
+	inst, err := testutils.Boot(t, ctx, prepared, app.gap, cfg)
 	require.NoError(t, err)
-	t.Cleanup(func() { app.ac.Mailer.Close(context.Background()) })
+	app.ac = inst.Auth
 	return app
 }
 
@@ -334,7 +335,7 @@ func TestEmailVerificationOptions(t *testing.T) {
 
 		prepared, err := engine.Prepare([]core.Plugin{p}, engine.PrepareConfig{})
 		require.NoError(t, err, name)
-		_, err = engine.Boot(context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+		_, err = testutils.Boot(t, context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
 			Crypto: crypto.Config{
 				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 			},

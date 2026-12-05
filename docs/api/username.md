@@ -17,7 +17,7 @@ names := username.New(passwords, username.Options{})
 
 app, err := engine.Prepare([]core.Plugin{passwords, names}, engine.PrepareConfig{})
 // ...
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{ /* ... */ })
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{ /* ... */ })
 ```
 
 The setup has these requirements:

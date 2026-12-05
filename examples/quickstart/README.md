@@ -4,7 +4,7 @@ This example is the smallest Behemoth application: email and password sign-up an
 
 | File | Holds |
 | --- | --- |
-| `main.go` | The server: `Prepare`, `Boot`, and Behemoth's routes on a `net/http` mux. |
+| `main.go` | The server: `Prepare`, `Boot`, Behemoth's routes on a `net/http` mux, and a graceful shutdown. |
 | `auth/behemoth.go` | `Prepare`, `OpenDB`, and `MigrationBackend`, which the server and the `behemoth` command line share. |
 
 ## Prerequisites
@@ -47,7 +47,7 @@ This example is the smallest Behemoth application: email and password sign-up an
      -d '{"email":"ada@example.com","password":"correct horse battery"}'
    ```
 
-5. Stop PostgreSQL: `docker rm -f behemoth-db`.
+5. Stop the server with Ctrl-C, then PostgreSQL: `docker rm -f behemoth-db`.
 
 ## Expected result
 

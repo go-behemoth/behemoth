@@ -1,7 +1,7 @@
 // Package chi mounts behemoth's routes onto an application's chi.Router:
 //
 //	r := chi.NewRouter()
-//	ac, err := engine.Boot(ctx, app, db, engine.BootConfig{HTTP: chiadapter.New(r), ...})
+//	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{HTTP: chiadapter.New(r), ...})
 //
 // chi and behemoth share the {param} path syntax, so paths are used as-is.
 package chi

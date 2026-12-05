@@ -1993,7 +1993,7 @@ func TestSessionPointsAreDeclaredUnderBoot(t *testing.T) {
 		fired, auths = append(fired, hctx.Point), append(auths, hctx.Auth)
 		return nil
 	}
-	ac, err := engine.Boot(ctx, app, sessionsTokensDB(t), engine.BootConfig{
+	inst, err := testutils.Boot(t, ctx, app, sessionsTokensDB(t), engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("cd", 32)}, Current: 1},
 		},
@@ -2012,6 +2012,7 @@ func TestSessionPointsAreDeclaredUnderBoot(t *testing.T) {
 		},
 	})
 	require.NoError(t, err)
+	ac := inst.Auth
 
 	sess, _, err := ac.SessionManager.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
 	require.NoError(t, err)

@@ -42,7 +42,7 @@ plugin := oauth.New(oauth.Options{
 
 app, err := engine.Prepare([]core.Plugin{plugin}, engine.PrepareConfig{})
 // ...
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Router: httpapi.RouterConfig{TrustedOrigins: []string{"https://app.example.com"}},
 	// ...
 })

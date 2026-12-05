@@ -1,9 +1,9 @@
 // Package gin mounts behemoth's routes onto an application's *gin.Engine:
 //
-//	engine := gin.New()
-//	ac, err := engine.Boot(ctx, app, db, engine.BootConfig{HTTP: ginadapter.New(engine), ...})
+//	ginEngine := gin.New()
+//	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{HTTP: ginadapter.New(ginEngine), ...})
 //
-// Behemoth's routes then live on engine next to the application's own.
+// Behemoth's routes then live on ginEngine next to the application's own.
 package gin
 
 import (

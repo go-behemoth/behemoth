@@ -273,7 +273,7 @@ The purge follows these rules:
 - It is safe to run at any time and from several processes. Deleting an expired row loses nothing: the next attempt for that key starts at 1 either way.
 - It can race with an increment that is resetting the same expired row. The increment's update then matches no row, and it retries and inserts.
 
-`Store.Purge` calls it on every run, with the store's other purges. Behemoth schedules neither: `Boot` starts no background job, and the application runs `Purge` from a cron job, a ticker started after `Boot`, or a job such as a Kubernetes CronJob. For the counters alone, an interval about as long as the longest configured window is enough. `[Not built]` A helper that runs `Purge` on an interval and stops with its context.
+`Store.Purge` calls it on every run, with the store's other purges. Behemoth schedules neither: `Boot` starts no purge job, and the application runs `Purge` from a cron job, a ticker started after `Boot`, or a job such as a Kubernetes CronJob. For the counters alone, an interval about as long as the longest configured window is enough. `[Not built]` A helper that runs `Purge` on an interval and stops with its context.
 
 ---
 

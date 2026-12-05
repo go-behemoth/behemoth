@@ -30,7 +30,7 @@ plugin := magiclink.New(magiclink.Options{
 
 app, err := engine.Prepare([]core.Plugin{plugin}, engine.PrepareConfig{})
 // ...
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Router: httpapi.RouterConfig{TrustedOrigins: []string{"https://app.example.com"}},
 	Mail: core.MailConfig{
 		Sender: core.MailSenderFunc(func(ctx context.Context, msg core.MailMessage) error {

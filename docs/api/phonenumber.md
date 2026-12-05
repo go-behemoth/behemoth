@@ -31,7 +31,7 @@ phones := phonenumber.New(passwords, phonenumber.Options{})
 
 app, err := engine.Prepare([]core.Plugin{passwords, phones}, engine.PrepareConfig{})
 // ...
-ac, err := engine.Boot(ctx, app, db, engine.BootConfig{
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	SMS: core.SMSConfig{
 		Sender: core.SMSSenderFunc(func(ctx context.Context, msg core.SMSMessage) error {
 			return provider.Send(ctx, msg.To, "Your code is "+msg.Code)

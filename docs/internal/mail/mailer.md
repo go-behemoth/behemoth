@@ -54,7 +54,7 @@ The worker behaves as follows:
 
 - **The context keeps its values and loses its cancellation.** The request is usually over by the time the worker runs, and its context is canceled then. The values stay so that the log line carries the request ID.
 - **The lock is held across the channel send.** `SendAsync` and `Close` take the same mutex, and the send is non-blocking, so a message can't be written to a closed channel.
-- **`Close` closes the channel and waits for the workers,** or for its context. Messages already queued are sent.
+- **`Close` closes the channel and waits for the workers,** or for its context. Messages already queued are sent. `Instance.Close` closes both queues at shutdown, and a `Boot` that fails closes them before it returns.
 
 ### What it is not
 
