@@ -48,13 +48,14 @@ The plugin chooses per operation, by what a failed send costs:
 2. Puts `{context.WithoutCancel(ctx), msg}` on a buffered channel. If the channel is full it counts `dropped` and returns `ErrMailQueueFull` without blocking.
 3. On the first call, starts `Workers` goroutines that read the channel.
 
-A worker runs `sender.Send` under `context.WithTimeout(q.ctx, SendTimeout)`. It recovers a panic of the sender and treats it as an error. An error is logged at Error under the `mail` component with the message's kind, and counted. The address is left out of the log line.
+A worker runs `sender.Send` under `context.WithTimeout(queued.ctx, SendTimeout)`, where `queued.ctx` is the context `SendAsync` was given. It recovers a panic of the sender and treats it as an error. An error is logged at Error under the `mail` component with the message's kind, and counted. The address is left out of the log line.
 
 The worker behaves as follows:
 
 - **The context keeps its values and loses its cancellation.** The request is usually over by the time the worker runs, and its context is canceled then. The values stay so that the log line carries the request ID.
 - **The lock is held across the channel send.** `SendAsync` and `Close` take the same mutex, and the send is non-blocking, so a message can't be written to a closed channel.
-- **`Close` closes the channel and waits for the workers,** or for its context. Messages already queued are sent. `Instance.Close` closes both queues at shutdown, and a `Boot` that fails closes them before it returns.
+- **`Close` closes the channel and waits for the workers,** or for its context. Messages already queued are sent. `Instance.Close` closes both queues at shutdown, and a `Boot` that fails closes them before it returns. `Close` is a method of `DefaultMailer` and `DefaultSMS`, not of `core.Mailer` and `core.SMS`: see [Only the instance closes the queues](#only-the-instance-closes-the-queues).
+- **A queue with nothing to send is not named.** `pending` counts the messages queued or being sent. `SendAsync` adds one in the same locked section as the channel send, and a worker removes it once the send is counted and logged. When it is zero, `Close` returns nil once the workers have seen the closed channel, without a select on its context. With a context that has already ended, a select would almost always pick the context, because the goroutine waiting for the workers has not run yet. Every call checks `pending`, not only the one that closes the channel.
 
 ### What it is not
 
@@ -83,11 +84,14 @@ The queues are separate so that a slow mail provider does not delay a code that 
 
 | Test | File | Covers |
 | --- | --- | --- |
-| `TestMailerSendWaits` | `engine/mailer_test.go` | no sender, the sender's error returned, the metric |
+| `TestMailerSendWaits` | `messaging/mailer_test.go` | no sender, the sender's error returned, the metric |
 | `TestMailerSendAsync` | same | the send outlives the caller's canceled context, a failure and a panic are logged, a full queue refuses, `Close` drains and then refuses |
 | `TestMagicLinkSendsInBackground` | `tests/plugins/magiclink_test.go` | the request returns while the sender is blocked, and a failed send leaves the link valid |
 | `TestPasswordResetSendsInBackground` | `tests/plugins/passwordreset_test.go` | the same for a reset link |
 | `TestEmailVerificationAfterSignUp` | `tests/plugins/emailverification_test.go` | a sign-up returns while the sender is blocked |
+| `TestCloseWaitsForTheQueuedMessages` | `tests/engine/instance_test.go` | a `Close` whose deadline has passed names a queue with a message not yet sent, and a later `Close` waits for it |
+| `TestCloseRightAfterBootNamesNothing` | same | a `Close` whose context has already ended names no queue that never held a message, over 100 runs |
+| `TestCloseAfterEverythingStoppedNamesNothing` | same | the same for queues that were emptied, on a later `Close`, over 100 calls |
 
 ## Design decisions
 
@@ -131,3 +135,17 @@ The queues are separate so that a slow mail provider does not delay a code that 
 **Decision:** The third. Whether to wait depends on the operation and not on the application: an idempotent send whose failure costs a retry (email verification) does not wait, and one whose failure the plugin acts on (a magic link by default) does. The magic link plugin exposes the choice as an option because both answers are reasonable there.
 
 **Revisit if:** applications need retries from the built-in pool. That is a job queue, and should be a separate component with storage.
+
+### Only the instance closes the queues
+
+**Context:** `core.Mailer` and `core.SMS` had a `Close`, which stops the queue from taking background sends and waits for the queued ones, and the application called both at shutdown. `Boot` now returns an `engine.Instance`, whose `Close` closes both queues. Every plugin gets the `AuthContext` in `Init`, and with it the same `Close`.
+
+**Options considered:**
+
+- *Keep `Close` on the interfaces.* Nothing changes for callers. Any plugin can stop a queue that every plugin sends through, and from then on every `SendAsync` is refused, the other plugins' too.
+- *Take `Close` off the interfaces, and keep it on `DefaultMailer` and `DefaultSMS`.* The instance holds the concrete types and is the only caller, and only the composition root holds the instance. No implementation loses anything: `Boot` always builds the mailer and the SMS sender, and the application can't give its own.
+- *Also hide `Close` from the value on the `AuthContext`,* behind a wrapper that has only the interface's methods. A plugin could then not reach `Close` through a type assertion either. It adds a type that guards against code that already holds the store and the database.
+
+**Decision:** The second. The queues serve every plugin, so the instance, which owns what `Boot` started, is what stops them. A plugin that type-asserts the mailer to reach `Close` goes around the contract on purpose. Plugins are trusted code, and the interface says who owns the queues.
+
+**Revisit if:** the application can give `Boot` a mailer or an SMS sender of its own. The instance would then need a way to close it, such as an optional `Close` that it checks for.

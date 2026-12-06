@@ -42,6 +42,14 @@ func (s Services) Watch(ctx context.Context) error {
 	return km.Watch(ctx)
 }
 
+// Watchable reports whether the key manager has a source to follow
+// via a [WatchableSecretSource]. When it is false, Watch returns
+// nil immediately, so Boot starts no goroutine for it.
+func (s Services) Watchable() bool {
+	km, ok := s.Keys.(*DefaultKeyManager)
+	return ok && km.Watchable()
+}
+
 type KeyPurpose string
 
 const (

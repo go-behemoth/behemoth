@@ -111,6 +111,10 @@ type MailConfig struct {
 //     failed send costs nothing but a retry by the user, as an email
 //     verification does: the request is not held up by the mail provider.
 //
+// Mailer has no Close. Every plugin gets the AuthContext, and they all send
+// through one background queue, so a Close here would let any plugin stop
+// it for the others. engine.Instance.Close closes the queue at shutdown.
+//
 // AuthContext.Mailer is never nil on the AuthContext Boot builds.
 type Mailer interface {
 	// Configured reports whether a sender was given. A plugin that can't
@@ -130,8 +134,4 @@ type Mailer interface {
 	// process stops before it is sent: engine.Instance.Close waits for the
 	// queue at shutdown.
 	SendAsync(ctx context.Context, msg MailMessage) error
-
-	// Close stops accepting background sends and waits for the queued ones
-	// to finish, or for ctx to end. engine.Instance.Close calls it at shutdown.
-	Close(ctx context.Context) error
 }

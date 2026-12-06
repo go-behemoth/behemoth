@@ -56,8 +56,8 @@ Tags are never moved or deleted after they are pushed.
 - The [Callers](docs/api/callers.md) page lists the permissions of the two-factor plugin: `two_factor:read`, `two_factor:manage`, and `user:reset_two_factor`.
 - `errs.CodeJWTTooLarge` (`token_too_large`). `crypto.VerifyJWT` and `JWTProvider.Verify` refuse a token over 64 KiB, or with a header over 8 KiB, with it, before any of the token is decoded.
 - `errs.CodeUnknownKeyVersion`, the code of the error the key manager returns for a key version it does not hold. A `crypto.KeyManager` of your own returns it too, so that an internal JWT naming such a version is a refused token.
-- `crypto.DefaultKeyManager.Watch` and `crypto.Services.Watch` follow a `WatchableSecretSource` until their context is done, and apply each new secret it reports. `engine.Boot` runs the watch until `engine.Instance.Close`.
-- `engine.Instance`, the result of `engine.Boot`. Its `Auth` field holds the `AuthContext`, and its `Close` method stops what `Boot` started: it ends the secret watch, stops the mail and SMS queues from taking messages, and waits for the messages still queued. See [Shut down](docs/api/routers.md#shut-down).
+- `crypto.DefaultKeyManager.Watch` and `crypto.Services.Watch` follow a `WatchableSecretSource` until their context is done, and apply each new secret it reports. `Watchable`, on both, reports whether there is such a source to follow. `engine.Boot` starts the watch only then, and runs it until `engine.Instance.Close`. Its `behemoth booted` line has a `secret_watch` field that says whether it did. The field replaces the Info line `secret source does not support hot rotation; rotation requires a restart`.
+- `engine.Instance`, the result of `engine.Boot`. Its `Auth` field holds the `AuthContext`, and its `Close` method stops what `Boot` started: it ends the secret watch, stops the mail and SMS queues from taking messages, and waits for the messages still queued. Its error names each part that did not finish, and no part that had nothing left to do, even when the context has already ended. See [Shut down](docs/api/routers.md#shut-down).
 
 ### Changed
 
@@ -68,7 +68,8 @@ Tags are never moved or deleted after they are pushed.
 - An internal JWT whose `kid` is not its key version as Behemoth writes it, such as `01`, `+1`, or a word, is refused with `unknown_signing_key`. A `kid` that was not a number was `malformed_token`, and `01` or `+1` was read as version 1.
 - `crypto.WatchableSecretSource.Watch` blocks until its context is done, and then returns nil. It calls `onUpdate` one call at a time, and never after it returns. It used to start a goroutine and return at once. A source of your own that still does that keeps working, but nothing can wait for its goroutine to end. `crypto.PollingWatcher.Watch` now blocks the same way.
 - `crypto.New` and `crypto.NewDefaultKeyManager` load the secrets once and start no watch. They used to start it, bound to the context they were given. A key manager you build yourself follows its source only while its `Watch` runs.
-- `engine.Boot` returns an `*engine.Instance` instead of the `*core.AuthContext`. Use its `Auth` field where you used the `AuthContext`. When your application stops, call its `Close` method after your HTTP server has stopped, and before you flush your telemetry and close your database. `Close` closes the mail and SMS queues, so your calls to `Mailer.Close` and `SMS.Close` are no longer needed.
+- `engine.Boot` returns an `*engine.Instance` instead of the `*core.AuthContext`. Use its `Auth` field where you used the `AuthContext`. When your application stops, call its `Close` method after your HTTP server has stopped, and before you flush your telemetry and close your database. `Close` closes the mail and SMS queues, and replaces your calls to `Mailer.Close` and `SMS.Close`.
+- `core.Mailer` and `core.SMS` no longer have a `Close` method, so the `AuthContext` that every plugin gets no longer offers a way to stop the queues that all plugins send through. `engine.Instance.Close` closes them.
 - The context you give `engine.Boot` bounds `Boot` alone: the database checks and the first load of the secrets. The secret watch keeps the context's values, and runs until `Instance.Close`. It used to run until the context ended, so a `Boot` given a context with a timeout stopped following the secret source when the timeout passed.
 
 ### Fixed
@@ -77,6 +78,7 @@ Tags are never moved or deleted after they are pushed.
 - The code samples for a route in the Sessions, Routers, Email verification, and Telemetry pages are complete and compile. Before, they were fragments, such as a route literal outside a function, and one ended in `...`.
 - An internal JWT whose `kid` names a key version the key manager does not hold is refused with `unknown_signing_key`. It returned the key manager's security error, which a route answers with `500`.
 - A `Boot` that fails stops what it started before it returns: it starts no secret watch, and closes the mail and SMS queues once the messages queued during `Boot` are sent. It used to leave the secret watch running until its context ended, and the queues open.
+- `messaging.DefaultMailer.Close` and `messaging.DefaultSMS.Close` return nil when no message is queued or being sent, even when their context has already ended. With such a context they almost always returned its error, even for a queue that never held a message. These are the methods that `Mailer.Close` and `SMS.Close` ran, and that `engine.Instance.Close` calls now.
 
 ### Security
 

@@ -45,6 +45,7 @@ const (
 
 type resetApp struct {
 	plugin  *emailpassword.Plugin
+	inst    *engine.Instance
 	ac      *core.AuthContext
 	outbox  *outbox
 	rec     *telemetrytest.Recorder
@@ -119,7 +120,7 @@ func bootResetPlugin(t *testing.T, pluginOpts emailpassword.Options, tokens core
 		Hooks:     hookFn,
 	})
 	require.NoError(t, err)
-	app.ac = inst.Auth
+	app.inst, app.ac = inst, inst.Auth
 
 	user, err := app.plugin.SignUp(ctx, behemoth.M{"email": resetEmail, "password": resetOldPassword})
 	require.NoError(t, err)
@@ -791,9 +792,10 @@ func TestPasswordResetUserDeletedInTheGap(t *testing.T) {
 	_, err = app.signIn(resetNewPassword)
 	assert.Error(t, err, "the password was not set")
 
-	// The reset did not happen, so nobody is told it did. Closing the mailer
-	// waits for the notices that are queued, so none is still on its way.
-	require.NoError(t, app.ac.Mailer.Close(ctx))
+	// The reset did not happen, so nobody is told it did. Closing the
+	// instance waits for the notices that are queued, so none is still on
+	// its way.
+	require.NoError(t, app.inst.Close(ctx))
 	assert.Zero(t, afterRuns, "auth.passwordReset.after did not fire")
 	assert.Equal(t, 1, app.outbox.count(), "only the link: the refused reset sent no notice")
 }
@@ -1446,9 +1448,9 @@ func TestPasswordResetLinkThatCouldNotBeSentOrRevoked(t *testing.T) {
 }
 
 // The notice that tells a user their password changed is a courtesy. When it
-// can't be queued, here because the mailer was closed, a reset still stands,
-// its caller is not told and the user's sessions are ended; a warning in the
-// log is the only trace. SetPassword ends the same way.
+// can't be queued, here because the instance was closed, a reset still
+// stands, its caller is not told and the user's sessions are ended; a
+// warning in the log is the only trace. SetPassword ends the same way.
 func TestPasswordChangedNoticeThatCouldNotBeQueued(t *testing.T) {
 	ctx := context.Background()
 	const warning = "the password changed notice was not queued"
@@ -1456,9 +1458,9 @@ func TestPasswordChangedNoticeThatCouldNotBeQueued(t *testing.T) {
 	link := app.link(t)
 	session, err := app.signIn(resetOldPassword)
 	require.NoError(t, err)
-	// A closed mailer takes no more background messages and still sends the
-	// ones a caller waits for, such as the link.
-	require.NoError(t, app.ac.Mailer.Close(ctx))
+	// A closed instance takes no more background messages. Its mailer still
+	// sends the ones a caller waits for, such as the link.
+	require.NoError(t, app.inst.Close(ctx))
 	require.Empty(t, app.warned(warning))
 
 	reset, err := app.plugin.ResetPassword(ctx, link.Token, resetNewPassword)
@@ -1631,7 +1633,7 @@ func TestSetPasswordRefusals(t *testing.T) {
 	}
 	_, err = app.signIn(resetOldPassword)
 	require.NoError(t, err, "the old password still works")
-	require.NoError(t, app.ac.Mailer.Close(ctx), "wait for the notices that are queued")
+	require.NoError(t, app.inst.Close(ctx), "wait for the notices that are queued")
 	assert.Zero(t, app.outbox.count(), "no refusal sent a notice")
 
 	// A plugin that was never passed to Prepare and Boot says so.
@@ -1701,7 +1703,7 @@ func TestSetPasswordCreatesTheCredentialAccount(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, accountsOf(nameless.ID), models.ProviderCredential)
 
-	require.NoError(t, app.ac.Mailer.Close(ctx), "wait for the notices that are queued")
+	require.NoError(t, app.inst.Close(ctx), "wait for the notices that are queued")
 	assert.Equal(t, 2, app.outbox.count(), "one notice for each of Grace's two passwords, none for the user without an address")
 	assert.Equal(t, grace.Email, app.outbox.last(t).To)
 }

@@ -541,10 +541,20 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 			return nil, err
 		}
 	}
-	logBootSummary(ctx, tel.Named("boot").Logger, order, len(router.Routes()), cfg)
-	// Last, so that a Boot that fails has started no watch. The key manager
-	// logs a watch that stops, so its error is not needed here.
-	inst.running.Go(func() { _ = cryptoSuite.Watch(runCtx) })
+	watchable := cryptoSuite.Watchable()
+	logBootSummary(ctx, tel.Named("boot").Logger, order, len(router.Routes()), watchable, cfg)
+	// Last, so that a Boot that fails has started no watch.
+	// A source that can't report new secrets doesn't get a new goroutine and
+	// its Watch would return immediately.
+	// The key manager logs a watch that stops, so its error is not needed here.
+	if watchable {
+		watchDone := make(chan struct{})
+		inst.watchDone = watchDone
+		go func() {
+			defer close(watchDone)
+			_ = cryptoSuite.Watch(runCtx)
+		}()
+	}
 	return inst, nil
 }
 
@@ -585,12 +595,13 @@ func checkCookieAgainstBaseURL(carrier httpapi.TokenCarrierConfig, baseURL strin
 // logBootSummary writes one Info line describing what Boot built, and one
 // Warn line per configuration that is valid but probably not intended. It
 // runs last, so a line means Boot succeeded.
-func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, cfg BootConfig) {
+func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, cfg BootConfig) {
 	log.Info(ctx, "behemoth booted", behemoth.M{
 		"plugins":        order,
 		"routes":         routes,
 		"routes_mounted": cfg.HTTP != nil, // false: built and checked, not served (a worker, a CLI)
 		"kv":             cfg.KV != nil,   // false: sessions and rate-limit counters use the database only
+		"secret_watch":   secretWatch,     // false: the secret source reports no new secrets; a rotation needs a restart
 	})
 	if cfg.Router.ClientIPHeader != "" && len(cfg.Router.TrustedProxies) == 0 {
 		log.Warn(ctx, "RouterConfig.ClientIPHeader is set but TrustedProxies is empty; the header is ignored and every request is attributed to its direct peer",

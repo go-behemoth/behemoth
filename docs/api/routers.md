@@ -34,7 +34,7 @@ These hold for all of them:
 
 ## Shut down
 
-`Boot` returns an `*engine.Instance`. Its `Auth` field is the `*core.AuthContext`, which the examples in these pages call `ac`. Plugins receive the same value in `Init`. Its `Close` method stops what `Boot` started: the secret watch, and the queues that send mail and text messages in the background. `Close` returns when all of it has stopped and the queued messages are sent, or when its context ends. Its error names what did not finish, such as `mail queue: context deadline exceeded`.
+`Boot` returns an `*engine.Instance`. Its `Auth` field is the `*core.AuthContext`, which the examples in these pages call `ac`. Plugins receive the same value in `Init`. Its `Close` method stops what `Boot` started: the secret watch, and the queues that send mail and text messages in the background. `Close` returns when all of it has stopped and the queued messages are sent, or when its context ends. Its error names what did not finish, such as `mail queue: context deadline exceeded`. A part that had nothing left to do is not named, even when the context has already ended.
 
 `Close` leaves alone what you gave `Boot`, such as your router, your database, and your telemetry. Stop things in this order:
 

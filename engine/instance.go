@@ -20,18 +20,19 @@ type Instance struct {
 	// keep working until the application closes the database.
 	Auth *core.AuthContext
 
-	cancel  context.CancelFunc // ends the secret watch
-	running sync.WaitGroup     // the secret watch's goroutine
-	mail    *messaging.DefaultMailer
-	sms     *messaging.DefaultSMS
+	cancel    context.CancelFunc // ends the secret watch
+	watchDone chan struct{}      // closed when the secret watch returns; nil when Boot started none
+	mail      *messaging.DefaultMailer
+	sms       *messaging.DefaultSMS
 }
 
 // Close stops what Boot started: it ends the secret watch, stops the mail
 // and SMS queues from taking background sends, and waits until the watch has
 // returned and the queued messages were sent, or until ctx is done. Each
 // error names what did not finish, such as "mail queue: context deadline
-// exceeded". Close can be called again, with a later deadline, to wait for
-// what is still running.
+// exceeded". A part that had nothing left to do is not named, even when ctx
+// has already ended. Close can be called again, with a later deadline, to
+// wait for what is still running.
 //
 // Close closes nothing Boot was given, such as the database, the key-value
 // store, or the telemetry. After Close, SendAsync returns
@@ -47,21 +48,23 @@ func (i *Instance) Close(ctx context.Context) error {
 	// time the SMS queue and the watch have.
 	wg.Go(func() { mailErr = i.mail.Close(ctx) })
 	wg.Go(func() { smsErr = i.sms.Close(ctx) })
-	wg.Go(func() { watchErr = waitFor(ctx, &i.running) })
+	wg.Go(func() { watchErr = waitFor(ctx, i.watchDone) })
 	wg.Wait()
 	return errors.Join(named("mail queue", mailErr), named("sms queue", smsErr), named("secret watch", watchErr))
 }
 
-// waitFor waits until the goroutines of run have returned, or until ctx is
-// done. When ctx ends first, the goroutine waitFor starts stays until run's
-// goroutines have returned.
-func waitFor(ctx context.Context, run *sync.WaitGroup) error {
-	done := make(chan struct{})
-	go func() {
-		run.Wait()
-		close(done)
-	}()
-
+// waitFor waits until done is closed, or until ctx is done. A nil done means
+// nothing was started. done has priority: once it is closed, waitFor returns
+// nil even if ctx is done too.
+func waitFor(ctx context.Context, done <-chan struct{}) error {
+	if done == nil {
+		return nil
+	}
+	select {
+	case <-done:
+		return nil
+	default:
+	}
 	select {
 	case <-done:
 		return nil

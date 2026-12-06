@@ -15,7 +15,8 @@ import (
 // messages are already waiting. The message was not queued.
 var ErrMailQueueFull = errors.New("mailer: the background queue is full")
 
-// ErrMailerClosed is returned by Mailer.SendAsync after Close.
+// ErrMailerClosed is returned by Mailer.SendAsync after Close, which
+// engine.Instance.Close calls at shutdown.
 var ErrMailerClosed = errors.New("mailer: closed")
 
 // DefaultMailer is the core.Mailer Boot puts on the AuthContext: the
@@ -23,7 +24,8 @@ var ErrMailerClosed = errors.New("mailer: closed")
 // worker pool by SendAsync. It is to messages what the dispatcher is to
 // hooks: plugins call it and never see the sender behind it.
 //
-// Its methods are sendQueue's, which DefaultSMS shares.
+// Its methods are sendQueue's, which DefaultSMS shares. Close is not part of
+// [core.Mailer]: only the engine.Instance that holds the mailer calls it.
 type DefaultMailer struct {
 	*sendQueue[core.MailMessage]
 }

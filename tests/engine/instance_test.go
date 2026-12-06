@@ -4,7 +4,9 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -15,6 +17,7 @@ import (
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/messaging"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +30,11 @@ import (
 // waitLimit bounds a wait for something that happens at once when the code
 // under test is right. Only a failing test reaches it.
 const waitLimit = 5 * time.Second
+
+// closeRuns is how many times a test repeats a Close whose context has
+// already ended. Whether such a Close names a part can depend on which
+// goroutine runs first, so one run could pass by chance.
+const closeRuns = 100
 
 var (
 	testSecret = strings.Repeat("ab", 32)
@@ -210,6 +218,26 @@ func isClosed(ch <-chan struct{}) bool {
 	}
 }
 
+// partsNamed calls closeFn closeRuns times, and returns how many of the
+// calls named each part in their error. The keys are the parts, such as
+// "mail queue".
+func partsNamed(closeFn func() error) map[string]int {
+	named := map[string]int{}
+	for range closeRuns {
+		err := closeFn()
+		if err == nil {
+			continue
+		}
+		// Close's error has a line for each part, such as
+		// "mail queue: context deadline exceeded".
+		for line := range strings.SplitSeq(err.Error(), "\n") {
+			part, _, _ := strings.Cut(line, ": ")
+			named[part]++
+		}
+	}
+	return named
+}
+
 // Close waits for the messages queued for a background send. A first Close
 // whose deadline has passed names both queues. A second one, once the
 // senders are free, returns nil with every message sent.
@@ -258,8 +286,9 @@ func TestSendAsyncAfterCloseIsRefused(t *testing.T) {
 }
 
 // Close cancels the secret watch and waits for it to return. A first Close
-// whose deadline passes before the watch returns names it. A second one
-// returns nil once the watch has returned.
+// whose deadline passes before the watch returns names it, and not the
+// queues, which had nothing to send. A second one returns nil once the watch
+// has returned.
 func TestCloseWaitsForTheSecretWatch(t *testing.T) {
 	src := newWatchProbe()
 	src.hold = newHold()
@@ -273,12 +302,67 @@ func TestCloseWaitsForTheSecretWatch(t *testing.T) {
 	expired, cancel := context.WithTimeout(context.Background(), 0)
 	defer cancel()
 	err = inst.Close(expired)
-	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
 	assert.ErrorContains(t, err, "secret watch: ")
+	assert.NotContains(t, err.Error(), "queue")
 
 	src.hold.release()
 	require.NoError(t, inst.Close(withinLimit(t)), "a second Close waits for the watch to return")
 	assert.True(t, isClosed(src.returned), "the watch has returned when Close does")
+}
+
+// Right after Boot, a Close whose context has already ended names nothing:
+// no message was queued, and the static secret that boot gives has nothing
+// to watch.
+func TestCloseRightAfterBootNamesNothing(t *testing.T) {
+	expired, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+
+	named := partsNamed(func() error {
+		inst, err := boot(t, t.Context(), engine.BootConfig{})
+		require.NoError(t, err)
+		return inst.Close(expired)
+	})
+	assert.Empty(t, named, "Close named these parts, in this many of %d runs", closeRuns)
+}
+
+// Once a Close has waited for everything Boot started, a later Close whose
+// context has already ended names nothing: the queues are empty and the
+// watch has returned. The source can be watched, so that a watch runs.
+func TestCloseAfterEverythingStoppedNamesNothing(t *testing.T) {
+	senders := newHeldSenders()
+	senders.release()
+	src := newWatchProbe()
+	cfg := engine.BootConfig{Crypto: crypto.Config{Secrets: src}}
+	senders.configure(&cfg)
+	inst, err := boot(t, t.Context(), cfg)
+	require.NoError(t, err)
+	waitClosed(t, src.started, "Boot did not start the secret watch")
+	require.NoError(t, inst.Auth.Mailer.SendAsync(t.Context(), testMail))
+	require.NoError(t, inst.Auth.SMS.SendAsync(t.Context(), testSMS))
+	require.NoError(t, inst.Close(withinLimit(t)))
+	require.True(t, isClosed(src.returned), "the watch has returned when Close does")
+
+	expired, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	named := partsNamed(func() error { return inst.Close(expired) })
+	assert.Empty(t, named, "Close named these parts, in this many of %d calls", closeRuns)
+}
+
+// Boot says in its summary line whether it follows the secret source. A
+// source that can be watched is followed. TestEmailPasswordLogging checks
+// the line for a static secret, which is not.
+func TestBootSummarySaysTheSecretIsWatched(t *testing.T) {
+	tel, rec := telemetrytest.New()
+	src := newWatchProbe()
+	_, err := boot(t, t.Context(), engine.BootConfig{Crypto: crypto.Config{Secrets: src}, Telemetry: tel})
+	require.NoError(t, err)
+	waitClosed(t, src.started, "Boot did not start the secret watch")
+
+	infos := rec.Logger.At(slog.LevelInfo)
+	i := slices.IndexFunc(infos, func(e telemetrytest.LogEntry) bool { return e.Message == "behemoth booted" })
+	require.GreaterOrEqual(t, i, 0, "Boot wrote no summary line")
+	assert.Equal(t, true, infos[i].Fields["secret_watch"])
 }
 
 type ctxKey struct{}

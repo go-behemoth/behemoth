@@ -53,9 +53,11 @@ An update never removes a version: what was signed or sealed under an old versio
 
 `Current` reads the current version once, under the lock, and derives the key of that version. Reading it twice would let a rotation in between return one version's key with the other's number.
 
-`NewDefaultKeyManager` loads the source once and starts nothing. `DefaultKeyManager.Watch` runs the source's `Watch` with `applyUpdate`, and `Boot` runs it in a goroutine through `Services.Watch`, until `Instance.Close`. Over a source that can't be watched, it returns at once. When the source's watch stops with an error, it logs a warning and returns the error: rotation then needs a restart.
+`NewDefaultKeyManager` loads the source once and starts nothing. `DefaultKeyManager.Watch` runs the source's `Watch` with `applyUpdate`. Over a source that can't be watched, it returns at once, and `Watchable` reports false. When the source's watch stops with an error, it logs a warning and returns the error: rotation then needs a restart.
 
-`Watch` is not on the `KeyManager` interface. The hasher, the signers, and the encryptor take a `KeyManager` and never start a watch, and every `KeyManager` of an application would have to implement it. `Services.Watch` reaches the key manager `New` built with a type check instead.
+`Boot` runs the watch in a goroutine through `Services.Watch`, until `Instance.Close`, and only when `Services.Watchable` reports true. A goroutine for a source that can't be watched would end at once, but not always before `Close` looks. A `Close` right after `Boot`, with a context that has already ended, would then name a watch that had nothing to follow. The `behemoth booted` line says whether `Boot` started the watch, in its `secret_watch` field.
+
+`Watch` is not on the `KeyManager` interface. The hasher, the signers, and the encryptor take a `KeyManager` and never start a watch, and every `KeyManager` of an application would have to implement it. `Services.Watch` reaches the key manager `New` built with a type check instead, and `Services.Watchable` uses the same check.
 
 A watch calls `onUpdate` one call at a time, and never after it returns. `applyUpdate` sets the current version to the one the update names, so two calls that overlap could apply an older state after a newer one. It also records an audit event, by default a row in `audit_log`, so a call after the watch returned could come after the application closed its database.
 
@@ -132,6 +134,9 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestKeyManagerWatchReturnsTheSourcesError` | same | the error of a source's watch that stops is returned, with one Warn line |
 | `TestServicesWatchRunsTheKeyManagersWatch` | same | `New` starts no watch; `Services.Watch` runs the key manager's watch until the context is done |
 | `TestServicesWatchReturnsAtOnceWithAnotherKeyManager` | same | with a key manager `New` did not build, `Services.Watch` returns nil at once |
+| `TestServicesWatchableOnlyOverAWatchableSource` | same | `Services.Watchable` is true only for the key manager `New` built, over a source that can be watched |
+| `TestCloseRightAfterBootNamesNothing` | `tests/engine/instance_test.go` | over a static secret, `Boot` starts no watch, and a `Close` right after it names none, over 100 runs |
+| `TestBootSummarySaysTheSecretIsWatched` | same | over a source that can be watched, `Boot` starts the watch and its summary line says so |
 | `TestDefaultKeyManager_CurrentDuringRotation` | `crypto/key_manager_test.go` | the key and the version `Current` returns agree while rotations run; with `-race`, no unlocked read |
 | `TestDefaultKeyManager_UpdateThatChangesNothing` | same | an update that changes nothing is neither logged nor audited |
 | `TestDefaultKeyManager_RefusesANewSecretForAHeldVersion` | same | an update that changes a held version's secret is refused whole, with an Error line that does not carry the secret, also when it adds a version or moves the current one |

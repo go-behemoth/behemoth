@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"testing"
+	"time"
 
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/errs"
@@ -104,4 +105,18 @@ func TestServicesWatchRunsTheKeyManagersWatch(t *testing.T) {
 func TestServicesWatchReturnsAtOnceWithAnotherKeyManager(t *testing.T) {
 	suite := crypto.Services{Keys: fixedKeys{}}
 	assert.NoError(t, startWatch(t.Context(), suite.Watch).wait(t))
+}
+
+// Watchable is true only for the key manager New built, over a source that
+// can be watched.
+func TestServicesWatchableOnlyOverAWatchableSource(t *testing.T) {
+	plain := crypto.StaticSecretSource{Secrets: map[int]string{1: secretV1}, Current: 1}
+	watched, err := crypto.New(t.Context(), crypto.Config{Secrets: crypto.NewPollingWatcher(plain, time.Hour)}, nil)
+	require.NoError(t, err)
+	assert.True(t, watched.Watchable())
+
+	static, err := crypto.New(t.Context(), crypto.Config{Secrets: plain}, nil)
+	require.NoError(t, err)
+	assert.False(t, static.Watchable())
+	assert.False(t, crypto.Services{Keys: fixedKeys{}}.Watchable())
 }

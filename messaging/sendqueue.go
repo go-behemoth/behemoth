@@ -45,6 +45,11 @@ type sendQueue[M any] struct {
 	mu      sync.Mutex
 	queue   chan queuedMessage[M]
 	started bool
+	// pending counts the messages queued or being sent. SendAsync adds one
+	// in the same locked section as the channel send, so a worker can't
+	// remove it first. A worker removes it once the send is counted and
+	// logged.
+	pending int
 	closed  bool
 	wg      sync.WaitGroup
 }
@@ -96,6 +101,7 @@ func (q *sendQueue[M]) SendAsync(ctx context.Context, msg M) error {
 	// request ID its log lines carry) and drops its cancellation.
 	select {
 	case q.queue <- queuedMessage[M]{ctx: context.WithoutCancel(ctx), msg: msg}:
+		q.pending++
 	default:
 		q.countResult(ctx, msg, "dropped")
 		return q.errFull
@@ -114,6 +120,9 @@ func (q *sendQueue[M]) work() {
 	defer q.wg.Done()
 	for queued := range q.queue {
 		q.sendQueued(queued)
+		q.mu.Lock()
+		q.pending--
+		q.mu.Unlock()
 	}
 }
 
@@ -138,14 +147,23 @@ func (q *sendQueue[M]) sendQueued(queued queuedMessage[M]) {
 }
 
 // Close stops accepting background sends and waits for the queued ones to
-// finish, or for ctx to end.
+// finish, or for ctx to end. When no message is queued or being sent, it
+// returns nil, even when ctx has already ended. It can be called again, to
+// wait for the messages an earlier call left.
 func (q *sendQueue[M]) Close(ctx context.Context) error {
 	q.mu.Lock()
 	if !q.closed {
 		q.closed = true
 		close(q.queue)
 	}
+	idle := q.pending == 0
 	q.mu.Unlock()
+	if idle {
+		// The channel is closed and empty, so the workers only have to see
+		// that it is closed: the wait is short, and needs no ctx.
+		q.wg.Wait()
+		return nil
+	}
 
 	done := make(chan struct{})
 	go func() {

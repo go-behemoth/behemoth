@@ -88,6 +88,9 @@ type SMSConfig struct {
 // that must not show the provider's latency in its response time uses
 // SendAsync.
 //
+// SMS has no Close, for the same reason as Mailer: engine.Instance.Close
+// closes its queue at shutdown.
+//
 // AuthContext.SMS is never nil on the AuthContext Boot builds.
 type SMS interface {
 	// Configured reports whether a sender was given.
@@ -98,7 +101,4 @@ type SMS interface {
 	// The returned error says the message was not queued. The queue is in
 	// memory, as the mailer's is.
 	SendAsync(ctx context.Context, msg SMSMessage) error
-	// Close stops accepting background sends and waits for the queued ones
-	// to finish, or for ctx to end. engine.Instance.Close calls it at shutdown.
-	Close(ctx context.Context) error
 }

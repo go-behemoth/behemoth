@@ -118,6 +118,14 @@ func (km *DefaultKeyManager) Watch(ctx context.Context) error {
 	return nil
 }
 
+// Watchable reports whether the key manager's source is a
+// [WatchableSecretSource], which Watch then follows. When it is false, Watch
+// returns nil at once.
+func (km *DefaultKeyManager) Watchable() bool {
+	_, ok := km.secretSource.(WatchableSecretSource)
+	return ok
+}
+
 func decodeAndValidate(raw map[int]string, current int, cfg KeyManagerConfig) (map[int][]byte, error) {
 	cfg = cfg.withDefaults()
 

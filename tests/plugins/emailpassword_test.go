@@ -1099,6 +1099,7 @@ func TestEmailPasswordLogging(t *testing.T) {
 	assert.Equal(t, []string{emailpassword.PluginName}, boot[0].Fields["plugins"])
 	assert.Equal(t, 3, boot[0].Fields["routes"])
 	assert.Equal(t, true, boot[0].Fields["routes_mounted"])
+	assert.Equal(t, false, boot[0].Fields["secret_watch"], "a static secret has nothing to watch")
 	require.Len(t, find(slog.LevelWarn, "boot"), 1, "ClientIPHeader without TrustedProxies is warned about")
 
 	routes := map[string]httpapi.Route{}

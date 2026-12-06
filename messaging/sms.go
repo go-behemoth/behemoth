@@ -12,13 +12,15 @@ import (
 // messages are already waiting. The message was not queued.
 var ErrSMSQueueFull = errors.New("sms: the background queue is full")
 
-// ErrSMSClosed is returned by SMS.SendAsync after Close.
+// ErrSMSClosed is returned by SMS.SendAsync after Close, which
+// engine.Instance.Close calls at shutdown.
 var ErrSMSClosed = errors.New("sms: closed")
 
 // DefaultSMS is the core.SMS Boot puts on the AuthContext: the
 // application's SMSSender behind Send and SendAsync. It is DefaultMailer for
 // text messages, and shares its queue and workers code (sendQueue). The two
-// have separate queues: a slow mail provider does not hold up a code.
+// have separate queues: a slow mail provider does not hold up a code. As
+// with DefaultMailer, Close is not part of [core.SMS].
 type DefaultSMS struct {
 	*sendQueue[core.SMSMessage]
 }

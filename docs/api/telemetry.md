@@ -102,7 +102,7 @@ The client receives only `{"error": "internal server error"}` and the `X-Request
 
 ### Boot summary
 
-When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), and whether a key-value store is configured (`kv`).
+When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), whether a key-value store is configured (`kv`), and whether `Boot` follows the secret source for new secrets (`secret_watch`). `secret_watch` is false for a source that can't report new secrets, such as `crypto.StaticSecretSource`: rotating the secret then needs a restart.
 
 It also warns about configurations that work but are probably not what you meant. One such case is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored.
 
