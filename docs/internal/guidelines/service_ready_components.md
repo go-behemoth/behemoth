@@ -7,10 +7,11 @@ The guidelines are suggestions for new code and for changes. They do not describ
 The code it refers to lives in:
 
 - `engine/init.go`: `Prepare`, `Boot`, `BootConfig`, `PrepareConfig`
+- `engine/instance.go`: `Instance`, which stops what `Boot` started
 - `plugins/*`: each plugin's `Options`, `New`, and `Init`
 - `core/mail.go`: `MailSender`, `MailMessage`
 - `crypto/`: `SecretSource`, `WatchableSecretSource`, `PollingWatcher`
-- `messaging/mailer.go`: `DefaultMailer`, the one component with background workers
+- `messaging/`: `DefaultMailer` and `DefaultSMS`, whose shared send queue (`sendqueue.go`) runs background workers
 - `store/rate_limits.go`, `store/audit.go`: the purges
 
 The other guideline documents are [`http_contract.md`](http_contract.md), about what a client of the routes depends on, and [`transport_neutral_flows.md`](transport_neutral_flows.md), about flows and their wrappers.
@@ -24,7 +25,7 @@ In library mode the application is in the same process, and it does several jobs
 | builds plugins and options as Go values | values a file can carry |
 | registers hook handlers, writes and sends mail | calls to another process |
 | holds the secrets and hands them over | files and variables mounted by the platform |
-| schedules the purges and closes the mail queue | its own start and stop, which the platform triggers |
+| schedules the purges and closes the instance `Boot` returns | its own start and stop, which the platform triggers |
 | is one process | several replicas, replaced one at a time during an upgrade |
 
 Two questions cover most small decisions. Could this be set up from a file? Would it still be right with three replicas, one of them killed at any moment?
@@ -90,9 +91,20 @@ A component that needs periodic work offers it this way, and leaves the schedule
 
 ### What is started can be stopped
 
-A goroutine a component does start ends with a context or has a `Close`. `PollingWatcher.Watch` starts none: it blocks until its context is done, so its caller runs it in a goroutine and can wait for it. `DefaultMailer` starts its workers with the first background send, and `Close` waits for the queued messages.
+A goroutine a component does start ends with a context or has a `Close`. `PollingWatcher.Watch` starts none: it blocks until its context is done, so its caller runs it in a goroutine and can wait for it. `DefaultMailer` and `DefaultSMS` start their workers with the first background send, and their `Close` waits for the queued messages.
 
-A platform stops a process with `SIGTERM` and kills it some seconds later. Work that has no stop is cut off there.
+`Boot` owns the work it starts and returns it as an `engine.Instance`, whose `Close` stops all of it: the secret watch, and the mail and SMS queues. That work follows these rules:
+
+- It runs on a context of its own. The context given to `Boot` bounds `Boot` alone, so a deadline meant for the start does not stop the watch an hour later.
+- Only the instance stops it. Every plugin gets the `AuthContext`, so it has no `Close`, and neither have `core.Mailer` and `core.SMS`. One plugin could otherwise stop a queue that all of them send through.
+- Nothing starts that has nothing to do. `Boot` starts the secret watch only when the source can report new secrets (`crypto.Services.Watchable`).
+- A `Boot` that fails stops what it started before it returns.
+
+New background work that `Boot` starts joins the instance, so that one `Close` still stops everything. No plugin starts background work. A plugin that needs to is a design question: it would need a `Close` of its own, which the instance calls.
+
+`Close` waits until the work has stopped, or until its context ends. Its error names each part that did not finish, such as `mail queue: context deadline exceeded`, and nothing that had already stopped or had nothing to do, even when the context has already ended. An error from `Close` then means something was still running when it stopped waiting. For this, each part keeps a sign of being done that `Close` can check without blocking: the queue's count of pending messages, and the watch's `watchDone` channel. A `select` alone is not enough. Given a context that has ended and a goroutine that has not run yet, it almost always picks the context.
+
+A platform stops a process with `SIGTERM` and kills it some seconds later. Work that has no stop is cut off there. The service's `main` will stop its listener and then call `Instance.Close` within that time, as [Shut down](../../api/routers.md#shut-down) shows a library application doing.
 
 ### Nothing that matters lives only in memory
 
@@ -129,7 +141,7 @@ The framework and storage adapters are modules of their own, and the root `go.mo
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
 - `emailpassword.Options.ValidatePassword` and `ValidateEmail` are functions. `BootConfig.Hooks` and `PrepareConfig.Schema` are functions too. The application's `MailSender` is the only way to send, and it writes the message. `StaticSecretSource` is the only secret source. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "An application configures behemoth with Go values only".
-- The mail queue is in memory, and `Boot` returns no handle that stops everything it started. "The background mail queue is in memory and does not retry".
+- The mail and SMS queues are in memory and do not retry. `Instance.Close` sends what is queued at shutdown, but the messages queued in a replica that is killed are lost. "The background mail queue is in memory and does not retry".
 - No call reports whether the database and the key-value store answer. No entry.
 
 ## Design decisions
