@@ -41,9 +41,36 @@ These come from the Google guide and are non-negotiable.
 - **Inclusive language.** Use "allowlist/denylist," "primary/replica," and gender-neutral wording.
 - **One idea per sentence.** Prefer sentences under about 25 words.
 - **Lists:** Use numbered lists for ordered steps and bullets for unordered items. Make list items parallel. Introduce every list with a sentence ending in a colon.
+- **Give parallel items a list.** When you describe more than two items that each need their own explanation, such as the keys of a map or the cases a function handles, put one item on each line: its name, a colon, and its meaning. Don't chain them in one sentence with the names in parentheses. In a Go comment, begin each item with `- `, and gofmt sets the indentation.
+- **Make each description stand alone.** Say what a function returns, or what a value holds, so that the reader doesn't have to open another file to find out. If a caller uses it, say so in a separate sentence, after the description. The first time you mention a parameter, say what it holds, as in "the rate-limit config (`cfg`)".
+- `[For Agents]` **Reread each comment as a newcomer.** By the end of a long task, you know the design discussion and the code around each comment, and its reader may know only the file in front of them. Before you finish, reread the comments you wrote as that reader would, and rewrite any sentence they couldn't follow without opening another file.
 - **Placeholders in code** use `UPPER_SNAKE_CASE` and are explained immediately after the snippet.
 - **Every code example must compile.** Prefer a runnable `Example*` test function over an inline snippet.
 - **Terminology consistency.** Use one term for one concept everywhere. See the glossary in section 6.
+
+For example, this comment on an unexported function describes its result through its caller, and packs three keys and their meanings into one sentence:
+
+```go
+// weakenedRateLimits lists what cfg turns off or lets fail open, as the
+// fields of Boot's warning: "failure_mode" when every rule without a mode of
+// its own fails open, and the names of the rules set to fail open
+// ("fail_open") or turned off ("disabled"). It is empty when cfg weakens
+// nothing.
+```
+
+The rewrite says what the function returns, then who uses it, and gives each key its own line:
+
+```go
+// weakenedRateLimits lists what the rate-limit config (cfg) turns off or
+// lets fail open. Boot logs the list as a warning at startup. Its fields:
+//
+//   - "failure_mode": set to "fail_open" when every rule without a mode of
+//     its own fails open
+//   - "fail_open": the names of the rules set to fail open
+//   - "disabled": the names of the rules that are turned off
+//
+// The list is empty when cfg weakens no rule.
+```
 
 ## 3. Key distinctions between the three types
 
@@ -120,7 +147,7 @@ This is the biggest difference. API and website docs are public and must stand a
 - Link code to the decision that shaped it with a `// See ADR-NNNN.` comment, as described in the decisions README. Use these references in internal docs and comments on unexported code only, never in API or website docs.
 - `[For Agents]` Draft ADRs with status `Proposed` when asked. Never set a status to `Accepted`, and never edit or supersede an accepted record unless the user explicitly asks. The maintainers own decisions.
 - Document invariants explicitly (for example, migration safety rules, plugin lifecycle ordering, transaction nesting). State what breaks if the invariant is violated.
-- Comments on unexported code explain **why**, not what. Don't narrate the code.
+- Comments that walk through code inside a function body explain **why**, not what. Don't narrate the code line by line. The doc comment above an unexported function or type still says what it is or does, like the example in section 2.
 - Mark deferred work as `Deferred:` or `TODO(issue-link):` with a clear description.
 - Date-stamp or version-stamp anything likely to go stale.
 
@@ -144,6 +171,7 @@ Run through this before you finish any doc change.
 7. Are all links descriptive and valid?
 8. Did I use the glossary terms consistently?
 9. Did I change a generated website page by hand? If yes, revert and fix the source comment instead.
+10. Does each comment make sense to a reader who opened only its file, with parallel items listed one per line?
 
 ## 5. When requirements conflict
 
