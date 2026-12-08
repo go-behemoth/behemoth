@@ -93,6 +93,7 @@ Verifying does not sign the user in. No session is created.
 | verify | `token` is missing | `400` | `token_invalid_input` |
 | verify | the link is unknown, expired, already used, or replaced by a newer one | `401` | `invalid_verification_link` |
 | both | too many requests | `429` with `Retry-After` | `rate_limited` |
+| both | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 
 `redirect_url` follows the same rule as for a magic link: a path on your own site, or a URL on one of `RouterConfig.TrustedOrigins`. See [The redirect URL](magiclink.md#the-redirect-url).
 
@@ -159,6 +160,7 @@ The flow keeps an account's old address in the core `reserved_values` table whil
 | confirm, revert | the link is unknown, expired, used, or overtaken by a later request or a revert | `401` | `invalid_email_change_link` |
 | confirm, revert | the address belongs to another account by now, or is kept for another account that changed away from it | `409` | `email_taken` |
 | all | too many requests | `429` with `Retry-After` | `rate_limited` |
+| all | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 
 The change flow behaves as follows:
 

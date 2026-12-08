@@ -29,7 +29,10 @@ const AlgorithmFixedWindow RateLimitAlgorithm = "fixed_window"
 type Limiter interface {
 	// Allow atomically checks-and-records one attempt against key, and says
 	// whether it is allowed. An error means the attempt could not be
-	// counted; RateLimitConfig.FailureMode decides what happens to it.
+	// counted, and the rule's FailureMode decides what happens to the
+	// request. The mode also applies when Allow takes longer than the rule's
+	// timeout: ctx ends then, and the rate limiter stops waiting whether or
+	// not Allow returns.
 	Allow(ctx context.Context, key string, limit Limit) (LimitDecision, error)
 }
 
@@ -56,7 +59,6 @@ type Limit struct {
 // RateLimitAction is what a rule does with an attempt over its limit. The
 // empty value means ActionReject.
 type RateLimitAction string
-type FailureMode string
 
 const (
 	// ActionReject refuses the attempt until the rule's window ends.
@@ -70,23 +72,61 @@ const (
 	ActionLockout RateLimitAction = "lockout"
 )
 
+// FailureMode is what a rule does with a request when the request's count
+// fails, or takes longer than the rule's timeout. The empty value means
+// FailClosed.
+type FailureMode string
+
 const (
-	FailOpen   FailureMode = "fail_open"   // store unreachable -> log and allow the request
-	FailClosed FailureMode = "fail_closed" // store unreachable -> reject the request
+	// FailClosed refuses the request with an unavailable error of code
+	// errs.CodeServerBusy, a 503 over HTTP. It is not a rejection, so the
+	// flow's failed point does not fire. It is the default.
+	FailClosed FailureMode = "fail_closed"
+	// FailOpen logs a warning and lets the request through without a
+	// count. An outage of the counter storage turns the rule off while it
+	// lasts.
+	FailOpen FailureMode = "fail_open"
 )
 
-type RateLimitConfig struct {
-	FailureMode FailureMode // default: FailOpen
+// DefaultRateLimitTimeout is how long a rule waits for its count when
+// neither its RuleConfig nor RateLimitConfig sets a timeout.
+const DefaultRateLimitTimeout = 500 * time.Millisecond
 
-	// Limits replaces the Limit of the rules it names, route and hook
-	// rules alike, core's and the plugins'. A rule keeps its key, its
+// RateLimitConfig changes the declared rate-limit rules by name, and says
+// what a rule does when a count fails or is slow. The zero value checks
+// every rule as declared, waits up to DefaultRateLimitTimeout for each
+// count, and refuses a request whose count failed or timed out.
+type RateLimitConfig struct {
+	// FailureMode is the mode of every rule whose RuleConfig sets none.
+	// Empty means FailClosed, and Boot fails on a value it doesn't know.
+	FailureMode FailureMode
+	// Timeout is how long a count may take, for every rule whose RuleConfig
+	// sets none. Zero means DefaultRateLimitTimeout, and Boot then logs a
+	// warning: measure the counter storage's latency under load and set a
+	// value above it. A negative value fails Boot.
+	Timeout time.Duration
+	// Rules changes the rules it names, route and hook rules alike, core's
+	// and the plugins'. Boot fails on a name no rule has.
+	Rules map[string]RuleConfig
+}
+
+// RuleConfig changes the rate-limit rule that its key in
+// RateLimitConfig.Rules names. A zero field keeps what the rule declares,
+// or what RateLimitConfig sets for every rule.
+type RuleConfig struct {
+	// Limit replaces the rule's declared limit. The rule keeps its key, its
 	// algorithm and its point; only the numbers change. Boot fails on a
-	// name no rule has, and on a Limit without a positive Max and Window.
-	Limits map[string]Limit
-	// Disabled names rules that are not checked. A disabled route rule
-	// leaves its routes without a limit, as a rule declared with Disabled
-	// does. Boot fails on a name no rule has.
-	Disabled []string
+	// Limit that is not zero and lacks a positive Max or Window.
+	Limit Limit
+	// Disabled turns the rule off: nothing is counted for it. A disabled
+	// route rule leaves its routes without a limit, as a rule declared
+	// with Disabled does.
+	Disabled bool
+	// FailureMode replaces RateLimitConfig.FailureMode for the rule.
+	FailureMode FailureMode
+	// Timeout replaces RateLimitConfig.Timeout for the rule. A negative
+	// value fails Boot.
+	Timeout time.Duration
 }
 
 // RateLimitRule is a rule that a transport applies itself, such as an HTTP
@@ -234,9 +274,9 @@ type RateLimiter interface {
 	// RateLimitCatalog.DeclareRule. key is what the transport counts the
 	// call per, such as the client's address. ip is the client's address,
 	// which the audit event of a refusal records; "" when the transport
-	// knows none. The rule's limit is the one RateLimitConfig.Limits sets
-	// for its name, if any, and a refusal is the same error as a hook
-	// rule's. A rule declared Disabled, or named in RateLimitConfig.Disabled,
-	// lets every call through. An undeclared name is a configuration error.
+	// knows none. RateLimitConfig.Rules changes the rule as it changes a
+	// hook rule, and a refusal is the same error as a hook rule's. A rule
+	// declared Disabled, or turned off in RateLimitConfig.Rules, lets every
+	// call through. An undeclared name is a configuration error.
 	CheckRule(ctx context.Context, name, key, ip string) error
 }

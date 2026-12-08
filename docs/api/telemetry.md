@@ -434,7 +434,7 @@ These queries are a starting point:
 - **Database health:** alert on `behemoth.store.errors` with `error_category="database"`. `not_found` is counted too and is a normal answer: sign-up looks an address up and expects to find nothing.
 - **A slow hook handler:** `behemoth.hook.duration` by `plugin`. Handlers on data points run inside a database transaction, so a slow one also holds locks.
 - **Hook errors:** with `phase="before"` they are refusals, which is how a handler stops an operation. With `phase="after"` or `"failed"` a handler did not do its work.
-- **Rate limiting:** `behemoth.ratelimit.checks` with `result="limited"` by `rule`. `result="error"` means the counter store is down. A hook rule that is `skipped` on every call reads a value its point does not publish.
+- **Rate limiting:** `behemoth.ratelimit.checks` with `result="limited"` by `rule`. `result="error"` means the counter storage failed, and `result="timeout"` that it answered later than the rule's timeout. Alert on both: each one is a request that the rule's failure mode refused or let through uncounted. `result="canceled"` is a caller that went away while its count ran. A hook rule that is `skipped` on every call reads a value its point does not publish.
 - **Password hashing capacity:** a rising `behemoth.password.wait` means sign-ins queue for the hasher, and any `behemoth.password.busy` means some were refused with `503`. Both are per process, so they are a signal to add replicas.
 
 ### Measure your own code

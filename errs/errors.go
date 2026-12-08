@@ -138,10 +138,18 @@ func NewRateLimited(op, ruleName string, retryAfter time.Duration) *DomainError 
 	}
 }
 
-// CodeServerBusy is the code of an unavailable error for an operation
-// refused because the server is at capacity, such as a password hash that
-// waited too long for its turn.
+// CodeServerBusy is the code of an unavailable error for an operation the
+// server can't take now: a password hash that waited too long for its turn,
+// or an attempt whose rate-limit count failed or took too long. A client
+// waits for Retry-After and tries again.
 const CodeServerBusy = "server_busy"
+
+// NewServerBusy reports an operation refused with CodeServerBusy. Every such
+// refusal has the same message, so a client can't tell which part of the
+// server refused. retryAfter is as for NewUnavailable.
+func NewServerBusy(op string, retryAfter time.Duration) *DomainError {
+	return NewUnavailable(op, CodeServerBusy, "the server is busy, please try again later", retryAfter)
+}
 
 // NewUnavailable reports that the system can't take the operation now and
 // that a later attempt may succeed. message is sent to the client.

@@ -80,7 +80,7 @@ The flow benchmarks booted Behemoth with this configuration:
 - One user, signed up and signed in by calling the plugin in the process. That sign-in's token is the one the session check uses.
 - No key-value store, so sessions and rate-limit counters are in the database.
 - No telemetry, except where database calls were counted.
-- Core's per-address limits on sign-in and sign-up turned off (`RateLimitConfig.Disabled`) in the timed benchmarks, because one address signs in thousands of times. They stayed on where database calls were counted.
+- Core's per-address limits on sign-in and sign-up turned off (`Disabled` in `RateLimitConfig.Rules`) in the timed benchmarks, because one address signs in thousands of times. They stayed on where database calls were counted.
 
 Every benchmark used `b.Loop` and reported allocations. The time per operation of a `b.RunParallel` benchmark is the wall time divided by the operations of all goroutines. A lower number means more throughput in total, not a faster single call.
 
@@ -456,7 +456,7 @@ Core's per-address limits allow ten sign-ins a minute from one address. A load t
 1. Set `RouterConfig.TrustedProxies` to the load generator's network.
 2. Have each virtual user send an `X-Forwarded-For` address of its own, from a pool.
 
-The limiter then counts as it does in production. A scenario that measures something else may turn a rule off with `RateLimitConfig.Disabled`, and says so in its script.
+The limiter then counts as it does in production. A scenario that measures something else may turn a rule off with `Disabled` in `RateLimitConfig.Rules`, and says so in its script.
 
 ### Scenarios
 

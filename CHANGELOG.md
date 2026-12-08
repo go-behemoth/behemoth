@@ -52,12 +52,17 @@ Tags are never moved or deleted after they are pushed.
 ### Added
 
 - The README has a quick start that you can run from an empty directory to a first sign-up and sign-in against PostgreSQL. `examples/quickstart` holds the same code, and a test fails when the README's code differs from it.
-- The [Hooks](docs/api/hooks.md#choose-what-happens-when-counting-fails) page documents `RateLimitConfig.FailureMode`: what happens to a request when the storage of a rate limit can't count an attempt. `core.FailOpen` is the default, and `core.FailClosed` refuses the request.
+- The [Hooks](docs/api/hooks.md#choose-what-happens-when-counting-fails) page documents what happens to a request when the storage of a rate limit can't count an attempt, or takes too long, and how to choose it for each rule.
 - The [Callers](docs/api/callers.md) page lists the permissions of the two-factor plugin: `two_factor:read`, `two_factor:manage`, and `user:reset_two_factor`.
 - `errs.CodeJWTTooLarge` (`token_too_large`). `crypto.VerifyJWT` and `JWTProvider.Verify` refuse a token over 64 KiB, or with a header over 8 KiB, with it, before any of the token is decoded.
 - `errs.CodeUnknownKeyVersion`, the code of the error the key manager returns for a key version it does not hold. A `crypto.KeyManager` of your own returns it too, so that an internal JWT naming such a version is a refused token.
 - `crypto.DefaultKeyManager.Watch` and `crypto.Services.Watch` follow a `WatchableSecretSource` until their context is done, and apply each new secret it reports. `Watchable`, on both, reports whether there is such a source to follow. `engine.Boot` starts the watch only then, and runs it until `engine.Instance.Close`. Its `behemoth booted` line has a `secret_watch` field that says whether it did. The field replaces the Info line `secret source does not support hot rotation; rotation requires a restart`.
 - `engine.Instance`, the result of `engine.Boot`. Its `Auth` field holds the `AuthContext`, and its `Close` method stops what `Boot` started: it ends the secret watch, stops the mail and SMS queues from taking messages, and waits for the messages still queued. Its error names each part that did not finish, and no part that had nothing left to do, even when the context has already ended. See [Shut down](docs/api/routers.md#shut-down).
+- `RateLimitConfig.Timeout`: how long a rate-limit check waits for its count before the rule's failure mode applies. Zero means `core.DefaultRateLimitTimeout`, 500 ms, and a negative timeout fails `engine.Boot`. The check stops waiting at the timeout even when the counter storage ignores its context, as a go-redis client does unless `ContextTimeoutEnabled` is set.
+- `RateLimitConfig.Rules`, which changes a rule by its name with a `core.RuleConfig`: its limit, whether it is off, and a failure mode and a timeout of its own.
+- `errs.NewServerBusy`, the unavailable error with code `server_busy`. The password hasher and the rate limiter refuse with it, so both refusals have the same message.
+- Two results of the `behemoth.ratelimit.checks` metric: `timeout`, for a count that took longer than the rule's timeout, and `canceled`, for a check whose caller's context ended first. A canceled check returns the context's error and applies no failure mode.
+- `engine.Boot` logs a warning while `RateLimitConfig.Timeout` is not set, and another that names the rules that are turned off or fail open.
 
 ### Changed
 
@@ -71,6 +76,9 @@ Tags are never moved or deleted after they are pushed.
 - `engine.Boot` returns an `*engine.Instance` instead of the `*core.AuthContext`. Use its `Auth` field where you used the `AuthContext`. When your application stops, call its `Close` method after your HTTP server has stopped, and before you flush your telemetry and close your database. `Close` closes the mail and SMS queues, and replaces your calls to `Mailer.Close` and `SMS.Close`.
 - `core.Mailer` and `core.SMS` no longer have a `Close` method, so the `AuthContext` that every plugin gets no longer offers a way to stop the queues that all plugins send through. `engine.Instance.Close` closes them.
 - The context you give `engine.Boot` bounds `Boot` alone: the database checks and the first load of the secrets. The secret watch keeps the context's values, and runs until `Instance.Close`. It used to run until the context ended, so a `Boot` given a context with a timeout stopped following the secret source when the timeout passed.
+- A rate-limit rule fails closed by default. When the storage of its counter fails, or takes longer than the timeout, the request is refused with `503`, the code `server_busy`, and `Retry-After: 1`. Such a request used to go through. Set `RateLimitConfig.FailureMode` to `core.FailOpen` to keep that. A deployment with neither Redis nor the `rate_limits` table can't count, so it now refuses every request a rule covers, such as each sign-in and sign-up.
+- `core.FailClosed` refuses with an unavailable error of code `server_busy`, which a route answers with `503`. It used to refuse with `rate_limited` and `429`, the answer for a client over its limit, and the flow's failed point fired, so an outage of the counter storage was audited as failed sign-ins. The new refusal fires no failed point.
+- `RateLimitConfig.Rules` replaces `Limits` and `Disabled`. Write `Limits: map[string]core.Limit{name: limit}` as `Rules: map[string]core.RuleConfig{name: {Limit: limit}}`, and a name in `Disabled` as `name: {Disabled: true}` in `Rules`.
 
 ### Fixed
 
@@ -79,6 +87,7 @@ Tags are never moved or deleted after they are pushed.
 - An internal JWT whose `kid` names a key version the key manager does not hold is refused with `unknown_signing_key`. It returned the key manager's security error, which a route answers with `500`.
 - A `Boot` that fails stops what it started before it returns: it starts no secret watch, and closes the mail and SMS queues once the messages queued during `Boot` are sent. It used to leave the secret watch running until its context ended, and the queues open.
 - `messaging.DefaultMailer.Close` and `messaging.DefaultSMS.Close` return nil when no message is queued or being sent, even when their context has already ended. With such a context they almost always returned its error, even for a queue that never held a message. These are the methods that `Mailer.Close` and `SMS.Close` ran, and that `engine.Instance.Close` calls now.
+- `engine.Boot` fails on a `RateLimitConfig.FailureMode` it does not know, such as `"fail-closed"`. A check with such a mode used to let the request through when its count failed, as `core.FailOpen` does.
 
 ### Security
 

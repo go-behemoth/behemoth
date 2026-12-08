@@ -91,6 +91,7 @@ The routes sit directly under the router's base path.
 | verify | `token` is missing | `400` | `token_invalid_input` |
 | verify | the link is unknown, expired, already used, or replaced by a newer one | `401` | `invalid_magic_link` |
 | both | too many requests | `429` with `Retry-After` | `rate_limited` |
+| both | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 | both | a hook handler rejected the request with a typed error | the error's status | the error's code |
 
 Verify gives one answer for every link it refuses, so the response does not tell an expired link from one that never existed.

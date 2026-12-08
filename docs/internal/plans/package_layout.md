@@ -131,7 +131,7 @@ An identifier keeps its name unless the new package makes the name stutter or co
 | `PathSessionToken` | `core` | `httpapi` |
 | `SignInResult` | `core` | |
 | `SignInUserKey`, `SignInTokenKey`, `SignInStatusKey`, `SignInStatusSecondFactor`, `WriteSignIn` | `core` | `httpapi` |
-| `RateLimitAlgorithm`, `AlgorithmFixedWindow`, `Limiter`, `Limit`, `RateLimitAction` and its values, `FailureMode` and its values, `RateLimitConfig`, `HookRateLimitRule`, `KeyByValues`, `AtomicIncrementer` | `core` | |
+| `RateLimitAlgorithm`, `AlgorithmFixedWindow`, `Limiter`, `Limit`, `RateLimitAction` and its values, `FailureMode` and its values, `DefaultRateLimitTimeout`, `RateLimitConfig`, `RuleConfig`, `HookRateLimitRule`, `KeyByValues`, `AtomicIncrementer` | `core` | |
 | `RateLimitCatalog`, `RateLimiter` | `core` | Their route methods go. Step 12a replaces `CheckRouteLimit` with `CheckRule` and adds `RateLimitRule`, `DeclareRule`, and `Rule`; step 12b removes `DeclareRouteRateLimitRule` and `RulesForRoute`. See *Route rules are matched in `httpapi` and counted in `core`*. |
 | `RouteRateLimitRule`, `SplitPath`, `MatchesPath`, `MatchesMethod`, `BestRouteMatch` | `core` | `httpapi` |
 | the crypto aliases in `types/crypto.go` | removed. Callers use `crypto`. | |

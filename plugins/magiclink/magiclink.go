@@ -55,9 +55,9 @@ const (
 	HookRequestFailed core.HookPoint = "auth.magicLink.requestFailed"
 )
 
-// Names of the rate-limit rules the plugin declares. RateLimitConfig.Limits
-// and Disabled change them by name. Verify attempts are sign-ins, which
-// core's core.signin.address counts per client address and method.
+// Names of the rate-limit rules the plugin declares. RateLimitConfig.Rules
+// changes them by name. Verify attempts are sign-ins, which core's
+// core.signin.address counts per client address and method.
 const (
 	RuleRequestAddress = "magiclink.request.address" // link requests per client address
 	RuleRequestEmail   = "magiclink.request.email"   // link requests per email, from any caller

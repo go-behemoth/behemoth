@@ -1,10 +1,10 @@
 # Rate limiter
 
-This document explains how rate limiting works: how a rule becomes a check, the fixed-window algorithm, the two places counters are kept (Redis and the `rate_limits` table), how the database counter behaves when many requests hit one key at once, how old counters are removed, and what is not built.
+This document explains how rate limiting works: how a rule becomes a check, what a rule does when its count fails or is slow, the fixed-window algorithm, the two places counters are kept (Redis and the `rate_limits` table), how the database counter behaves when many requests hit one key at once, how old counters are removed, and what is not built.
 
 The code lives in:
 
-- `core/ratelimit.go`: `RateLimitAlgorithm`, `Limiter`, `LimitDecision`, `Limit`, `RateLimitRule`, `HookRateLimitRule`, `KeyByValues`, `KeyByClientIP`, `RateLimitConfig`, `AtomicIncrementer`, `RateLimiter`
+- `core/ratelimit.go`: `RateLimitAlgorithm`, `Limiter`, `LimitDecision`, `Limit`, `RateLimitRule`, `HookRateLimitRule`, `KeyByValues`, `KeyByClientIP`, `FailureMode`, `DefaultRateLimitTimeout`, `RateLimitConfig`, `RuleConfig`, `AtomicIncrementer`, `RateLimiter`
 - `httpapi/ratelimit.go`: `RouteRateLimitRule`, `DeclareRouteRules`, `BestRouteMatch`
 - `ratelimit/fixed_window.go`: `FixedWindow`, the one algorithm
 - `ratelimit/limiter.go`, `ratelimit/catalog.go`: `DefaultRateLimiter`, `NewDefaultRateLimiter`, `DefaultRateLimitCatalog`, `resolveRateLimitStore`, `dbCounterStore`
@@ -21,12 +21,12 @@ The code lives in:
 | Piece | State |
 |---|---|
 | Rule declaration and matching (`RateLimitCatalog`, `BestRouteMatch`) | works |
-| `DefaultRateLimiter.evaluate`: refusal, failure mode, one audit event per window | works |
+| `DefaultRateLimiter.evaluate`: refusal, a wait bounded by the rule's timeout, the failure mode, one audit event per window | works |
 | Fixed-window algorithm (`ratelimit.FixedWindow`) | works |
 | Database counter (`Store.IncrementRateLimit`) | works; used when no key-value storage can count |
 | Redis counter (`RedisAdapter.Increment`) | works; used when Redis is the configured key-value storage |
 | Core rules | three hook rules per client address: sign-in and sign-up, each 10 attempts a minute per method, and session token issues, 30 a minute |
-| Changing a rule by name (`RateLimitConfig.Limits`, `Disabled`) | works, for route and hook rules |
+| Changing a rule by name (`RateLimitConfig.Rules`): its limit, whether it is off, its failure mode and its timeout | works, for route and hook rules |
 | Lockout (`ActionLockout`) | `[Not built]` the catalog rejects a rule that asks for it; see *Lockout is declared and rejected* |
 | Sliding window, token bucket | `[Not built]` |
 | Removal of old database counters | the method exists, nothing schedules it |
@@ -38,11 +38,11 @@ The code lives in:
 A check passes through these steps:
 
 1. A rule is declared at `Prepare` time: a `HookRateLimitRule` (attached to a before-phase hook point), which a plugin declares in `Declare`, or an `httpapi.RouteRateLimitRule` (matched by method and path), which a plugin returns from `httpapi.RouteRulesPlugin`. `Prepare` declares a route rule's counting part, a `RateLimitRule`, under its name (`httpapi.DeclareRouteRules`; see *A transport counts its own rules*). Each carries a `Limit{Max, Window}`, the name of an algorithm, and an action. The catalog rejects an unknown algorithm name, a limit without a positive `Max` and `Window`, and any action other than `ActionReject` (the empty value means `ActionReject`).
-2. At `Boot`, `NewDefaultRateLimiter` checks the names in `RateLimitConfig.Limits` and `Disabled` against the catalog (`HasRule`), picks the counter storage (`resolveRateLimitStore`), and builds one `Limiter` per algorithm over it (`newLimiters`).
-3. At request time `DefaultRateLimiter` (`CheckHookLimit`, or `CheckRule` for a route rule) skips a rule `Disabled` names, builds the key as `<rule name>:<KeyFunc result>`, for example `core.signin.address:1.2.3.4|emailpassword`, and `limiterFor` picks the rule's limiter. The limit is the one `Limits` sets for the rule, else the declared one (`limitOf`). A hook rule's `KeyFunc` also returns whether the rule applies; when it does not, the rule is skipped and the steps below don't run for it.
-4. `evaluate` calls `limiter.Allow(ctx, key, limit)`, which returns a `core.LimitDecision`: whether the attempt is allowed, the retry-after, and whether it is the window's first refusal.
+2. At `Boot`, `NewDefaultRateLimiter` checks `RateLimitConfig` (`checkRateLimitConfig`): the names in `Rules` against the catalog (`HasRule`), each limit, each failure mode, and each timeout. It picks the counter storage (`resolveRateLimitStore`), and builds one `Limiter` per algorithm over it (`newLimiters`).
+3. At request time `DefaultRateLimiter` (`CheckHookLimit`, or `CheckRule` for a route rule) applies `RateLimitConfig` to the rule (`settingsFor`). It skips a rule whose entry in `Rules` turns it off. The limit, the failure mode, and the timeout come from the entry, else from `RateLimitConfig`'s defaults, else from behemoth's: the declared limit, `FailClosed`, and `DefaultRateLimitTimeout`. It builds the key as `<rule name>:<KeyFunc result>`, for example `core.signin.address:1.2.3.4|emailpassword`, and `limiterFor` picks the rule's limiter. A hook rule's `KeyFunc` also returns whether the rule applies; when it does not, the rule is skipped and the steps below don't run for it.
+4. `evaluate` calls `limiter.Allow(ctx, key, limit)` through `allowWithin`, which waits no longer than the rule's timeout. `Allow` returns a `core.LimitDecision`: whether the attempt is allowed, the retry-after, and whether it is the window's first refusal.
 5. If the attempt is not allowed, it returns a `rate_limited` error with a retry-after: the time left in the window. The router answers `429` and sets `Retry-After` to that time in whole seconds, rounded up. On the window's first refusal (`FirstRefusal`) it also records a `ratelimit.exceeded` audit event (outcome `denied`, best effort) with the rule's name, the counter key, and the client address. The later refusals of the window are counted in `behemoth.ratelimit.checks` and not recorded; see *One audit event per window*. With `AuditConfig.OmitIPAndAgent` the event has neither the address nor the key, which for a rule per address is the address.
-6. If `Allow` itself fails, `RateLimitConfig.FailureMode` decides: `FailOpen` (the default) lets the request through and logs a warning; `FailClosed` rejects it.
+6. If `Allow` fails, or takes longer than the rule's timeout, the rule's failure mode decides (`countFailed`): `FailClosed`, the default, refuses the request with `server_busy`, and `FailOpen` lets it through. If the caller's context ends first, the check returns the context's error and no mode applies. See *A failed or slow count*.
 
 Route rules and hook rules differ in one way. For a route, the single most specific matching rule applies. For a hook point, every declared rule is evaluated and all must pass.
 
@@ -68,7 +68,7 @@ CheckRule(ctx context.Context, name, key, ip string) error // RateLimiter
 ```
 
 - **`httpapi.DeclareRouteRules` declares each route rule's `RateLimitRule`** (`RouteRateLimitRule.RateLimitRule`) under the same name, so names stay unique across hook and route rules, and `HasRule` and `RateLimitConfig` know every rule. `Prepare` keeps the route rules on `PreparedApp.RouteRules` for the router.
-- **`rateLimitWrap` resolves the client's address, calls `KeyFunc`, and passes the rule's name, the key and the address to `CheckRule`.** `CheckRule` looks the rule up, skips it when it is declared `Disabled` or named in `RateLimitConfig.Disabled`, and evaluates it like a hook rule. An undeclared name is a configuration error.
+- **`rateLimitWrap` resolves the client's address, calls `KeyFunc`, and passes the rule's name, the key and the address to `CheckRule`.** `CheckRule` looks the rule up, skips it when it is declared `Disabled` or turned off in `RateLimitConfig.Rules`, and evaluates it like a hook rule. An undeclared name is a configuration error.
 - **The address is passed for the audit event.** A route rule runs before the authentication stage, so the request has no caller yet to read it from.
 
 `ratelimit` holds no HTTP type, and another transport that limits calls by a rule of its own declares a `RateLimitRule` and calls `CheckRule` the same way.
@@ -125,18 +125,20 @@ With a limit of 10 a minute, a client's attempts look like this:
 - **The sign-in rule is keyed by address and not by email** on purpose. A per-account limit lets anyone lock a user out by failing on that user's email. The cost is that an attacker with many addresses is not slowed per account.
 - **The plugins' limits per address follow the same pattern**, with names that end in `.address`, on their flows' before points. `username.available.route` stays a route rule: `Available` fires no hook point. The email verification send rule counts only the sends a caller asks for (`SendVerification` marks them), not the plugin's own sends for a new user, so that a busy address can't leave a new user without a link.
 
-An application changes any rule by its name, route or hook, with `RateLimitConfig`:
+An application changes any rule by its name, route or hook, with `RateLimitConfig.Rules`:
 
 ```go
 engine.BootConfig{
 	RateLimit: core.RateLimitConfig{
-		Limits:   map[string]core.Limit{engine.RuleSignInAddress: {Max: 20, Window: time.Minute}},
-		Disabled: []string{engine.RuleSignUpAddress},
+		Rules: map[string]core.RuleConfig{
+			engine.RuleSignInAddress: {Limit: core.Limit{Max: 20, Window: time.Minute}},
+			engine.RuleSignUpAddress: {Disabled: true},
+		},
 	},
 }
 ```
 
-`Boot` fails on a name no rule has and on a limit without a positive `Max` and `Window`. A disabled route rule leaves its routes without a limit, like a rule declared with `Disabled`. A route rule declared with `Disabled`, or a more specific one for the same path, still works for route rules; a hook rule can be changed only through the configuration.
+`Boot` fails on a name no rule has and on a limit that is set without a positive `Max` and `Window`. A disabled route rule leaves its routes without a limit, like a rule declared with `Disabled`. A route rule declared with `Disabled`, or a more specific one for the same path, still works for route rules; a hook rule can be changed only through the configuration.
 
 ### What a hook rule can key on
 
@@ -195,6 +197,24 @@ Two cases need the second value. A rule per client address has no address when t
 
 A route rule's `KeyFunc` keeps its single return value. It always has a request and a resolved client address, so it has no call it does not apply to.
 
+### A failed or slow count
+
+A count fails when the counter storage returns an error, and is late when it takes longer than the rule's timeout. The rule's failure mode treats both alike:
+
+| Mode | The request | Warn line under `ratelimit` | `result` in `behemoth.ratelimit.checks` |
+| --- | --- | --- | --- |
+| `FailClosed`, the default | refused with `errs.NewServerBusy`: `503 server_busy`, `Retry-After: 1` | `rate limit store unavailable`, or `rate limit count timed out` | `error` or `timeout` |
+| `FailOpen` | let through without a count | the same | the same |
+
+- **The refusal is not a rejection.** `CategoryUnavailable` is outside `errs.IsRejection`, so `core.FailIfRejected` does not fire the flow's failed point, and an outage is not audited as failed sign-ins. The router logs the refusal at Warn. Its message is the password hasher's, so a client can't tell which of the two refused.
+- **`allowWithin` bounds the wait in two ways.** `Allow` runs in a goroutine, under a context that ends at the deadline, which stops a store that honors it. The limiter waits on that context too, so it returns at the deadline when the store ignores it. A go-redis client does unless `ContextTimeoutEnabled` is set, and then waits up to its `ReadTimeout`, 5 s by default. The goroutine ends when the store answers, and the answer is dropped.
+- **A late answer still counts.** The store writes the attempt after the limiter stopped waiting, so a refused request can use one attempt of its key's window.
+- **A caller that gives up is not a store failure.** When the caller's context ends first, the check returns that context's error, applies no mode, and is counted as `canceled`.
+- **The settings are per rule.** `RateLimitConfig.FailureMode` and `Timeout` apply to every rule, and an entry in `Rules` changes them for one. Their zero values mean `FailClosed` and `DefaultRateLimitTimeout`, 500 ms. `checkRateLimitConfig` refuses an unknown mode and a negative timeout at `Boot`.
+- **`Boot` warns on every start** (`logBootSummary`): while `RateLimitConfig.Timeout` is zero, and with the names of the rules that are turned off or set to fail open (`weakenedRateLimits`).
+
+The reasoning, and the options that lost, are in [ADR-0012](../decisions/0012-failing-closed-when-a-rate-limit-count-fails.md).
+
 ---
 
 ## The database counter
@@ -243,12 +263,10 @@ Contention behaves as follows:
 
 - **Every lost race is someone else's success.** When several calls read the same count, exactly one write matches. The others retry. The counter always moves forward; no call blocks another.
 - **Retries are bounded.** `rateLimitAttempts` is 32. A call gives up only after losing 32 races in a row, which needs at least that many other calls to have incremented the same key in the meantime.
-- **Giving up returns an error**, not a count. The limiter treats it as a store failure, so `FailureMode` decides what happens to the request.
+- **Giving up returns an error**, not a count. The limiter treats it as a store failure, so the rule's failure mode decides what happens to the request.
+- **The rule's timeout also ends the retries.** The loop runs under the context `allowWithin` gives it, so a call still retrying at the deadline fails, and the check counts as `timeout`.
 
-`[Important]` This creates a gap under the default `FailOpen`. The situation that exhausts the retries is a flood of requests on one key, which is exactly what a limit is meant to stop. With `FailOpen`, the requests that give up are allowed through. Two mitigations:
-
-- Use `FailClosed` for rules that protect sign-in and similar endpoints.
-- Prefer a key-value store with a native atomic increment for high-traffic keys. The database counter is the fallback, and it is the slower path by design: two round trips per attempt at best.
+The situation that exhausts the retries is a flood of requests on one key, which is exactly what a limit is meant to stop. Under the default `FailClosed`, the requests that give up are refused with `server_busy`. A rule set to `FailOpen` lets them through, so keep the rules that protect sign-in and similar endpoints closed. For high-traffic keys, prefer a key-value store with a native atomic increment: the database counter is the fallback, and the slower path by design, with two round trips per attempt at best.
 
 In practice the number of calls contending for one key is limited by the database connection pool, so 32 consecutive losses needs a pool and a burst both well above that size.
 
@@ -331,7 +349,8 @@ These limits apply:
 - **There is no lockout.** `ActionLockout` and `LockoutFor` exist on the rule types, and a rule that uses the action fails at `Prepare`. A refused key is let in again when its window ends.
 - **A burst across the window boundary.** A client can make `Max` attempts at the end of one window and `Max` at the start of the next.
 - **Sign-up's limit equals sign-in's.** Sign-ups are rarer than sign-ins, so a lower number would fit; 10 a minute was chosen to match. The password reset routes have rules of their own, declared by the email/password plugin when reset is on.
-- **A deployment without the `rate_limits` table and without Redis is not limited.** The counter fails, and with the default `FailOpen` the request goes through with a Warn line under the `ratelimit` component. `behemoth.ratelimit.checks{result="error"}` counts it.
+- **A deployment without the `rate_limits` table and without Redis refuses every request a rule covers.** The counter fails, and under the default `FailClosed` the request gets `503 server_busy`, with a Warn line under the `ratelimit` component. `behemoth.ratelimit.checks{result="error"}` counts it. `Boot` does not check the counter storage, so this shows at the first request.
+- **Rules wait one after another.** The rules of a hook point are checked in turn, so a request that two rules cover can wait twice the timeout. During an outage, every request a rule covers waits the full timeout before its mode applies. `[Not built]` A circuit breaker in each replica, which skips the store for a while after several failed or late counts in a row, would cut both waits.
 - **A hook rule keys on what its point publishes.** `HookRateLimitRule.KeyFunc` receives the `HookContext` and not the payload. The firing sites in *What a hook rule can key on* publish values for it in `hctx.Values`. On any other point a rule has the caller and whatever an enclosing operation published.
 - **A hook rule runs after the input is decoded.** A route rule refused a request before its body was read; a hook rule on the flow's before point runs once the wrapper has decoded the body and the flow has started. A flood of requests now costs a decode each, and for the magic link and OAuth completions a token read, before it is refused. Malformed input that a flow refuses before its before point, such as a phone number that does not parse, is not counted.
 - **A skipped hook rule does not limit the call.** That is the point of skipping, and it means a rule attached to a point that never publishes what it reads limits nothing. `result="skipped"` in `behemoth.ratelimit.checks` shows it.
@@ -340,7 +359,7 @@ These limits apply:
 - **Old database counters are not removed** unless the application schedules `Store.Purge` or `PurgeExpiredRateLimits` (above).
 - **A refusal still writes the counter.** Only the audit event is limited to one per window. With the counters in the `rate_limits` table, each refused attempt is one update of the key's row, which does not grow the table.
 - **A rule's own `Limiter` decides what is audited.** One that never sets `FirstRefusal` gets no `ratelimit.exceeded` event; its refusals are still counted in the metric.
-- **A lower limit can skip a window's event.** When `RateLimitConfig.Limits` lowers a rule's `Max` at a restart, a key whose count in the current window is already past the new `Max+1` gets no event until that window ends.
+- **A lower limit can skip a window's event.** When `RateLimitConfig.Rules` lowers a rule's `Max` at a restart, a key whose count in the current window is already past the new `Max+1` gets no event until that window ends.
 
 ---
 
@@ -350,18 +369,24 @@ These limits apply:
 | --- | --- | --- |
 | `TestFixedWindow` | `ratelimit/fixed_window_test.go` | allowed up to `Max`, refused after, only the attempt counted `Max+1` is the first refusal, retry-after from the window's end and its caps, a failing counter |
 | `TestRateLimitRulesNameTheirAlgorithm` | `ratelimit/limiter_test.go` | what the catalog accepts, and `limiterFor`. `ActionLockout` and an unknown action are rejected on the rules of `DeclareRule` and on hook rules, also when the rule has its own `Limiter` |
-| `TestRateLimiterMetrics` | `ratelimit/limiter_test.go` | `evaluate`: the three results, an audit event for the first refusal and none for a later one |
+| `TestRateLimiterMetrics` | `ratelimit/limiter_test.go` | `evaluate`: `allowed`, `limited` and `error`, a failed count refused with `server_busy` by default, an audit event for the first refusal and none for a later one |
+| `TestRateLimitFailureModeIsPerRule` | same | a failed count gets the rule's mode, else `RateLimitConfig.FailureMode`, else `FailClosed`. The refusal is `server_busy` with a `Retry-After` of one second and is not a rejection |
+| `TestRateLimitCountTimesOut` | same | a count later than the rule's timeout gets the rule's mode, from a store that ignores its context, one that gives up at the deadline, and one that answers late. A rule's own timeout replaces `RateLimitConfig`'s. Each is counted as `timeout` and logged |
+| `TestRateLimitCheckStopsWithItsCaller` | same | a caller whose context is cancelled, or whose deadline passes, gets the context's error and no mode, also under `FailOpen`, and the check counts as `canceled` |
 | `TestStoreContract/*/RateLimits` | `tests/store/contract_test.go` | the database counter on every backend: concurrent counts, the window's end, the reset |
 | `TestRedisIncrement` | `tests/storage/kv_storage_test.go` | the Redis counter: concurrent counts, the expiry, the reset, a counter without an expiry |
 | `TestHookRateLimitRulesKeyOnPublishedValues` | `tests/plugins/emailpassword_test.go` | hook rules under a real `Boot`, without a request: per email on sign-up and sign-in (normalized, and not moved by a handler's rewrite), per user on session create, per kind and subject on token issue. A sign-in without an email and a token without a subject are not counted |
 | `TestHookRuleIsSkippedWhenItDoesNotApply` | `ratelimit/limiter_test.go` | `CheckHookLimit`: a rule whose `KeyFunc` returns `false` is skipped and counted as `skipped`, the point's other rules still run, `"", true` is counted |
 | `TestKeyByValues` | `core/ratelimit_test.go` | the joined key, and `false` for a missing, nil or empty entry |
 | `TestKeyByClientIP` | same | the caller's address with the named entries, and `false` for a caller without an address or a missing entry |
-| `TestRateLimitConfigChangesRulesByName` | `ratelimit/limiter_test.go` | `Limits` replaces the limit of a hook rule and of a rule declared with `DeclareRule`, `Disabled` skips both, an unknown name or a limit that can't count is a configuration error |
+| `TestRateLimitConfigChangesRulesByName` | `ratelimit/limiter_test.go` | `Rules` replaces the limit of a hook rule and of a rule declared with `DeclareRule`, turns both off, and keeps the declared limit for an entry that sets only the failure handling. An unknown name, a limit that can't count, an unknown mode, and a negative timeout are configuration errors |
 | `TestCheckRuleCountsWhatTheTransportPasses` | same | `CheckRule`: the key under the rule's name, the transport's address in the refusal's event, a rule declared `Disabled` counts nothing, an undeclared name is a configuration error |
 | `TestRateLimitRefusalOmitsTheAddressWhenConfigured` | same | with `AuditConfig.OmitIPAndAgent` the refusal's event has neither the address nor the key |
 | `TestSignInRouteIsRateLimited` | `tests/plugins/emailpassword_test.go` | sign-in and sign-up through the router: the 11th attempt is a `429` with `Retry-After`, another address is not affected, the two flows count separately, a refused sign-up creates nothing, three refusals in a window are one audit event and three counts in the metric |
-| `TestSignInLimitsHoldForEveryTransport` | same | sign-in called with another transport's caller is refused at the 11th attempt, another method counts apart, a system caller is not counted, `Limits` and `Disabled` through `Boot`, an unknown name fails `Boot` |
+| `TestSignInLimitsHoldForEveryTransport` | same | sign-in called with another transport's caller is refused at the 11th attempt, another method counts apart, a system caller is not counted, a limit and a rule turned off through `Rules` and `Boot`, an unknown name fails `Boot` |
+| `TestSignInIsRefusedWhenItsCountFails` | same | a sign-in whose counter fails, or answers after the timeout, gets `503 server_busy` with `Retry-After: 1` through the router, and no `auth.signIn.failed` is audited. A rule set to fail open lets the sign-in reach the flow |
+| `TestBootWarnsAboutWeakenedRateLimits` | `tests/engine/ratelimit_test.go` | the warning while `RateLimitConfig.Timeout` is unset, none once it is set to the default, and the one that names the rules turned off or set to fail open |
+| `TestBootRefusesRateLimitSettingsItCantApply` | same | an unknown mode, a negative timeout, an undeclared name, and a limit without a window fail `Boot` |
 
 ---
 
@@ -431,7 +456,7 @@ These limits apply:
 - *Hook rules on the flows' before points, keyed by the caller's address.* Every call of a flow counts, however it arrived. The authentication stage puts the address on the caller first. A hook rule runs after the input is decoded, where a route rule ran before.
 - *Both.* Two counts for one HTTP request, and the hook rule alone for other transports.
 
-**Decision:** hook rules, with `core.KeyByClientIP`, under names that end in `.address`. The old route rules are removed. A flow without a before point keeps its route rule (`username.available.route`). Sign-in has one core rule keyed by address and method in place of a route rule per plugin, so each method keeps a count of its own. Hook rules are cumulative and can't be overridden by a more specific rule, so `RateLimitConfig.Limits` and `Disabled` change any rule by name.
+**Decision:** hook rules, with `core.KeyByClientIP`, under names that end in `.address`. The old route rules are removed. A flow without a before point keeps its route rule (`username.available.route`). Sign-in has one core rule keyed by address and method in place of a route rule per plugin, so each method keeps a count of its own. Hook rules are cumulative and can't be overridden by a more specific rule, so `RateLimitConfig` changes any rule by name.
 
 **Revisit if:** the cost of decoding before the limit matters, such as a flood of large bodies. A route rule with a higher limit in front would bound it.
 
@@ -484,6 +509,10 @@ The lockout sits in `evaluate` and not in a `Limiter`, so it also covers a rule 
 **Decision:** Record the first refusal of each window. `Allow` returns a `core.LimitDecision` with `FirstRefusal`, which `FixedWindow` sets when the count is `Max+1`. The signature changed before any release had the interface. The lockout, when it is built, sets its key on the same signal.
 
 **Revisit if:** an application needs the number of refusals per key, not per rule. The event could then carry the count when the window ends, which needs a sweep that nothing schedules today.
+
+### A failed or slow count fails closed, per rule
+
+See [ADR-0012](../decisions/0012-failing-closed-when-a-rate-limit-count-fails.md): `FailClosed` by default, a `503 server_busy` refusal that is not a rejection, a mode and a timeout per rule in `RateLimitConfig.Rules`, and a timeout that applies the rule's mode as an error does.
 
 ### `Increment` returns the end of the window
 See *Why it returns the window's end*. The alternative kept the interface and reported the whole window as the retry-after, which tells a client to wait up to a window too long.

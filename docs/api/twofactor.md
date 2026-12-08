@@ -159,6 +159,8 @@ The flows behave as follows:
 | `two_factor_not_enabled` | `409` | `Disable` of a method that is not on, `RegenerateRecoveryCodes` without a method |
 | `method_invalid_input` | `400` | a name that is not a method |
 | `phone_number_invalid_input` | `400` | a number that is not in E.164 form |
+| `rate_limited` | `429` | more attempts than a rule under [Rate limits](#rate-limits) allows |
+| `server_busy` | `503` | the storage of a rate limit failed or was too slow to count the attempt; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) |
 
 ## Hooks
 

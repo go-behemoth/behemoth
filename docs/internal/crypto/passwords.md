@@ -56,7 +56,7 @@ Each running hash holds `Params.Memory`. `Argon2idHasher` holds a weighted semap
 | How the wait ends | Result |
 | --- | --- |
 | room is given back | the hash runs |
-| `MaxWait` passes | `errs.NewUnavailable` with `server_busy` and `RetryAfter = MaxWait`; one `behemoth.password.busy` |
+| `MaxWait` passes | `errs.NewServerBusy`, code `server_busy`, and `RetryAfter = MaxWait`; one `behemoth.password.busy` |
 | the caller's context ends | the context's error, wrapped. Nobody is left to read a `503`. |
 
 The semaphore serves waiters in order, so a verify of a large stored hash is not overtaken by small hashes indefinitely. Every call records its wait in `behemoth.password.wait`, zero when it found room at once.

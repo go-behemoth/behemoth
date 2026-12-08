@@ -113,6 +113,7 @@ An error response is JSON with an `error` message and, for most errors, a `code`
 | `POST /sign-out` | the token belongs to no session, or its session is revoked or expired | `401` | the message and code of the reason: `session_invalid`, `session_revoked`, `session_expired`. With a cookie delivery the response also removes the cookie. See [Sessions](sessions.md#protect-your-own-routes). |
 | any | a hook handler rejected the request with a typed error | the error's status | the error's public message and code |
 | any | too many requests. Sign-in and sign-up each allow 10 attempts a minute per client address (`engine.RuleSignInAddress`, `engine.RuleSignUpAddress`) | `429` with a `Retry-After` header: the seconds left until the limit resets | `{"error": "too many requests, please try again later", "code": "rate_limited"}` |
+| `POST /sign-up/email`, `POST /sign-in/email` | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with a `Retry-After` header of one second | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
 | `POST /sign-up/email`, `POST /sign-in/email` | too many passwords are being hashed at once; see [Bound the password hashes that run at once](#bound-the-password-hashes-that-run-at-once) | `503` with a `Retry-After` header | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
 | any | Behemoth failed (the database is down, for example) | `500` | a generic message; the error's own text is logged, not sent |
 
@@ -319,9 +320,11 @@ With reset on, a missing mail sender, a `LinkURL` that is not an absolute URL, a
 | --- | --- | --- | --- |
 | request | the body is not valid JSON, or `email` is not an address | `400` | `request_validation_error`, `email_invalid_input` |
 | request | too many requests for this email or from this client address | `429` | `rate_limited` |
+| request, confirm | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 | confirm | `token` or `password` is missing | `400` | `token_invalid_input`, `password_invalid_input` |
 | confirm | the password fails the plugin's rules | `400` | `password_invalid_input`. The link stays usable. |
 | confirm | the link is unknown, expired, already used, or replaced by a newer one | `401` | `invalid_reset_token` |
+| confirm | too many attempts from this client address | `429` | `rate_limited` |
 | confirm | too many passwords are being hashed at once. The link stays usable. | `503` with `Retry-After` | `server_busy` |
 
 The request route gives one answer for an unknown email, a known one, and a send that failed, so the response does not show which addresses have an account. Confirm gives one answer for every link it refuses.

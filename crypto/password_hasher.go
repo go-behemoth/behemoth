@@ -291,7 +291,7 @@ func (h *Argon2idHasher) acquire(ctx context.Context, op string, memory uint32) 
 		if h.tel.MetricsEnabled() {
 			h.tel.Count(ctx, telemetry.MetricPasswordBusy, nil)
 		}
-		return nil, errs.NewUnavailable(op, errs.CodeServerBusy, "the server is busy, please try again later", h.maxWait)
+		return nil, errs.NewServerBusy(op, h.maxWait)
 	}
 }
 

@@ -9,7 +9,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -228,6 +230,14 @@ type BootConfig struct {
 	// registers no handlers.
 	Hooks func(reg core.HookRegistry) error
 
+	// RateLimit changes the declared rate-limit rules by name, and says what
+	// a rule does when its count fails or takes too long. The zero value
+	// keeps every rule as declared, waits up to core.DefaultRateLimitTimeout
+	// for each count, and refuses a request whose count failed or timed out
+	// with an unavailable error (503 server_busy over HTTP). Boot fails on a
+	// name or a value it doesn't know. It logs a warning while
+	// RateLimit.Timeout is unset, and one that names the rules that are off
+	// or fail open.
 	RateLimit core.RateLimitConfig
 	Session   core.SessionConfig
 	Token     core.TokenConfig
@@ -611,6 +621,47 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, r
 	if cfg.HTTP != nil && cfg.Router.BaseURL == "" && cfg.Router.Carrier.WithDefaults().Delivery.ReadsCookie() {
 		log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host", nil)
 	}
+	// A timeout nobody chose, and limits that are off or fail open, are
+	// valid but weaken a protection, so every start says so. See ADR-0012.
+	if cfg.RateLimit.Timeout == 0 {
+		log.Warn(ctx, "RateLimitConfig.Timeout is not set; a rate-limit count waits up to the default before the rule's failure mode applies, so set a timeout measured against the counter storage",
+			behemoth.M{"default": core.DefaultRateLimitTimeout.String()})
+	}
+	if weakened := weakenedRateLimits(cfg.RateLimit); len(weakened) > 0 {
+		log.Warn(ctx, "rate limits are off or fail open; a request bound by a rule is not counted while the rule is off, and goes through when its count fails or times out", weakened)
+	}
+}
+
+// weakenedRateLimits lists what the rate-limit config (cfg) turns off or
+// lets fail open. Boot logs the list as a warning at startup. Its fields:
+//
+//   - "failure_mode": set to "fail_open" when every rule without a mode of
+//     its own fails open
+//   - "fail_open": the names of the rules set to fail open
+//   - "disabled": the names of the rules that are turned off
+//
+// The list is empty when cfg weakens no rule.
+func weakenedRateLimits(cfg core.RateLimitConfig) behemoth.M {
+	fields := behemoth.M{}
+	if cfg.FailureMode == core.FailOpen {
+		fields["failure_mode"] = string(core.FailOpen)
+	}
+	var open, off []string
+	for _, name := range slices.Sorted(maps.Keys(cfg.Rules)) {
+		switch rule := cfg.Rules[name]; {
+		case rule.Disabled:
+			off = append(off, name)
+		case rule.FailureMode == core.FailOpen:
+			open = append(open, name)
+		}
+	}
+	if len(open) > 0 {
+		fields["fail_open"] = open
+	}
+	if len(off) > 0 {
+		fields["disabled"] = off
+	}
+	return fields
 }
 
 // ResolvePluginOrder builds a dependency DAG from every plugin's declared
@@ -964,7 +1015,7 @@ func CoreDeclarePermissions(ic *core.PluginInitContext) error {
 // flow's before point, keyed by core.KeyByClientIP, so it counts every call
 // of the flow, over HTTP or another transport, and not the requests to one
 // path. A call whose caller has no address, such as code in the process, is
-// not counted. RateLimitConfig.Limits and Disabled change them by name.
+// not counted. RateLimitConfig.Rules changes them by name.
 const (
 	// RuleSignInAddress limits sign-ins per client address and sign-in
 	// method (hooks.HookValueMethod): each method, such as emailpassword or

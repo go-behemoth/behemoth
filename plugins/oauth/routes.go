@@ -28,9 +28,9 @@ const (
 )
 
 // RuleBeginAddress is the name of the rate-limit rule on sign-ins and links
-// started, per client address. RateLimitConfig.Limits and Disabled change it
-// by name. Completions of a sign-in are sign-ins, which core's
-// core.signin.address counts per client address and method.
+// started, per client address. RateLimitConfig.Rules changes it by name.
+// Completions of a sign-in are sign-ins, which core's core.signin.address
+// counts per client address and method.
 const RuleBeginAddress = "oauth.begin.address"
 
 // Keys of the routes' bodies that are not keys of a hook payload.

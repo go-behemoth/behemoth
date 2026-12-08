@@ -447,7 +447,10 @@ func TestBootChecksMongoIndexes(t *testing.T) {
 			Crypto: crypto.Config{
 				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("cd", 32)}, Current: 1},
 			},
-			Session:   core.SessionConfig{ExpiresIn: time.Hour, PendingExpiresIn: 5 * time.Minute},
+			Session: core.SessionConfig{ExpiresIn: time.Hour, PendingExpiresIn: 5 * time.Minute},
+			// The test counts Boot's warnings. A timeout keeps out the one
+			// for an unset RateLimitConfig.Timeout.
+			RateLimit: core.RateLimitConfig{Timeout: core.DefaultRateLimitTimeout},
 			Telemetry: tel,
 		})
 		return err

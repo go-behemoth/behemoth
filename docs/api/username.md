@@ -95,6 +95,7 @@ A `409` shows that a username exists, as the email/password plugin's `email_take
 | `username` or `password` is not a string | `400` | `username_invalid_input`, `password_invalid_input` |
 | the body is not valid JSON | `400` | `request_validation_error` |
 | more than 10 attempts a minute from one client address | `429` with `Retry-After` | `rate_limited` |
+| the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 | too many passwords are being hashed at once; see [Bound the password hashes that run at once](emailpassword.md#bound-the-password-hashes-that-run-at-once) | `503` with `Retry-After` | `server_busy` |
 
 The `401` is the same for the three refusals, so the response does not show which usernames exist. Its code is `emailpassword.ErrorCodeInvalidCredentials`, the code of a refused email sign-in. The username is matched in any casing. An email address in the `username` field finds no user: use `POST /sign-in/email` for that.
@@ -114,6 +115,7 @@ A sign-up form can ask whether a username is free before the user submits. The r
 | the username is taken or reserved | `200` | `{"available": false}` |
 | the username is missing, not a string, or breaks a rule of length or characters | `400` | `{"error": "<which rule>", "code": "username_invalid_input"}` |
 | more than 30 checks a minute from one client address | `429` with `Retry-After` | `rate_limited` |
+| the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 
 `true` is not a reservation. Another user can take the name before the sign-up arrives, and the sign-up checks again.
 

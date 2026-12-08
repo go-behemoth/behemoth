@@ -793,7 +793,9 @@ func TestSignInRouteIsRateLimited(t *testing.T) {
 	_, err = ac.Store.FindUserByEmail(ctx, "user11@example.com")
 	assert.True(t, errs.IsNotFound(err), "the refused sign-up created nothing: %v", err)
 
-	assert.Empty(t, rec.Logger.At(slog.LevelWarn), "the counter was reachable")
+	for _, e := range rec.Logger.At(slog.LevelWarn) {
+		assert.NotEqual(t, "ratelimit", e.Fields[telemetry.FieldComponent], "the counter was reachable: %s", e.Message)
+	}
 	limited := rec.Audit.OfType(telemetry.AuditRateLimitExceeded)
 	require.Len(t, limited, 2, "one event per rule and window, not one per refusal")
 	assert.Equal(t, "203.0.113.7", limited[0].IPAddress)
@@ -858,20 +860,114 @@ func TestSignInLimitsHoldForEveryTransport(t *testing.T) {
 		require.False(t, limited(byPassword(p, job)), "code in the process has no address to count")
 	}
 
-	p, err = boot(t, core.RateLimitConfig{Limits: map[string]core.Limit{engine.RuleSignInAddress: {Max: 2, Window: time.Minute}}})
+	p, err = boot(t, core.RateLimitConfig{Rules: map[string]core.RuleConfig{engine.RuleSignInAddress: {Limit: core.Limit{Max: 2, Window: time.Minute}}}})
 	require.NoError(t, err)
 	assert.False(t, limited(byPassword(p, overGRPC)))
 	assert.False(t, limited(byPassword(p, overGRPC)))
 	assert.True(t, limited(byPassword(p, overGRPC)), "the limit the configuration set")
 
-	p, err = boot(t, core.RateLimitConfig{Disabled: []string{engine.RuleSignInAddress}})
+	p, err = boot(t, core.RateLimitConfig{Rules: map[string]core.RuleConfig{engine.RuleSignInAddress: {Disabled: true}}})
 	require.NoError(t, err)
 	for i := 1; i <= 12; i++ {
 		require.False(t, limited(byPassword(p, overGRPC)), "the rule is off")
 	}
 
-	_, err = boot(t, core.RateLimitConfig{Disabled: []string{"core.signin.route"}})
+	_, err = boot(t, core.RateLimitConfig{Rules: map[string]core.RuleConfig{"core.signin.route": {Disabled: true}}})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "a name no rule has: %v", err)
+}
+
+// counterKV is a key-value storage that keeps nothing and counts with
+// increment, so that Boot counts the rate limits in it. The session cache
+// finds nothing in it and reads the database.
+type counterKV struct {
+	increment func(ctx context.Context) error
+}
+
+func (counterKV) Get(context.Context, string) (string, error) {
+	return "", errs.NewKeyNotFound("counterKV.Get", nil)
+}
+func (counterKV) Set(context.Context, string, string, int) error { return nil }
+func (counterKV) Delete(context.Context, string) error           { return nil }
+func (kv counterKV) Increment(ctx context.Context, _ string, _ time.Duration) (int64, time.Time, error) {
+	return 1, time.Now().Add(time.Minute), kv.increment(ctx)
+}
+
+// A sign-in whose count fails is refused with 503 server_busy and a
+// Retry-After of one second, whether the counter storage fails at once or
+// answers later than the rule's timeout. The refusal is not a rejection: no
+// failed point fires, so an outage is not audited as failed sign-ins. A rule
+// set to fail open lets the sign-in through to the flow.
+func TestSignInIsRefusedWhenItsCountFails(t *testing.T) {
+	ctx := context.Background()
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	down := func(context.Context) error { return errors.New("redis down") }
+	// stuck ignores its context, as a go-redis client does without
+	// ContextTimeoutEnabled.
+	stuck := func(context.Context) error { <-release; return nil }
+
+	boot := func(t *testing.T, increment func(context.Context) error, cfg core.RateLimitConfig) (httpapi.Route, *telemetrytest.Recorder) {
+		t.Helper()
+		db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "ep-count-fails.db")+"?_foreign_keys=on")
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		_, err = db.Exec(schema)
+		require.NoError(t, err)
+		tel, rec := telemetrytest.New()
+		mounted := mountedRoutes{}
+		app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{})
+		require.NoError(t, err)
+		_, err = testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+			Crypto: crypto.Config{
+				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
+			},
+			Router:    httpapi.RouterConfig{Carrier: httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader}},
+			Telemetry: tel,
+			HTTP:      mounted,
+			KV:        counterKV{increment: increment},
+			RateLimit: cfg,
+		})
+		require.NoError(t, err)
+		signIn := mounted["/api/auth/sign-in/email"]
+		require.NotNil(t, signIn.Handler)
+		return signIn, rec
+	}
+	attempt := func(t *testing.T, signIn httpapi.Route) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodPost, signIn.Path, strings.NewReader(`{"email":"nobody@example.com","password":"a wrong password"}`))
+		req.RemoteAddr = "203.0.113.7:50000"
+		rctx := &httpapi.RequestContext{Request: req, Response: httpapi.NewResponseRecorder(), Values: behemoth.M{}}
+		require.NoError(t, signIn.Handler(rctx))
+		w := httptest.NewRecorder()
+		rctx.Response.Flush(w)
+		return w
+	}
+
+	for name, tc := range map[string]struct {
+		increment func(context.Context) error
+		cfg       core.RateLimitConfig
+	}{
+		"the counter fails":       {down, core.RateLimitConfig{}},
+		"the counter is too slow": {stuck, core.RateLimitConfig{Timeout: 20 * time.Millisecond}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			signIn, rec := boot(t, tc.increment, tc.cfg)
+			w := attempt(t, signIn)
+			require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+			assert.JSONEq(t, `{"error":"the server is busy, please try again later","code":"server_busy"}`, w.Body.String())
+			assert.Equal(t, "1", w.Header().Get("Retry-After"))
+			assert.Empty(t, rec.Audit.OfType(string(hooks.HookSignInFailed)), "an outage is not a failed sign-in")
+		})
+	}
+
+	t.Run("a rule that fails open", func(t *testing.T) {
+		signIn, rec := boot(t, down, core.RateLimitConfig{Rules: map[string]core.RuleConfig{
+			engine.RuleSignInAddress: {FailureMode: core.FailOpen},
+		}})
+		w := attempt(t, signIn)
+		assert.Equal(t, http.StatusUnauthorized, w.Code, "the sign-in reaches the flow: %s", w.Body.String())
+		assert.Len(t, rec.Audit.OfType(string(hooks.HookSignInFailed)), 1, "the wrong password is a failed sign-in")
+	})
 }
 
 // limitsPlugin declares a token kind and one hook rate-limit rule per firing
@@ -1079,6 +1175,11 @@ func TestEmailPasswordLogging(t *testing.T) {
 		Telemetry: tel,
 		Router:    httpapi.RouterConfig{Carrier: httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader}, ClientIPHeader: "X-Real-IP"}, // no TrustedProxies: the header is ignored
 		HTTP:      mounted,
+		RateLimit: core.RateLimitConfig{Timeout: time.Second}, // set, so that Boot warns about the header alone
+		// Counters outside the database, so that closing it fails the
+		// sign-in itself: with the counter in the database, the sign-in's
+		// rate limit would refuse it first, failing closed.
+		KV: counterKV{increment: func(context.Context) error { return nil }},
 	})
 	require.NoError(t, err)
 	ac := inst.Auth

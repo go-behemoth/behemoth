@@ -58,6 +58,7 @@ The token route requires an active session, sent the way `RouterConfig.Carrier.D
 | a session that waits for a second factor | `401` | `session_pending` |
 | a hook handler rejected the token with a typed error | the error's status | the error's code |
 | more than 30 requests a minute from one address (`engine.RuleSessionTokenAddress`) | `429` with `Retry-After` | `rate_limited` |
+| the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 
 ## The token
 

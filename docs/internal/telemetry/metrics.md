@@ -121,9 +121,9 @@ The sign-in flow, the session manager and the token manager report nothing thems
 
 ### Rate limits
 
-`DefaultRateLimiter.evaluate` counts each rule it evaluates: `allowed`, `limited`, or `error` when the counter store could not be reached. `CheckHookLimit` counts `skipped` for a hook rule whose `KeyFunc` said the rule does not apply to the call; `evaluate` does not run for it. What happens to the request on `error` is `RateLimitConfig.FailureMode`'s decision and is not part of the attribute.
+`DefaultRateLimiter.evaluate` counts each rule it evaluates: `allowed`, `limited`, `error` when the counter storage failed, `timeout` when the count took longer than the rule's timeout, or `canceled` when the caller's context ended first. `CheckHookLimit` counts `skipped` for a hook rule whose `KeyFunc` said the rule does not apply to the call; `evaluate` does not run for it. What happens to the request after `error` and `timeout` is the rule's failure mode (`RateLimitConfig`), and is not part of the attribute. A `canceled` check applies no mode: it returns the context's error. See [ADR-0012](../decisions/0012-failing-closed-when-a-rate-limit-count-fails.md).
 
-A rejection is still also an audit event; see the entry "Every rate-limit rejection writes an audit row" in `docs/ongoing.md`.
+The first refusal of each window is also an audit event; see *One audit event per window* in [the rate limiter](../ratelimit/rate_limiter.md#one-audit-event-per-window).
 
 ### Mail
 

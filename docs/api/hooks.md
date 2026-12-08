@@ -557,38 +557,52 @@ Published entries follow these rules:
 
 ### Change a rule by its name
 
-Every rule, behemoth's and the plugins', route and hook, has a name. `BootConfig.RateLimit` changes a rule's limit, or turns the rule off, by that name:
+Every rule, behemoth's and the plugins', route and hook, has a name. `BootConfig.RateLimit.Rules` changes a rule's limit, or turns the rule off, by that name:
 
 ```go
 inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	RateLimit: core.RateLimitConfig{
-		Limits: map[string]core.Limit{
-			engine.RuleSignInAddress: {Max: 20, Window: time.Minute},
+		Rules: map[string]core.RuleConfig{
+			engine.RuleSignInAddress:     {Limit: core.Limit{Max: 20, Window: time.Minute}},
+			magiclink.RuleRequestAddress: {Disabled: true},
 		},
-		Disabled: []string{magiclink.RuleRequestAddress},
 	},
 	// ...
 })
 ```
 
 - **The key, the point, and the algorithm stay.** Only the limit changes.
-- **`Boot` fails on a name no rule has**, and on a limit without a positive `Max` and `Window`. A misspelled name is found at startup.
-- **A disabled route rule leaves its routes without a limit.**
+- **`Boot` fails on a name no rule has**, and on a limit that is set without a positive `Max` and `Window`. A misspelled name is found at startup.
+- **A disabled route rule leaves its routes without a limit.** `Boot` logs a warning that names every rule you turned off.
 
 Behemoth's own rules are `engine.RuleSignInAddress` and `engine.RuleSignUpAddress`, 10 attempts a minute per client address and method, and `engine.RuleSessionTokenAddress`, 30 a minute per client address. Each plugin's page lists its rules.
 
 ### Choose what happens when counting fails
 
-A rule counts attempts in the key-value storage of `BootConfig.KV` when it can count atomically, as the Redis adapter does, and otherwise in the `rate_limits` table. When that storage can't count an attempt, `RateLimitConfig.FailureMode` decides what happens to the request:
+A rule counts attempts in the key-value storage of `BootConfig.KV` when it can count atomically, as the Redis adapter does, and otherwise in the `rate_limits` table. When that storage fails to count an attempt, or takes longer than the rule's timeout, the rule's failure mode decides what happens to the request:
 
-- **`core.FailOpen`** is the default. Behemoth logs a warning, counts the check as `result="error"` in `behemoth.ratelimit.checks`, and lets the request proceed. An outage of the storage turns every rate limit off while it lasts.
-- **`core.FailClosed`** refuses the request with the same `rate_limited` error as an attempt over the limit, but with no `Retry-After` time. An outage of the storage then refuses every request that a rule covers.
+- **`core.FailClosed`** is the default. Behemoth refuses the request with `503` and `{"error": "the server is busy, please try again later", "code": "server_busy"}`, and a `Retry-After` header of one second. Called from code, a flow returns an `*errs.DomainError` of category `errs.CategoryUnavailable` with the code `errs.CodeServerBusy`. The refusal is not a rejection, so the flow's failed point does not fire: an outage is not recorded as failed sign-ins.
+- **`core.FailOpen`** lets the request through without a count. An outage of the storage turns the rule off while it lasts.
+
+With either mode, behemoth logs a warning and counts the check in `behemoth.ratelimit.checks` as `result="error"` or `result="timeout"`.
+
+The timeout bounds how long a request waits for its count, even when the storage's client ignores the request's context, as a go-redis client does unless `ContextTimeoutEnabled` is set. An attempt that the storage writes after the timeout still counts toward the limit. When you set no timeout, it is 500 ms (`core.DefaultRateLimitTimeout`), and `Boot` logs a warning on every start. Measure the storage's latency under load and set a timeout above it: one that is too tight refuses users whenever the storage is busy.
+
+`RateLimitConfig.FailureMode` and `Timeout` apply to every rule, and an entry in `Rules` changes them for one rule:
 
 ```go
-RateLimit: core.RateLimitConfig{FailureMode: core.FailClosed},
+RateLimit: core.RateLimitConfig{
+	Timeout: 200 * time.Millisecond,
+	Rules: map[string]core.RuleConfig{
+		engine.RuleSessionTokenAddress: {FailureMode: core.FailOpen},
+		magiclink.RuleRequestEmail:     {Timeout: time.Second},
+	},
+},
 ```
 
-Choose `core.FailClosed` where an unprotected sign-in is worse than a refused one.
+`Boot` fails on a mode it doesn't know and on a negative timeout. It logs a warning that names the rules set to fail open, and that says so when `RateLimitConfig.FailureMode` is `core.FailOpen`, because every rule without a mode of its own then fails open.
+
+Keep `core.FailClosed` on the rules that protect sign-in and sign-up, and the codes and links behemoth sends. Fail open where a refused request costs more than one that goes through uncounted.
 
 ## Audit
 

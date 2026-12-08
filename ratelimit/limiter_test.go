@@ -3,6 +3,7 @@ package ratelimit
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -135,6 +136,9 @@ func (l fixedLimiter) Allow(context.Context, string, core.Limit) (core.LimitDeci
 	return core.LimitDecision{Allowed: l.allowed, RetryAfter: time.Second, FirstRefusal: l.first}, l.err
 }
 
+// storeDown fails every count, as a counter storage that is down does.
+var storeDown = fixedLimiter{err: errors.New("redis down")}
+
 // Each evaluated rule is counted once with how it ended. The first rejection
 // of a window is also an audit event with the outcome "denied"; a later one
 // is counted and not recorded.
@@ -143,7 +147,7 @@ func TestRateLimiterMetrics(t *testing.T) {
 	rl := &DefaultRateLimiter{tel: tel}
 	ctx := context.Background()
 	check := func(l core.Limiter) error {
-		return rl.evaluate(ctx, "signin", "signin:203.0.113.7", "203.0.113.7", l, core.Limit{}, "", 0)
+		return rl.evaluate(ctx, "signin", "signin:203.0.113.7", "203.0.113.7", l, rl.settingsFor("signin", core.Limit{}), "", 0)
 	}
 
 	if err := check(fixedLimiter{allowed: true}); err != nil {
@@ -154,8 +158,8 @@ func TestRateLimiterMetrics(t *testing.T) {
 			t.Fatalf("a rejected check (first %v) returned %v", first, err)
 		}
 	}
-	if err := check(fixedLimiter{err: errors.New("redis down")}); err != nil {
-		t.Fatalf("a store failure with fail-open returned %v", err)
+	if err := check(storeDown); !errs.IsCode(err, errs.CodeServerBusy) {
+		t.Fatalf("a store failure returned %v, want server_busy: a rule fails closed by default", err)
 	}
 
 	for result, want := range map[string]int64{"allowed": 1, "limited": 2, "error": 1} {
@@ -178,10 +182,11 @@ func (l limitRecorder) Allow(_ context.Context, key string, limit core.Limit) (c
 	return core.LimitDecision{Allowed: true}, nil
 }
 
-// RateLimitConfig.Limits replaces a rule's limit and Disabled turns a rule
-// off, for hook rules and the rules a transport applies, such as route
-// rules, alike. A name no rule has, or a limit that
-// can't be counted, is a configuration error.
+// RateLimitConfig.Rules replaces a rule's limit or turns the rule off, for
+// hook rules and the rules a transport applies, such as route rules, alike.
+// An entry that sets only the failure handling keeps the declared limit. A
+// name no rule has, a limit that can't be counted, a mode no check knows,
+// and a negative timeout are configuration errors.
 func TestRateLimitConfigChangesRulesByName(t *testing.T) {
 	const point = core.HookPoint("test.thing.before")
 	hookCatalog := dispatch.NewDefaultHookCatalog()
@@ -207,10 +212,11 @@ func TestRateLimitConfigChangesRulesByName(t *testing.T) {
 	}
 
 	tuned := core.Limit{Max: 3, Window: time.Hour}
-	cfg := core.RateLimitConfig{
-		Limits:   map[string]core.Limit{"hook.tuned": tuned, "route.tuned": tuned},
-		Disabled: []string{"hook.off", "route.off"},
-	}
+	cfg := core.RateLimitConfig{Rules: map[string]core.RuleConfig{
+		"hook.tuned": {Limit: tuned}, "route.tuned": {Limit: tuned},
+		"hook.off": {Disabled: true}, "route.off": {Disabled: true},
+		"hook.kept": {FailureMode: core.FailOpen, Timeout: time.Second},
+	}}
 	rl, err := NewDefaultRateLimiter(catalog, nil, nil, cfg, core.AuditConfig{}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -230,9 +236,14 @@ func TestRateLimitConfigChangesRulesByName(t *testing.T) {
 	}
 
 	for name, bad := range map[string]core.RateLimitConfig{
-		"a limit for no rule":      {Limits: map[string]core.Limit{"no.such.rule": tuned}},
-		"a limit that can't count": {Limits: map[string]core.Limit{"hook.tuned": {Max: 0, Window: time.Minute}}},
-		"disabling no rule":        {Disabled: []string{"no.such.rule"}},
+		"a limit for no rule":           {Rules: map[string]core.RuleConfig{"no.such.rule": {Limit: tuned}}},
+		"disabling no rule":             {Rules: map[string]core.RuleConfig{"no.such.rule": {Disabled: true}}},
+		"a limit that can't count":      {Rules: map[string]core.RuleConfig{"hook.tuned": {Limit: core.Limit{Max: 0, Window: time.Minute}}}},
+		"a limit without a window":      {Rules: map[string]core.RuleConfig{"hook.tuned": {Limit: core.Limit{Max: 3}}}},
+		"an unknown mode":               {FailureMode: "fail_closd"},
+		"an unknown mode for a rule":    {Rules: map[string]core.RuleConfig{"hook.tuned": {FailureMode: "open"}}},
+		"a negative timeout":            {Timeout: -time.Second},
+		"a negative timeout for a rule": {Rules: map[string]core.RuleConfig{"hook.tuned": {Timeout: -time.Second}}},
 	} {
 		if _, err := NewDefaultRateLimiter(catalog, nil, nil, bad, core.AuditConfig{}, nil); !errs.IsCategory(err, errs.CategoryConfiguration) {
 			t.Errorf("%s: got %v, want a configuration error", name, err)
@@ -246,7 +257,7 @@ func TestRateLimitRefusalOmitsTheAddressWhenConfigured(t *testing.T) {
 	tel, rec := telemetrytest.New()
 	rl := &DefaultRateLimiter{tel: tel, audit: core.AuditConfig{OmitIPAndAgent: true}}
 	ctx := context.Background()
-	err := rl.evaluate(ctx, "signin", "signin:203.0.113.7", "203.0.113.7", fixedLimiter{first: true}, core.Limit{}, "", 0)
+	err := rl.evaluate(ctx, "signin", "signin:203.0.113.7", "203.0.113.7", fixedLimiter{first: true}, rl.settingsFor("signin", core.Limit{}), "", 0)
 	if !errs.IsCategory(err, errs.CategoryRateLimited) {
 		t.Fatalf("got %v", err)
 	}
@@ -294,5 +305,178 @@ func TestCheckRuleCountsWhatTheTransportPasses(t *testing.T) {
 	}
 	if err := rl.CheckRule(ctx, "no.such.rule", "k", ""); !errs.IsCategory(err, errs.CategoryConfiguration) {
 		t.Errorf("an undeclared rule returned %v, want a configuration error", err)
+	}
+}
+
+// declareRules returns a catalog with one rule a transport applies per
+// entry of limiters, counted by that Limiter.
+func declareRules(t *testing.T, limiters map[string]core.Limiter) *DefaultRateLimitCatalog {
+	t.Helper()
+	catalog := NewRateLimitCatalog(dispatch.NewDefaultHookCatalog())
+	for name, l := range limiters {
+		if err := catalog.DeclareRule(core.RateLimitRule{Name: name, Limiter: l, Owner: "test"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return catalog
+}
+
+// A count that fails gets the rule's failure mode: the one its RuleConfig
+// sets, else RateLimitConfig's, else FailClosed. Closed refuses with
+// server_busy and a Retry-After of one second. The refusal is not a
+// rejection, so the flow's failed point does not fire. Open lets the
+// request through.
+func TestRateLimitFailureModeIsPerRule(t *testing.T) {
+	catalog := declareRules(t, map[string]core.Limiter{"rule.a": storeDown, "rule.b": storeDown})
+	ctx := context.Background()
+	check := func(cfg core.RateLimitConfig, rule string) error {
+		t.Helper()
+		rl, err := NewDefaultRateLimiter(catalog, nil, nil, cfg, core.AuditConfig{}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return rl.CheckRule(ctx, rule, "k", "")
+	}
+
+	err := check(core.RateLimitConfig{}, "rule.a")
+	de, ok := errors.AsType[*errs.DomainError](err)
+	if !ok || de.Category != errs.CategoryUnavailable || de.Code != errs.CodeServerBusy || de.RetryAfter != time.Second {
+		t.Fatalf("a failed count with no mode set returned %v, want server_busy with a Retry-After of one second", err)
+	}
+	if errs.IsRejection(err) {
+		t.Error("the refusal is a rejection, which would fire the flow's failed point")
+	}
+
+	oneOpen := core.RateLimitConfig{Rules: map[string]core.RuleConfig{"rule.b": {FailureMode: core.FailOpen}}}
+	if err := check(oneOpen, "rule.b"); err != nil {
+		t.Errorf("a rule set to fail open returned %v", err)
+	}
+	if err := check(oneOpen, "rule.a"); !errs.IsCode(err, errs.CodeServerBusy) {
+		t.Errorf("a rule next to one that fails open returned %v, want server_busy", err)
+	}
+
+	openByDefault := core.RateLimitConfig{FailureMode: core.FailOpen, Rules: map[string]core.RuleConfig{"rule.a": {FailureMode: core.FailClosed}}}
+	if err := check(openByDefault, "rule.b"); err != nil {
+		t.Errorf("a rule under RateLimitConfig.FailureMode fail_open returned %v", err)
+	}
+	if err := check(openByDefault, "rule.a"); !errs.IsCode(err, errs.CodeServerBusy) {
+		t.Errorf("a rule that fails closed under a default of fail_open returned %v, want server_busy", err)
+	}
+}
+
+// stuckLimiter answers no count until release is closed, and ignores its
+// context, as a go-redis client without ContextTimeoutEnabled does.
+type stuckLimiter struct{ release <-chan struct{} }
+
+func (l stuckLimiter) Allow(context.Context, string, core.Limit) (core.LimitDecision, error) {
+	<-l.release
+	return core.LimitDecision{Allowed: true}, nil
+}
+
+// deadlineLimiter answers when its context ends, as database/sql does.
+type deadlineLimiter struct{}
+
+func (deadlineLimiter) Allow(ctx context.Context, _ string, _ core.Limit) (core.LimitDecision, error) {
+	<-ctx.Done()
+	return core.LimitDecision{}, ctx.Err()
+}
+
+// slowLimiter allows every count after delay.
+type slowLimiter struct{ delay time.Duration }
+
+func (l slowLimiter) Allow(context.Context, string, core.Limit) (core.LimitDecision, error) {
+	time.Sleep(l.delay)
+	return core.LimitDecision{Allowed: true}, nil
+}
+
+// A count that takes longer than the rule's timeout gets the rule's failure
+// mode, whether or not the store gives up at the deadline, and the wait ends
+// at the timeout. A rule's own timeout replaces RateLimitConfig's.
+func TestRateLimitCountTimesOut(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	slow := slowLimiter{delay: 50 * time.Millisecond}
+	catalog := declareRules(t, map[string]core.Limiter{
+		"store.stuck":           stuckLimiter{release},
+		"store.honors.deadline": deadlineLimiter{},
+		"store.slow":            slow,
+		"store.stuck.open":      stuckLimiter{release},
+		"store.slow.patient":    slow,
+	})
+	tel, rec := telemetrytest.New()
+	rl, err := NewDefaultRateLimiter(catalog, nil, nil, core.RateLimitConfig{
+		Timeout: 10 * time.Millisecond,
+		Rules: map[string]core.RuleConfig{
+			"store.stuck.open":   {FailureMode: core.FailOpen},
+			"store.slow.patient": {Timeout: 10 * time.Second},
+		},
+	}, core.AuditConfig{}, tel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+
+	// A store that never answers would block a check without the bound: the
+	// test finishing at all shows the wait ended.
+	for _, rule := range []string{"store.stuck", "store.honors.deadline", "store.slow"} {
+		if err := rl.CheckRule(ctx, rule, "k", ""); !errs.IsCode(err, errs.CodeServerBusy) {
+			t.Errorf("%s: got %v, want server_busy", rule, err)
+		}
+	}
+	if err := rl.CheckRule(ctx, "store.stuck.open", "k", ""); err != nil {
+		t.Errorf("a rule that fails open returned %v", err)
+	}
+	if err := rl.CheckRule(ctx, "store.slow.patient", "k", ""); err != nil {
+		t.Errorf("a rule with a timeout of 10s returned %v for a count of 50ms", err)
+	}
+
+	for rule, want := range map[string]string{
+		"store.stuck": "timeout", "store.honors.deadline": "timeout", "store.slow": "timeout",
+		"store.stuck.open": "timeout", "store.slow.patient": "allowed",
+	} {
+		if n := rec.Metrics.Count(telemetry.MetricRateLimitChecks, behemoth.M{telemetry.AttrRule: rule, telemetry.AttrResult: want}); n != 1 {
+			t.Errorf("checks of %q with result %q = %d, want 1", rule, want, n)
+		}
+	}
+	var timedOut []string
+	for _, e := range rec.Logger.At(slog.LevelWarn) {
+		if e.Message == "rate limit count timed out" {
+			timedOut = append(timedOut, e.Fields["rule"].(string))
+		}
+	}
+	slices.Sort(timedOut)
+	if want := []string{"store.honors.deadline", "store.slow", "store.stuck", "store.stuck.open"}; !slices.Equal(timedOut, want) {
+		t.Errorf("timeouts logged for %q, want %q", timedOut, want)
+	}
+}
+
+// A check whose caller's context ends before the count answers returns the
+// context's error. No failure mode applies, fail open included, and the
+// check is counted as "canceled", apart from the store's failures.
+func TestRateLimitCheckStopsWithItsCaller(t *testing.T) {
+	release := make(chan struct{})
+	t.Cleanup(func() { close(release) })
+	catalog := declareRules(t, map[string]core.Limiter{"caller.gone": stuckLimiter{release}})
+	tel, rec := telemetrytest.New()
+	rl, err := NewDefaultRateLimiter(catalog, nil, nil, core.RateLimitConfig{FailureMode: core.FailOpen, Timeout: time.Minute}, core.AuditConfig{}, tel)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	cancelled, cancel := context.WithCancel(context.Background())
+	time.AfterFunc(10*time.Millisecond, cancel)
+	if err := rl.CheckRule(cancelled, "caller.gone", "k", ""); !errors.Is(err, context.Canceled) {
+		t.Errorf("a check whose caller gave up returned %v, want context.Canceled", err)
+	}
+	expiring, stop := context.WithTimeout(context.Background(), 10*time.Millisecond)
+	defer stop()
+	if err := rl.CheckRule(expiring, "caller.gone", "k", ""); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a check past its caller's deadline returned %v, want context.DeadlineExceeded", err)
+	}
+
+	for result, want := range map[string]int64{"canceled": 2, "timeout": 0, "error": 0} {
+		if n := rec.Metrics.Count(telemetry.MetricRateLimitChecks, behemoth.M{telemetry.AttrRule: "caller.gone", telemetry.AttrResult: result}); n != want {
+			t.Errorf("checks with result %q = %d, want %d", result, n, want)
+		}
 	}
 }

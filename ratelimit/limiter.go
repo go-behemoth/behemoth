@@ -1,8 +1,12 @@
 package ratelimit
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"time"
 
 	"github.com/go-behemoth/behemoth"
@@ -22,12 +26,12 @@ func (s *dbCounterStore) Increment(ctx context.Context, key string, ttl time.Dur
 
 // DefaultRateLimiter evaluates the declared rules. limiters holds the Limiter
 // Boot built for each algorithm, over the counter storage it resolved
-// (newLimiters); a rule's own Limiter takes its place.
+// (newLimiters); a rule's own Limiter takes its place. cfg has passed
+// checkRateLimitConfig, and settingsFor applies it to each check.
 type DefaultRateLimiter struct {
 	catalog  core.RateLimitCatalog
 	limiters map[core.RateLimitAlgorithm]core.Limiter
 	cfg      core.RateLimitConfig
-	disabled map[string]bool // cfg.Disabled as a set
 	audit    core.AuditConfig
 	tel      *telemetry.Telemetry
 }
@@ -36,43 +40,84 @@ type DefaultRateLimiter struct {
 // counts attempts in kv when kv can count atomically, as the Redis adapter
 // can, and in the rate_limits table through st otherwise.
 //
-// cfg's Limits and Disabled must name declared rules, and each Limit must
-// have a positive Max and Window; anything else is a configuration error.
-// audit says what the event of a refusal records.
+// cfg is checked here, so that a mistake fails at Boot: a
+// name in cfg.Rules that no rule has, a Limit that is not zero and can't be
+// counted, a failure mode other than FailClosed and FailOpen, and a negative
+// timeout are configuration errors. audit says what the event of a refusal
+// records.
 func NewDefaultRateLimiter(catalog core.RateLimitCatalog, kv behemoth.KeyValueStorage, st *store.Store, cfg core.RateLimitConfig, audit core.AuditConfig, tel *telemetry.Telemetry) (*DefaultRateLimiter, error) {
-	const op = "RateLimiter"
-	for name, limit := range cfg.Limits {
-		if !catalog.HasRule(name) {
-			return nil, errs.NewConfigurationError(op, fmt.Sprintf("RateLimitConfig.Limits names %q, which no rule has", name), nil)
-		}
-		if limit.Max <= 0 || limit.Window <= 0 {
-			return nil, errs.NewConfigurationError(op, fmt.Sprintf("RateLimitConfig.Limits[%q] needs a positive Max and Window", name), nil)
-		}
-	}
-	disabled := make(map[string]bool, len(cfg.Disabled))
-	for _, name := range cfg.Disabled {
-		if !catalog.HasRule(name) {
-			return nil, errs.NewConfigurationError(op, fmt.Sprintf("RateLimitConfig.Disabled names %q, which no rule has", name), nil)
-		}
-		disabled[name] = true
+	if err := checkRateLimitConfig(catalog, cfg); err != nil {
+		return nil, err
 	}
 	counter, err := resolveRateLimitStore(kv, st)
 	if err != nil {
 		return nil, err
 	}
 	return &DefaultRateLimiter{
-		catalog: catalog, limiters: newLimiters(counter), cfg: cfg, disabled: disabled, audit: audit,
+		catalog: catalog, limiters: newLimiters(counter), cfg: cfg, audit: audit,
 		tel: telemetry.OrDefault(tel).Named("ratelimit"),
 	}, nil
 }
 
-// limitOf returns the limit rule name is checked against: the one
-// RateLimitConfig.Limits sets for it, or the declared one.
-func (rl *DefaultRateLimiter) limitOf(name string, declared core.Limit) core.Limit {
-	if limit, ok := rl.cfg.Limits[name]; ok {
-		return limit
+// checkRateLimitConfig returns a configuration error for the first value in
+// cfg that a check could not run with. Rules are checked in the order of
+// their names, so the same mistakes give the same error on every start.
+func checkRateLimitConfig(catalog core.RateLimitCatalog, cfg core.RateLimitConfig) error {
+	bad := func(format string, args ...any) error {
+		return errs.NewConfigurationError("RateLimiter", fmt.Sprintf(format, args...), nil)
 	}
-	return declared
+	if !knownFailureMode(cfg.FailureMode) {
+		return bad("RateLimitConfig.FailureMode is %q; use core.FailClosed or core.FailOpen", cfg.FailureMode)
+	}
+	if cfg.Timeout < 0 {
+		return bad("RateLimitConfig.Timeout is negative (%s)", cfg.Timeout)
+	}
+	for _, name := range slices.Sorted(maps.Keys(cfg.Rules)) {
+		rule := cfg.Rules[name]
+		switch {
+		case !catalog.HasRule(name):
+			return bad("RateLimitConfig.Rules names %q, which no rule has", name)
+		case rule.Limit != (core.Limit{}) && (rule.Limit.Max <= 0 || rule.Limit.Window <= 0):
+			return bad("RateLimitConfig.Rules[%q].Limit needs a positive Max and Window", name)
+		case !knownFailureMode(rule.FailureMode):
+			return bad("RateLimitConfig.Rules[%q].FailureMode is %q; use core.FailClosed or core.FailOpen", name, rule.FailureMode)
+		case rule.Timeout < 0:
+			return bad("RateLimitConfig.Rules[%q].Timeout is negative (%s)", name, rule.Timeout)
+		}
+	}
+	return nil
+}
+
+// knownFailureMode reports whether a check can apply mode.
+// Empty is means the default.
+func knownFailureMode(mode core.FailureMode) bool {
+	return mode == "" || mode == core.FailClosed || mode == core.FailOpen
+}
+
+// ruleSettings is what one check of a rule runs with: what the rule
+// declares, with RateLimitConfig applied.
+type ruleSettings struct {
+	disabled bool
+	limit    core.Limit
+	mode     core.FailureMode // never empty
+	timeout  time.Duration    // always positive
+}
+
+// settingsFor applies RateLimitConfig to the rule declared under name with
+// the limit declared. A value comes from the rule's entry in Rules, then
+// from RateLimitConfig's defaults, then from behemoth's.
+func (rl *DefaultRateLimiter) settingsFor(name string, declared core.Limit) ruleSettings {
+	rule := rl.cfg.Rules[name]
+	s := ruleSettings{
+		disabled: rule.Disabled,
+		limit:    declared,
+		mode:     cmp.Or(rule.FailureMode, rl.cfg.FailureMode, core.FailClosed),
+		timeout:  cmp.Or(rule.Timeout, rl.cfg.Timeout, core.DefaultRateLimitTimeout),
+	}
+	if rule.Limit != (core.Limit{}) {
+		s.limit = rule.Limit
+	}
+	return s
 }
 
 // knownAlgorithms are the algorithms a rule may name; newLimiters builds a
@@ -143,7 +188,8 @@ func (rl *DefaultRateLimiter) CheckHookLimit(ctx context.Context, point core.Hoo
 
 	rules := rl.catalog.RulesForHook(point)
 	for _, rule := range rules {
-		if rl.disabled[rule.Name] {
+		settings := rl.settingsFor(rule.Name, rule.Limit)
+		if settings.disabled {
 			continue
 		}
 		// A rule that has nothing to count this call per (no address for a
@@ -160,7 +206,7 @@ func (rl *DefaultRateLimiter) CheckHookLimit(ctx context.Context, point core.Hoo
 			return err
 		}
 		ip := hctx.Caller().Peer().IPAddress
-		if err := rl.evaluate(ctx, rule.Name, key, ip, limiter, rl.limitOf(rule.Name, rule.Limit), rule.Action, rule.LockoutFor); err != nil {
+		if err := rl.evaluate(ctx, rule.Name, key, ip, limiter, settings, rule.Action, rule.LockoutFor); err != nil {
 			return err
 		}
 	}
@@ -174,20 +220,22 @@ func (rl *DefaultRateLimiter) CheckRule(ctx context.Context, name, key, ip strin
 	if !ok {
 		return errs.NewConfigurationError("RateLimiter", fmt.Sprintf("no rule %q is declared", name), nil)
 	}
-	if rule.Disabled || rl.disabled[name] {
+	settings := rl.settingsFor(name, rule.Limit)
+	if rule.Disabled || settings.disabled {
 		return nil
 	}
 	limiter, err := rl.limiterFor(name, rule.Algorithm, rule.Limiter)
 	if err != nil {
 		return err
 	}
-	return rl.evaluate(ctx, name, name+":"+key, ip, limiter, rl.limitOf(name, rule.Limit), rule.Action, rule.LockoutFor)
+	return rl.evaluate(ctx, name, name+":"+key, ip, limiter, settings, rule.Action, rule.LockoutFor)
 }
 
-// evaluate is the shared core: it asks the rule's limiter and turns a
-// refusal into a rate-limited error. Hook rules and the rules a transport
-// applies (CheckRule) both go through it, so there is exactly one place that
-// handles a refusal and a failing counter.
+// evaluate is the shared core: it asks the rule's limiter, waits for the
+// answer no longer than the rule's timeout, and turns a refusal into a
+// rate-limited error. Hook rules and the rules a transport applies
+// (CheckRule) both go through it, so one place bounds the wait for a count
+// and handles a refusal and a counter that failed or was slow.
 //
 // Only the first refusal of a window is an audit event. One per refusal
 // would make a client that keeps trying past its limit insert into
@@ -203,7 +251,7 @@ func (rl *DefaultRateLimiter) evaluate(
 	name, key string,
 	ip string, // the client address, when the caller resolved one; recorded in the audit event
 	algo core.Limiter,
-	limit core.Limit,
+	settings ruleSettings,
 	action core.RateLimitAction,
 	lockoutFor time.Duration,
 ) error {
@@ -212,9 +260,15 @@ func (rl *DefaultRateLimiter) evaluate(
 		spanAttrs = behemoth.M{telemetry.AttrRule: name}
 	}
 	spanCtx, span := rl.tel.StartSpan(ctx, telemetry.SpanRateLimitCheck, spanAttrs)
-	decision, err := algo.Allow(spanCtx, key, limit)
+	decision, err := allowWithin(spanCtx, algo, key, settings.limit, settings.timeout)
 	result := "allowed"
 	switch {
+	case err != nil && ctx.Err() != nil:
+		// The caller gave up, or its own deadline passed. Nobody waits for
+		// the answer, and the counter storage is not at fault.
+		result = "canceled"
+	case errors.Is(err, errCountTimedOut):
+		result = "timeout"
 	case err != nil:
 		result = "error"
 	case !decision.Allowed:
@@ -225,8 +279,11 @@ func (rl *DefaultRateLimiter) evaluate(
 	}
 	telemetry.FinishSpan(span, err)
 	rl.countCheck(ctx, name, result)
-	if err != nil {
-		return rl.handleStoreFailure(ctx, name, err)
+	switch result {
+	case "canceled":
+		return fmt.Errorf("rate limit %q: %w", name, ctx.Err())
+	case "timeout", "error":
+		return rl.countFailed(ctx, name, settings, result, err)
 	}
 
 	if !decision.Allowed {
@@ -248,24 +305,81 @@ func (rl *DefaultRateLimiter) evaluate(
 	return nil
 }
 
-// countCheck counts one evaluation of rule: "allowed", "limited", "error"
-// when the counter store could not be reached (what happens to the request
-// then is RateLimitConfig.FailureMode's decision), or "skipped" when a hook
-// rule's KeyFunc said the rule does not apply to the call.
+// errCountTimedOut is the error of a count that took longer than its rule's
+// timeout.
+var errCountTimedOut = errors.New("ratelimit: the count took longer than the rule's timeout")
+
+// allowWithin asks limiter about one attempt and waits for the answer no
+// longer than timeout. The count runs under a context that ends at the
+// deadline, which stops a store that honors it, as database/sql does. A
+// store that ignores it, as a go-redis client does without
+// ContextTimeoutEnabled, goes on in the goroutine after the deadline:
+// allowWithin returns anyway, and the late answer is dropped. See ADR-0012.
+//
+// A count still running at the deadline returns errCountTimedOut. A store
+// that honors the context answers only after the deadline has woken
+// allowWithin, so its answer is dropped too. A count stopped because ctx
+// ended returns ctx's error, which the caller tells apart by checking ctx.
+func allowWithin(ctx context.Context, limiter core.Limiter, key string, limit core.Limit, timeout time.Duration) (core.LimitDecision, error) {
+	countCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	type answer struct {
+		decision core.LimitDecision
+		err      error
+	}
+	// Buffered, so that an answer nobody waits for anymore doesn't keep
+	// the goroutine from ending.
+	answers := make(chan answer, 1)
+	go func() {
+		decision, err := limiter.Allow(countCtx, key, limit)
+		answers <- answer{decision, err}
+	}()
+	select {
+	case a := <-answers:
+		return a.decision, a.err
+	case <-countCtx.Done():
+		if err := ctx.Err(); err != nil {
+			return core.LimitDecision{}, err
+		}
+		return core.LimitDecision{}, errCountTimedOut
+	}
+}
+
+// busyRetryAfter is how long a client refused after a failed or late count
+// is told to wait. It is short: the refusal says nothing about the client,
+// and the counter storage may answer the next attempt.
+const busyRetryAfter = time.Second
+
+// countFailed applies the rule's failure mode to a request whose count
+// failed or timed out (result is "error" or "timeout"). It returns nil to
+// let the request through, or the refusal: a server_busy error, which is not
+// a rejection, so that the flow's failed point does not fire and an outage
+// is not recorded as refused attempts. See ADR-0012.
+func (rl *DefaultRateLimiter) countFailed(ctx context.Context, rule string, settings ruleSettings, result string, err error) error {
+	if rl.tel != nil {
+		msg, fields := "rate limit store unavailable", behemoth.M{"rule": rule, "failure_mode": string(settings.mode)}
+		if result == "timeout" {
+			msg = "rate limit count timed out"
+			fields["timeout"] = settings.timeout.String()
+		}
+		rl.tel.Logger.Warn(ctx, msg, telemetry.ErrorFields(err, fields))
+	}
+	if settings.mode == core.FailOpen {
+		return nil
+	}
+	return errs.NewServerBusy(rule, busyRetryAfter)
+}
+
+// countCheck counts one evaluation of rule by how it ended: "allowed",
+// "limited", "error" when the counter storage failed, "timeout" when the
+// count took longer than the rule's timeout, "canceled" when the caller's
+// context ended first, or "skipped" when a hook rule's KeyFunc said the rule
+// does not apply to the call. After "error" and "timeout", the rule's
+// failure mode decides what happens to the request.
 func (rl *DefaultRateLimiter) countCheck(ctx context.Context, rule, result string) {
 	if rl.tel.MetricsEnabled() {
 		rl.tel.Count(ctx, telemetry.MetricRateLimitChecks, behemoth.M{telemetry.AttrRule: rule, telemetry.AttrResult: result})
 	}
-}
-
-func (rl *DefaultRateLimiter) handleStoreFailure(ctx context.Context, rule string, err error) error {
-	if rl.tel != nil {
-		rl.tel.Logger.Warn(ctx, "rate limit store unavailable", telemetry.ErrorFields(err, behemoth.M{"rule": rule}))
-	}
-	if rl.cfg.FailureMode == core.FailClosed {
-		return errs.NewRateLimited(rule, rule, 0)
-	}
-	return nil // FailOpen request proceeds
 }
 
 // resolveRateLimitStore picks where counters are kept: the key-value storage
