@@ -15,17 +15,39 @@ import (
 	"golang.org/x/crypto/hkdf"
 )
 
+// KeyManagerConfig configures [NewDefaultKeyManager]. Its zero value is the
+// default.
 type KeyManagerConfig struct {
+	// MinSecretBytes is the fewest bytes a master secret may have once its
+	// hex is decoded. It applies to every version the source gives, at the
+	// first load and in every update. Zero means 32, which is also the least
+	// it can be. Each derived key is 32 bytes, and one derived from a shorter
+	// secret is only as hard to guess as that secret. Any other value under
+	// 32, negative included, is a configuration error.
 	MinSecretBytes int
-	Environment    behemoth.Environment
+	// Environment is where the process runs. In production, an empty secret
+	// and the development default get an error of their own. Elsewhere they
+	// are refused too: an empty secret by the length check, and the
+	// development default by the hex check.
+	Environment behemoth.Environment
 }
 
-func (c KeyManagerConfig) withDefaults() KeyManagerConfig {
-	if c.MinSecretBytes == 0 {
-		c.MinSecretBytes = 32
-	}
+// minSecretBytes is the size of the keys derived from a master secret, and
+// the fewest bytes the secret may have.
+const minSecretBytes = 32
 
-	return c
+// withDefaults returns c with a zero MinSecretBytes set to minSecretBytes,
+// or a configuration error when MinSecretBytes is under it.
+func (c KeyManagerConfig) withDefaults() (KeyManagerConfig, error) {
+	if c.MinSecretBytes == 0 {
+		c.MinSecretBytes = minSecretBytes
+	}
+	if c.MinSecretBytes < minSecretBytes {
+		return c, errs.NewConfigurationError("crypto.KeyManagerConfig", fmt.Sprintf(
+			"MinSecretBytes %d is under %d: a master secret has at least %d bytes, and MinSecretBytes can only raise that",
+			c.MinSecretBytes, minSecretBytes, minSecretBytes), nil)
+	}
+	return c, nil
 }
 
 const devDefaultSecret = "dev-insecure-default-secret-do-not-use-in-production"
@@ -47,7 +69,12 @@ type DefaultKeyManager struct {
 
 // NewDefaultKeyManager loads source once, with ctx, and returns a key manager over its secrets.
 // It doesn't start any watcher process: See [DefaultKeyManager.Watch].
+// Before it loads source, it returns a configuration error for a nonzero MinSecretBytes under 32.
 func NewDefaultKeyManager(ctx context.Context, cfg KeyManagerConfig, source SecretSource, tel *telemetry.Telemetry) (*DefaultKeyManager, error) {
+	cfg, err := cfg.withDefaults()
+	if err != nil {
+		return nil, err
+	}
 	tel = telemetry.OrDefault(tel).Named("crypto")
 	raw, current, err := source.Load(ctx)
 	if err != nil {
@@ -126,9 +153,13 @@ func (km *DefaultKeyManager) Watchable() bool {
 	return ok
 }
 
+// decodeAndValidate decodes the secrets a source gave. It returns a
+// configuration error when there are none, when current is not among them,
+// or when one of them can't be used. cfg must already have its defaults: a
+// zero MinSecretBytes would let a secret of any length through.
+// NewDefaultKeyManager sets them, and keeps that cfg for the updates
+// applyUpdate checks.
 func decodeAndValidate(raw map[int]string, current int, cfg KeyManagerConfig) (map[int][]byte, error) {
-	cfg = cfg.withDefaults()
-
 	if len(raw) == 0 {
 		return nil, errs.NewConfigurationError("KeyManager.Load", "source returned no secrets", nil)
 	}

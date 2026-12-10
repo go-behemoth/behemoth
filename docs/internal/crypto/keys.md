@@ -19,7 +19,7 @@ Every symmetric key Behemoth uses comes from one master secret per version, thro
 
 ## Keys
 
-A master secret is hex in the source, at least 32 bytes once decoded (`KeyManagerConfig.MinSecretBytes`). The key of a purpose for a version is:
+A master secret is hex in the source, at least 32 bytes once decoded, the size of each key derived from it. `KeyManagerConfig.MinSecretBytes` can raise that floor for every version the source gives. Zero means 32, and any other value under 32, negative included, is a configuration error, returned before the source is loaded. The key of a purpose for a version is:
 
 ```
 HKDF-SHA256(secret of the version, no salt, info = the purpose string), 32 bytes
@@ -100,6 +100,20 @@ The tests pin each of them with known answers computed outside the code under te
 
 **Revisit if:** a deployment needs to replace a compromised secret without a new version. Then the data under it is lost anyway, and a forced apply that clears the cache would fit.
 
+### A master secret has at least 32 bytes
+
+**Context:** `KeyManagerConfig.MinSecretBytes` set the floor of a secret's length, 32 by default. A lower value was accepted, and a negative one turned the check off. A configuration could then run on a secret weaker than the 256-bit keys derived from it, and nothing at start said so.
+
+**Options considered:**
+
+- *Keep the floor configurable both ways.* A test could run on a published vector's short key. Every derived key would be as weak as the secret.
+- *Let `MinSecretBytes` only raise the floor,* for every version.
+- *Check the floor on the current version only,* so that an older, shorter version still verifies what it signed during a migration. A forged signature under that version would verify until the version was removed.
+
+**Decision:** Let `MinSecretBytes` only raise the floor, for every version. An application that lowered it has to remove its shorter versions before it upgrades, and what was hashed, signed, or sealed under them stops verifying or opening. Only an application that set `MinSecretBytes` under 32 can hold such a version, since the default was always 32. The RFC 5869 test builds its key manager without the constructor's checks (`crypto/export_test.go`).
+
+**Revisit if:** an application needs to keep a shorter version while it moves off it.
+
 ## Tests
 
 | Test | File | Covers |
@@ -140,9 +154,11 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestDefaultKeyManager_CurrentDuringRotation` | `crypto/key_manager_test.go` | the key and the version `Current` returns agree while rotations run; with `-race`, no unlocked read |
 | `TestDefaultKeyManager_UpdateThatChangesNothing` | same | an update that changes nothing is neither logged nor audited |
 | `TestDefaultKeyManager_RefusesANewSecretForAHeldVersion` | same | an update that changes a held version's secret is refused whole, with an Error line that does not carry the secret, also when it adds a version or moves the current one |
+| `TestNewDefaultKeyManager_SecretFloor` | same | a secret under the floor is refused, at 32 by default and at a raised floor; a floor under 32, negative included, is a configuration error, and the source is not loaded |
+| `TestDefaultKeyManager_RefusesAShortSecretInAnUpdate` | same | an update with a version under the floor, the default one or a raised one, is refused whole, with an Error line |
 | `TestSealKnownAnswer`, `TestSealIsBoundToItsOwnerAndPurpose` | `tests/store/seal_test.go` | the sealed form of a known value and binding, which pins the encoding; another owner or purpose is refused; a binding without both fields is an error |
 | `TestHMACSHA256_RFC4231` | `crypto/vectors_test.go` | the signer's and the secret hasher's HMAC-SHA256 under RFC 4231's keys, test cases 1 to 4, 6, and 7 |
-| `TestKeyManagerDerivesWithHKDF_RFC5869` | same | the key manager's HKDF-SHA256 with RFC 5869's test case 3, the one without a salt |
+| `TestKeyManagerDerivesWithHKDF_RFC5869` | same | the key manager's HKDF-SHA256 with RFC 5869's test case 3, the one without a salt. Its input key is 22 bytes, so the test builds the key manager without `NewDefaultKeyManager`'s checks |
 | `TestDerivedKeySetSigns_RFC8032` | same | the derived key set's Ed25519 public keys and signatures for RFC 8032's tests 1 to 3 and RFC 8037's appendix A.4 |
 | `TestWycheproofAESGCM` | `tests/crypto/wycheproof_test.go` | the encryptor's sealed form and opening for Wycheproof's AES-256-GCM vectors with a 12-byte nonce and a 16-byte tag; an invalid one is refused with `invalid_payload` |
 

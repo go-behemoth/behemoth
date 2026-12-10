@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"testing"
 
+	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/stretchr/testify/assert"
@@ -67,13 +68,6 @@ func TestNewDefaultKeyManager(t *testing.T) {
 			expectError: true,
 			errContains: "not valid hex",
 		},
-		// {
-		// 	name:        "secret too short",
-		// 	cfg:         KeyManagerConfig{},
-		// 	source:      NewSecretSource(&TestParam{Bytes: 10}),
-		// 	expectError: true,
-		// 	errContains: "bytes, need >=",
-		// },
 	}
 
 	for _, tt := range tests {
@@ -93,6 +87,84 @@ func TestNewDefaultKeyManager(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A master secret has at least 32 bytes, in every version. MinSecretBytes
+// can raise that floor. A nonzero MinSecretBytes under 32, negative
+// included, is a configuration error, and the source is not loaded.
+func TestNewDefaultKeyManager_SecretFloor(t *testing.T) {
+	source := func(size int) StaticSecretSource {
+		return StaticSecretSource{Secrets: map[int]string{1: hex.EncodeToString(bytes.Repeat([]byte{7}, size))}, Current: 1}
+	}
+	for name, tc := range map[string]struct {
+		min, size int
+		want      string // the error, or "" for none
+	}{
+		"32 bytes":             {0, 32, ""},
+		"31 bytes":             {0, 31, "KeyManager.Load: version 1 is 31 bytes, need >= 32"},
+		"an empty secret":      {0, 0, "KeyManager.Load: version 1 is 0 bytes, need >= 32"},
+		"a floor of 32":        {32, 32, ""},
+		"a raised floor":       {64, 64, ""},
+		"under a raised floor": {64, 63, "KeyManager.Load: version 1 is 63 bytes, need >= 64"},
+	} {
+		km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{MinSecretBytes: tc.min}, source(tc.size), tel)
+		if tc.want == "" {
+			assert.NoError(t, err, name)
+			assert.NotNil(t, km, name)
+			continue
+		}
+		assert.Nil(t, km, name)
+		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%s: %v", name, err)
+		assert.EqualError(t, err, tc.want, name)
+	}
+
+	for _, floor := range []int{-1, 1, 16, 31} {
+		src := &countingSource{}
+		km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{MinSecretBytes: floor}, src, tel)
+		assert.Nil(t, km, "MinSecretBytes %d", floor)
+		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "MinSecretBytes %d: %v", floor, err)
+		assert.EqualError(t, err, fmt.Sprintf("crypto.KeyManagerConfig: MinSecretBytes %d is under 32: "+
+			"a master secret has at least 32 bytes, and MinSecretBytes can only raise that", floor))
+		assert.Zero(t, src.loads, "MinSecretBytes %d: the source is not loaded", floor)
+	}
+}
+
+// An update with a secret under the floor is refused whole, as at the
+// first load, and the key manager keeps its secrets and current version.
+// A raised floor holds for updates too.
+func TestDefaultKeyManager_RefusesAShortSecretInAnUpdate(t *testing.T) {
+	secret := func(b byte, size int) string { return hex.EncodeToString(bytes.Repeat([]byte{b}, size)) }
+	for name, tc := range map[string]struct {
+		min, held, short int
+	}{
+		"the default floor": {0, 32, 31},
+		"a raised floor":    {64, 64, 63},
+	} {
+		tel, rec := telemetrytest.New()
+		km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{MinSecretBytes: tc.min},
+			StaticSecretSource{Secrets: map[int]string{1: secret(1, tc.held)}, Current: 1}, tel)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+
+		km.applyUpdate(map[int]string{1: secret(1, tc.held), 2: secret(2, tc.short)}, 2)
+
+		assert.Equal(t, 1, km.CurrentVersion(), name)
+		assert.Equal(t, []int{1}, km.Versions(), name)
+		lines := rec.Logger.At(slog.LevelError)
+		if assert.Len(t, lines, 1, name) {
+			assert.Equal(t, "rejected invalid secret rotation update", lines[0].Message, name)
+			assert.Contains(t, fmt.Sprint(lines[0].Fields), fmt.Sprintf("version 2 is %d bytes, need >= %d", tc.short, tc.held), name)
+		}
+	}
+}
+
+// countingSource counts the times it is loaded, and gives no secrets.
+type countingSource struct{ loads int }
+
+func (s *countingSource) Load(context.Context) (map[int]string, int, error) {
+	s.loads++
+	return nil, 0, nil
 }
 
 func TestDefaultKeyManager_Current(t *testing.T) {
@@ -389,7 +461,6 @@ type MockSecretSource struct {
 }
 
 type TestParam struct {
-	Bytes       int
 	Len         int
 	EmptySecret bool
 	NoCurrent   bool

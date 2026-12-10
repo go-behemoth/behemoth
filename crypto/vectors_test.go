@@ -83,11 +83,11 @@ func TestHMACSHA256_RFC4231(t *testing.T) {
 // the same whatever length is asked for. Cases 1 and 2 have a salt, and
 // cases 4 to 7 use SHA-1.
 func TestKeyManagerDerivesWithHKDF_RFC5869(t *testing.T) {
-	ikm := bytes.Repeat([]byte{0x0b}, 22)
-	src := crypto.StaticSecretSource{Secrets: map[int]string{1: hex.EncodeToString(ikm)}, Current: 1}
-	// The case's input key is 22 bytes, under the 32 a master secret needs.
-	km, err := crypto.NewDefaultKeyManager(context.Background(), crypto.KeyManagerConfig{MinSecretBytes: 22}, src, nil)
-	require.NoError(t, err)
+	// The case's input key is 22 bytes, under the 32 a master secret needs,
+	// so NewDefaultKeyManager refuses it. NewKeyManagerOverSecret, in
+	// export_test.go, builds the key manager without the checks. Derivation
+	// runs the same code as for any secret.
+	km := crypto.NewKeyManagerOverSecret(bytes.Repeat([]byte{0x0b}, 22))
 
 	key, version, err := km.Current(crypto.KeyPurpose(""))
 	require.NoError(t, err)

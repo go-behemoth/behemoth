@@ -106,6 +106,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Security
 
+- `crypto.KeyManagerConfig.MinSecretBytes` can only raise the 32 bytes a master secret needs. Zero still means 32. A value from 1 to 31 is a configuration error, and so is a negative one, which turned the length check off. `NewDefaultKeyManager`, `crypto.New`, and `engine.Boot` return it before they load the secrets. If you lowered it, every version in your secret source needs 32 bytes or more before you upgrade, so a shorter version has to go. What was hashed, signed, or sealed with it, password hashes included, then no longer verifies or opens.
 - `TokenCatalog.Declare` returns a configuration error for a single-use token kind with `core.TokenBackendKV`, and `TokenManager.Consume` refuses one. `Consume` returned such a token as consumed but left it in the key-value storage, where it worked again until it expired. No plugin of Behemoth declares such a kind. If yours does, declare it with `core.TokenBackendDB`.
 - A token's segments have to be base64url in their one encoding. A signature whose last character had its unused bits set, or with a line break in it, verified, so one token could be written as several strings that all verified. Such a token is refused with `malformed_token`.
 
