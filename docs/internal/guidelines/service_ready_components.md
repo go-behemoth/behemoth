@@ -8,7 +8,10 @@ The code it refers to lives in:
 
 - `engine/init.go`: `Prepare`, `Boot`, `BootConfig`, `PrepareConfig`
 - `engine/instance.go`: `Instance`, which stops what `Boot` started
-- `plugins/*`: each plugin's `Options`, `New`, and `Init`
+- `engine/build_plugins.go`: `BuildPlugins`, which builds plugins from the sections of a configuration file
+- `config/`: `Decode`, which fills an options struct from one section, and `Keys`, which lists the struct's keys
+- `core/factory.go`: `PluginFactory` and `FactoryInput`
+- `plugins/*`: each plugin's `Options`, `Options.Validate`, `New`, `Factory`, and `Init`
 - `core/mail.go`: `MailSender`, `MailMessage`
 - `crypto/`: `SecretSource`, `WatchableSecretSource`, `PollingWatcher`
 - `messaging/`: `DefaultMailer` and `DefaultSMS`, whose shared send queue (`sendqueue.go`) runs background workers
@@ -34,25 +37,37 @@ Two questions cover most small decisions. Could this be set up from a file? Woul
 
 ### An option is data, and code is the exception
 
-A file carries text, numbers, booleans, durations, lists, and maps. An option of one of those types works in both modes. `magiclink.Options` is all data:
+A file carries text, numbers, booleans, durations, lists, and maps. An option of one of those types works in both modes. `magiclink.Options` is all data, and each field's `config` tag is its key in a file:
 
 ```go
 type Options struct {
-	WaitForSend          bool
-	LinkURL              string
-	TTL                  time.Duration
-	RequestLimit         core.Limit
-	LeaveEmailUnverified bool
+	WaitForSend          bool          `config:"wait_for_send"`
+	LinkURL              string        `config:"link_url"`
+	TTL                  time.Duration `config:"ttl"`
+	RequestLimit         core.Limit    `config:"request_limit"`
+	LeaveEmailUnverified bool          `config:"leave_email_unverified"`
 }
 ```
 
-`emailpassword.Options.ValidatePassword` is a function, for a check such as a breached-password lookup. A file can't carry it. When an option has to be a function or an interface, the common cases get a data form next to it (the length limits exist as `MinPasswordLength` and `MaxPasswordLength`), and the function stays for what data can't express.
+`emailpassword.Options.ValidatePassword` is a function, for a check such as a breached-password lookup. A file can't carry it, so its tag is `config:"-"`. A program that builds the plugin from a file sets it through `emailpassword.Factory`. When an option has to be a function or an interface, the common cases get a data form next to it (the length limits exist as `MinPasswordLength` and `MaxPasswordLength`), and the function stays for what data can't express.
+
+A new option of a plugin follows these rules:
+
+- Its tag is its key: the field's name in snake case, as in `config:"link_url"`. A field that only code can set gets `config:"-"`, and the plugin's API page says how a program sets it.
+- A duration is a `time.Duration`, which a file writes as `15m`. A rate limit is a `core.Limit`, with the keys `max` and `window`. `Options.Validate` checks that both are above zero once the defaults are in, so `BuildPlugins` reports the option by name.
+- Its zero value is its default. The plugin's `withDefaults` fills it in, for both `New` and `Options.Validate`.
+- A check that needs neither the `AuthContext` nor I/O goes in `Options.Validate`. The plugin's factory calls it, so `engine.BuildPlugins` reports a wrong value in a file without a database. A check of a service, such as the mail sender, or of something loaded, such as a client secret, stays in `Init`.
+- The plugin's saved list of keys, in `options_keys_test.go`, gets the new key. The test fails until it does. apidiff doesn't see tags, so this test is what shows a changed key in review.
+- The options table on the plugin's page in `docs/api/` gives the key in its *File key* column.
+- A key that has shipped keeps its name. Renaming it breaks every file that sets it, as renaming a body key breaks a client ([`http_contract.md`](http_contract.md)).
+
+[ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md) has the reasoning.
 
 ### The zero value is the default, and a wrong value fails at start
 
 A file leaves most settings out, so the zero value of every option means its documented default. `New` or `WithDefaults` fills it in, as `SessionConfig.WithDefaults` does.
 
-A value that can't work is reported by `Init` or `Boot` as a configuration error, not by the first request that reaches it. `NewTrustedOrigins` refuses a malformed origin "so a typo is found at Boot and not by a refused redirect". For a service this is the difference between a deployment that fails where the platform shows it and one that looks healthy and refuses its users.
+A value that can't work is reported at start as a configuration error, not by the first request that reaches it. A plugin reports a wrong option from `Options.Validate`, which needs no database. `Init` calls it first, then reports a missing service, such as the mail sender. `NewTrustedOrigins` refuses a malformed origin "so a typo is found at Boot and not by a refused redirect". For a service this is the difference between a deployment that fails where the platform shows it and one that looks healthy and refuses its users.
 
 ### A secret is not an option
 
@@ -79,7 +94,7 @@ A payload and a result follow these rules:
 
 ### State lives on a value, not in the package
 
-Core has no `init()` function and no registry in a package variable. Plugins are passed to `Prepare`, and a router adapter is passed in `BootConfig.HTTP`; `docs/internal/http/request_routing.md` has the reasoning for adapters. The list of plugin factories a service needs will be a value its `main` builds.
+Core has no `init()` function and no registry in a package variable. Plugins are passed to `Prepare`, and a router adapter is passed in `BootConfig.HTTP`; `docs/internal/http/request_routing.md` has the reasoning for adapters. The list of plugin factories is a value too: a `main` builds it and passes it to `engine.BuildPlugins`, and no plugin registers its own factory.
 
 A component keeps its state on the value its constructor returns. Two of them can then exist in one process: in parallel tests today, and for two tenants if that is ever wanted.
 
@@ -140,7 +155,8 @@ The framework and storage adapters are modules of their own, and the root `go.mo
 
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
-- `emailpassword.Options.ValidatePassword` and `ValidateEmail` are functions. `BootConfig.Hooks` and `PrepareConfig.Schema` are functions too. The application's `MailSender` is the only way to send, and it writes the message. `StaticSecretSource` is the only secret source. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "An application configures behemoth with Go values only".
+- `emailpassword.Options.ValidatePassword` and `ValidateEmail` are functions, and their common uses have no data form yet. "A configuration file can't turn on a breached-password check" and "A configuration file can't limit sign-up to some email domains".
+- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions. The application's `MailSender` is the only way to send, and it writes the message. `StaticSecretSource` is the only secret source. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "Outside the plugins, an application configures behemoth with Go values only".
 - The mail and SMS queues are in memory and do not retry. `Instance.Close` sends what is queued at shutdown, but the messages queued in a replica that is killed are lost. "The background mail queue is in memory and does not retry".
 - No call reports whether the database and the key-value store answer. No entry.
 

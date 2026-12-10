@@ -31,15 +31,17 @@ The setup has these requirements:
 
 The zero value works.
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `MinLength` | 3 | Shortest username accepted, in characters. |
-| `MaxLength` | 30 | Longest username accepted. At most 64 (`username.MaxColumnLength`). |
-| `Reserved` | none | Usernames nobody may take, such as `admin`. `Admin` in the list also covers `admin`. |
-| `RequireAtSignUp` | false | Refuse a sign-up that names no username. By default a username is optional. |
-| `AvailabilityRoute` | false | Mount `POST /username/available`. See [Check availability](#check-availability). |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `MinLength` | `min_length` | 3 | Shortest username accepted, in characters. |
+| `MaxLength` | `max_length` | 30 | Longest username accepted. At most 64 (`username.MaxColumnLength`). |
+| `Reserved` | `reserved` | none | Usernames nobody may take, such as `admin`. `Admin` in the list also covers `admin`. |
+| `RequireAtSignUp` | `require_at_sign_up` | false | Refuse a sign-up that names no username. By default a username is optional. |
+| `AvailabilityRoute` | `availability_route` | false | Mount `POST /username/available`. See [Check availability](#check-availability). |
 
-A minimum above the maximum, a negative limit, a maximum above 64, and a nil email/password plugin are configuration errors from `Boot`.
+In a configuration file, the plugin's section is `username`, and `username.Factory` builds the plugin from it. The file needs an `emailpassword` section too: the factory gets the email/password plugin that `engine.BuildPlugins` builds from that section. See [Configuration files](configuration-files.md#plugins-that-need-another-plugin).
+
+A minimum above the maximum, a negative limit, and a maximum above 64 are configuration errors from `Options.Validate`, which needs no database. `Boot` calls it, and also returns a configuration error for a nil email/password plugin.
 
 ## The rules
 

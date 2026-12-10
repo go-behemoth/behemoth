@@ -59,14 +59,24 @@ Your sender gets three kinds of message, as a `core.SMSMessage` with the code in
 
 The zero value works.
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `CodeLength` | 6 | Digits of a code, 4 to 12. |
-| `CodeTTL` | 5 minutes | How long a code works. |
-| `MaxAttempts` | 5 | How many times one code may be tried, the right guess included. |
-| `SendLimit` | 3 per 15 minutes | Codes sent per number, for every purpose together. |
-| `WaitForSend` | false | false: the request returns once the message is queued, and a failed send is logged. true: the request waits for your sender, and a failed send revokes the code. |
-| `PasswordReset` | false | Turn on [password reset by code](#password-reset) and mount its two routes. |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `CodeLength` | `code_length` | 6 | Digits of a code, 4 to 12. |
+| `CodeTTL` | `code_ttl` | 5 minutes | How long a code works. |
+| `MaxAttempts` | `max_attempts` | 5 | How many times one code may be tried, the right guess included. |
+| `SendLimit` | `send_limit` | 3 per 15 minutes | Codes sent per number, for every purpose together. |
+| `WaitForSend` | `wait_for_send` | false | false: the request returns once the message is queued, and a failed send is logged. true: the request waits for your sender, and a failed send revokes the code. |
+| `PasswordReset` | `password_reset` | false | Turn on [password reset by code](#password-reset) and mount its two routes. |
+
+In a configuration file, the plugin's section is `phonenumber`, and `phonenumber.Factory` builds the plugin from it. The file needs an `emailpassword` section too: the factory gets the email/password plugin that `engine.BuildPlugins` builds from that section. See [Configuration files](configuration-files.md#plugins-that-need-another-plugin).
+
+`Options.Validate` returns a configuration error, without a database, for:
+
+- a `CodeLength` outside 4 to 12
+- a negative `CodeTTL` or `MaxAttempts`
+- a `SendLimit` that sets only one of `Max` and `Window`, or sets either below zero
+
+`Boot` calls it, and also returns a configuration error for a nil email/password plugin or a missing SMS sender.
 
 ## Phone numbers
 

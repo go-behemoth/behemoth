@@ -47,15 +47,23 @@ The plugin's name is `magiclink` (`magiclink.PluginName`). It works next to the 
 
 ## Options
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `WaitForSend` | false | Whether the request waits for the mail sender. See [Send the link](#send-the-link). |
-| `LinkURL` | required | The page of your application the link points to. Absolute, `http` or `https`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
-| `TTL` | 15 minutes | How long a link works. `TokenConfig.TTLOverrides[core.TokenKindMagicLink]` takes precedence. |
-| `RequestLimit` | 5 per 15 minutes | Link requests allowed per email. See [Rate limits](#rate-limits). |
-| `LeaveEmailUnverified` | false | Set it to stop a verified link from marking the email as verified. See [What a link does](#what-a-link-does). |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `WaitForSend` | `wait_for_send` | false | Whether the request waits for the mail sender. See [Send the link](#send-the-link). |
+| `LinkURL` | `link_url` | required | The page of your application the link points to. Absolute, `http` or `https`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
+| `TTL` | `ttl` | 15 minutes | How long a link works. `TokenConfig.TTLOverrides[core.TokenKindMagicLink]` takes precedence. |
+| `RequestLimit` | `request_limit` | 5 per 15 minutes | Link requests allowed per email. See [Rate limits](#rate-limits). |
+| `LeaveEmailUnverified` | `leave_email_unverified` | false | Set it to stop a verified link from marking the email as verified. See [What a link does](#what-a-link-does). |
 
-A missing mail sender (`BootConfig.Mail.Sender`), a `LinkURL` that is not an absolute URL, and a negative `TTL` are configuration errors from `Boot`.
+In a configuration file, the plugin's section is `magiclink`, and `magiclink.Factory` builds the plugin from it. See [Configuration files](configuration-files.md).
+
+`Options.Validate` returns a configuration error, without a database, for:
+
+- a `LinkURL` that is not an absolute URL
+- a negative `TTL`
+- a `RequestLimit` that sets only one of `Max` and `Window`, or sets either below zero
+
+`Boot` calls it, and also returns a configuration error for a missing mail sender (`BootConfig.Mail.Sender`).
 
 ## Send the link
 

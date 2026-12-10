@@ -212,15 +212,15 @@ const (
 // BootConfig.SMS is required: the plugin sends nothing itself.
 type Options struct {
 	// CodeLength is the number of digits of a code. Zero means 6.
-	CodeLength int
+	CodeLength int `config:"code_length"`
 	// CodeTTL is how long a code works. Zero means 5 minutes.
-	CodeTTL time.Duration
+	CodeTTL time.Duration `config:"code_ttl"`
 	// MaxAttempts is how many times one code may be tried. Zero means 5.
-	MaxAttempts int
+	MaxAttempts int `config:"max_attempts"`
 
 	// SendLimit bounds the codes sent per number, for every purpose and
 	// from any caller. Zero means 3 per 15 minutes.
-	SendLimit core.Limit
+	SendLimit core.Limit `config:"send_limit"`
 
 	// WaitForSend chooses how a code is handed to the SMS sender.
 	//
@@ -231,13 +231,13 @@ type Options struct {
 	//
 	// true: the request waits for the sender (SMS.Send), and a failed send
 	// revokes the code. Choose it when the sender only enqueues.
-	WaitForSend bool
+	WaitForSend bool `config:"wait_for_send"`
 
 	// PasswordReset turns on resetting a password with a code sent to the
 	// user's number, and mounts its two routes. It is off by default: a
 	// text message is a weaker proof than a link in a mailbox, since a
 	// number can be moved to another SIM.
-	PasswordReset bool
+	PasswordReset bool `config:"password_reset"`
 }
 
 // Plugin is the phone number plugin. It contributes the phone_number column
@@ -256,22 +256,54 @@ type Plugin struct {
 
 // New returns the plugin configured with opts. passwords is the
 // email/password plugin of the same application, the one passed to Prepare.
-// Values left at zero take their defaults. A missing plugin and values that
-// can't work are reported by Init, as a configuration error from Boot.
+// Values left at zero take their defaults. Values that can't work are
+// reported by [Options.Validate], and a missing plugin by Init, which calls
+// Validate first, as a configuration error from Boot.
 func New(passwords *emailpassword.Plugin, opts Options) *Plugin {
-	if opts.CodeLength == 0 {
-		opts.CodeLength = core.DefaultCodeLength
+	return &Plugin{opts: opts.withDefaults(), passwords: passwords}
+}
+
+// withDefaults returns o with each option left at zero set to its default.
+func (o Options) withDefaults() Options {
+	if o.CodeLength == 0 {
+		o.CodeLength = core.DefaultCodeLength
 	}
-	if opts.CodeTTL == 0 {
-		opts.CodeTTL = core.DefaultCodeTTL
+	if o.CodeTTL == 0 {
+		o.CodeTTL = core.DefaultCodeTTL
 	}
-	if opts.MaxAttempts == 0 {
-		opts.MaxAttempts = core.DefaultCodeMaxAttempts
+	if o.MaxAttempts == 0 {
+		o.MaxAttempts = core.DefaultCodeMaxAttempts
 	}
-	if opts.SendLimit == (core.Limit{}) {
-		opts.SendLimit = core.Limit{Max: 3, Window: 15 * time.Minute}
+	if o.SendLimit == (core.Limit{}) {
+		o.SendLimit = core.Limit{Max: 3, Window: 15 * time.Minute}
 	}
-	return &Plugin{opts: opts, passwords: passwords}
+	return o
+}
+
+// Validate returns a configuration error for the first option that is
+// wrong:
+//
+//   - a CodeLength outside 4 to 12, a negative CodeTTL, or a MaxAttempts
+//     below 1
+//   - a SendLimit whose Max or Window isn't above zero
+//
+// It reads an option left at zero as its default, as New does, so a
+// SendLimit with neither field set takes the default limit. It needs no
+// AuthContext and does no I/O, so it can check options before Boot, such
+// as options read from a configuration file. Init calls it first, and
+// checks what the AuthContext provides after it.
+func (o Options) Validate() error {
+	const op = "phonenumber.Options.Validate"
+	o = o.withDefaults()
+	if o.CodeLength < 4 || o.CodeLength > 12 || o.CodeTTL < 0 || o.MaxAttempts < 1 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("code options are invalid: length %d (4 to 12), TTL %s, attempts %d", o.CodeLength, o.CodeTTL, o.MaxAttempts), nil)
+	}
+	if l := o.SendLimit; l.Max <= 0 || l.Window <= 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.SendLimit has Max %d and Window %s: set both above zero, or neither for the default", l.Max, l.Window), nil)
+	}
+	return nil
 }
 
 // Meta implements [core.Plugin]. The plugin depends on the email/password
@@ -379,10 +411,15 @@ func (p *Plugin) Middlewares() []httpapi.Middleware {
 	return nil
 }
 
-// Init implements [core.Plugin]. It checks the options and the SMS sender,
-// keeps the AuthContext and wraps the flows with their hook points.
+// Init implements [core.Plugin]. It checks the options with
+// [Options.Validate], then the email/password plugin New was given, the SMS
+// sender and the code manager. It keeps the AuthContext and wraps the flows
+// with their hook points.
 func (p *Plugin) Init(ac *core.AuthContext) error {
 	const op = "phonenumber.Init"
+	if err := p.opts.Validate(); err != nil {
+		return err
+	}
 	if p.passwords == nil {
 		return errs.NewConfigurationError(op, "no email/password plugin was given to New; sign-in by password and password reset run through it", nil)
 	}
@@ -391,10 +428,6 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 	}
 	if ac.Codes == nil {
 		return errs.NewConfigurationError(op, "AuthContext has no code manager", nil)
-	}
-	if p.opts.CodeLength < 4 || p.opts.CodeLength > 12 || p.opts.CodeTTL < 0 || p.opts.MaxAttempts < 1 {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("code options are invalid: length %d (4 to 12), TTL %s, attempts %d", p.opts.CodeLength, p.opts.CodeTTL, p.opts.MaxAttempts), nil)
 	}
 	p.authContext = ac
 	p.log = telemetry.NoOpLogger{}

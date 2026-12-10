@@ -211,23 +211,23 @@ type Options struct {
 	// true: the request waits for the sender (Mailer.Send). A failed send
 	// revokes the link and fires auth.magicLink.requestFailed. Choose it
 	// when the sender only enqueues, so waiting costs nothing.
-	WaitForSend bool
+	WaitForSend bool `config:"wait_for_send"`
 
 	// LinkURL is the page of the application the link points to, such as
 	// "https://app.example.com/auth/magic". Required, absolute, http or
 	// https. The plugin adds the token as the "token" query parameter. The
 	// page posts that token to the verify route; a link that verified on a
 	// GET would be used up by mail scanners that open links.
-	LinkURL string
+	LinkURL string `config:"link_url"`
 
 	// TTL is how long a link works. Zero means DefaultTTL.
 	// TokenConfig.TTLOverrides for core.TokenKindMagicLink takes precedence.
-	TTL time.Duration
+	TTL time.Duration `config:"ttl"`
 
 	// RequestLimit bounds link requests per email, from any caller: the
 	// route, a CLI, another plugin. It keeps one address from being sent
 	// link after link. Zero means 5 per 15 minutes.
-	RequestLimit core.Limit
+	RequestLimit core.Limit `config:"request_limit"`
 
 	// LeaveEmailUnverified turns off marking the address as verified. By
 	// default a verified link sets EmailVerified on a user who did not have
@@ -236,7 +236,7 @@ type Options struct {
 	// the application's own verification". A handler that refuses sign-ins
 	// of unverified users (emailverification's RequireVerified) then also
 	// refuses these.
-	LeaveEmailUnverified bool
+	LeaveEmailUnverified bool `config:"leave_email_unverified"`
 }
 
 // Plugin is the magic link plugin. It adds the request and verify routes,
@@ -253,16 +253,51 @@ type Plugin struct {
 }
 
 // New returns the plugin configured with opts. Values left at zero take
-// their defaults. Missing or invalid options are reported by Init, as a
-// configuration error from Boot.
+// their defaults. Missing or invalid options are reported by
+// [Options.Validate], which Init calls, as a configuration error from Boot.
 func New(opts Options) *Plugin {
-	if opts.TTL == 0 {
-		opts.TTL = DefaultTTL
+	return &Plugin{opts: opts.withDefaults()}
+}
+
+// withDefaults returns o with each option left at zero set to its default.
+func (o Options) withDefaults() Options {
+	if o.TTL == 0 {
+		o.TTL = DefaultTTL
 	}
-	if opts.RequestLimit == (core.Limit{}) {
-		opts.RequestLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
+	if o.RequestLimit == (core.Limit{}) {
+		o.RequestLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
 	}
-	return &Plugin{opts: opts}
+	return o
+}
+
+// Validate returns a configuration error for the first option that is
+// wrong:
+//
+//   - a negative TTL
+//   - a LinkURL that is missing or isn't an absolute http or https URL
+//   - a RequestLimit whose Max or Window isn't above zero
+//
+// It reads an option left at zero as its default, as New does, so a
+// RequestLimit with neither field set takes the default limit. It needs no
+// AuthContext and does no I/O, so it can check options before Boot, such
+// as options read from a configuration file. Init calls it first, and
+// checks what the AuthContext provides after it.
+func (o Options) Validate() error {
+	const op = "magiclink.Options.Validate"
+	o = o.withDefaults()
+	if o.TTL < 0 {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.TTL is negative: %s", o.TTL), nil)
+	}
+	linkURL, err := url.Parse(o.LinkURL)
+	if err != nil || (linkURL.Scheme != "http" && linkURL.Scheme != "https") || linkURL.Host == "" {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.LinkURL %q is not an absolute http or https URL", o.LinkURL), err)
+	}
+	if l := o.RequestLimit; l.Max <= 0 || l.Window <= 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.RequestLimit has Max %d and Window %s: set both above zero, or neither for the default", l.Max, l.Window), nil)
+	}
+	return nil
 }
 
 // Meta implements [core.Plugin]. The plugin depends on no other plugin and
@@ -330,22 +365,17 @@ func (p *Plugin) Middlewares() []httpapi.Middleware {
 	return nil
 }
 
-// Init implements [core.Plugin]. It checks the options, keeps the
-// AuthContext and wraps the two flows with their hook points.
+// Init implements [core.Plugin]. It checks the options with
+// [Options.Validate], then that the AuthContext has a mail sender. It keeps
+// the AuthContext and wraps the two flows with their hook points.
 func (p *Plugin) Init(ac *core.AuthContext) error {
-	const op = "magiclink.Init"
+	if err := p.opts.Validate(); err != nil {
+		return err
+	}
 	if ac.Mailer == nil || !ac.Mailer.Configured() {
-		return errs.NewConfigurationError(op, "no mail sender is configured; set BootConfig.Mail.Sender: the plugin does not send email itself", nil)
+		return errs.NewConfigurationError("magiclink.Init", "no mail sender is configured; set BootConfig.Mail.Sender: the plugin does not send email itself", nil)
 	}
-	if p.opts.TTL < 0 {
-		return errs.NewConfigurationError(op, fmt.Sprintf("Options.TTL is negative: %s", p.opts.TTL), nil)
-	}
-	linkURL, err := url.Parse(p.opts.LinkURL)
-	if err != nil || (linkURL.Scheme != "http" && linkURL.Scheme != "https") || linkURL.Host == "" {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.LinkURL %q is not an absolute http or https URL", p.opts.LinkURL), err)
-	}
-	p.linkURL = linkURL
+	p.linkURL, _ = url.Parse(p.opts.LinkURL) // Validate has checked it
 	p.authContext = ac
 	p.log = telemetry.NoOpLogger{}
 	if ac.Telemetry != nil {

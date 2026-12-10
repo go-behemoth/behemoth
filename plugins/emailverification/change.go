@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/go-behemoth/behemoth"
@@ -239,7 +240,40 @@ func (v *changeTokenInput) FromMap(map[string]any) error { return nil }
 
 // changeEnabled reports whether the application turned the flow on.
 func (p *Plugin) changeEnabled() bool {
-	return p.opts.ChangeLinkURL != "" || p.opts.RevertLinkURL != ""
+	return p.opts.changeEnabled()
+}
+
+// changeEnabled reports whether o turns the flow on: it sets ChangeLinkURL,
+// RevertLinkURL, or both.
+func (o Options) changeEnabled() bool {
+	return o.ChangeLinkURL != "" || o.RevertLinkURL != ""
+}
+
+// validateChange returns a configuration error, with the operation op, for
+// the first option of the flow that is wrong: only one of the two pages, a
+// negative ChangeTTL or RevertTTL, a page that isn't an absolute http or
+// https URL, or a ChangeLimit whose Max or Window isn't above zero.
+// Options.Validate calls it when the flow is on, with the defaults set.
+func (o Options) validateChange(op string) error {
+	if o.ChangeLinkURL == "" || o.RevertLinkURL == "" {
+		return errs.NewConfigurationError(op,
+			"Options.ChangeLinkURL and Options.RevertLinkURL go together: the email change flow needs both pages", nil)
+	}
+	if o.ChangeTTL < 0 || o.RevertTTL < 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.ChangeTTL (%s) and Options.RevertTTL (%s) can't be negative", o.ChangeTTL, o.RevertTTL), nil)
+	}
+	if _, err := parseLinkURL(op, "ChangeLinkURL", o.ChangeLinkURL); err != nil {
+		return err
+	}
+	if _, err := parseLinkURL(op, "RevertLinkURL", o.RevertLinkURL); err != nil {
+		return err
+	}
+	if l := o.ChangeLimit; l.Max <= 0 || l.Window <= 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.ChangeLimit has Max %d and Window %s: set both above zero, or neither for the default", l.Max, l.Window), nil)
+	}
+	return nil
 }
 
 // declareChange declares what the flow needs: its two token kinds, nine
@@ -290,24 +324,12 @@ func (p *Plugin) declareChange(ic *core.PluginInitContext, perAddress core.Limit
 	return nil
 }
 
-// initChange checks the flow's options and wraps its three flows.
+// initChange keeps the flow's two pages and wraps its three flows. Init
+// calls it when the flow is on, after Options.Validate has checked the
+// flow's options.
 func (p *Plugin) initChange(ac *core.AuthContext) error {
-	const op = "emailverification.Init"
-	if p.opts.ChangeLinkURL == "" || p.opts.RevertLinkURL == "" {
-		return errs.NewConfigurationError(op,
-			"Options.ChangeLinkURL and Options.RevertLinkURL go together: the email change flow needs both pages", nil)
-	}
-	if p.opts.ChangeTTL < 0 || p.opts.RevertTTL < 0 {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.ChangeTTL (%s) and Options.RevertTTL (%s) can't be negative", p.opts.ChangeTTL, p.opts.RevertTTL), nil)
-	}
-	var err error
-	if p.changeURL, err = parseLinkURL(op, "ChangeLinkURL", p.opts.ChangeLinkURL); err != nil {
-		return err
-	}
-	if p.revertURL, err = parseLinkURL(op, "RevertLinkURL", p.opts.RevertLinkURL); err != nil {
-		return err
-	}
+	p.changeURL, _ = url.Parse(p.opts.ChangeLinkURL)
+	p.revertURL, _ = url.Parse(p.opts.RevertLinkURL)
 	p.changeRequest = core.WithLifecycle(ac.Dispatcher, HookChangeRequestBefore, HookChangeRequestAfter, HookChangeRequestFailed, p.changeRequestBody)
 	p.changeConfirm = core.WithLifecycle(ac.Dispatcher, HookChangeConfirmBefore, HookChangeConfirmAfter, HookChangeConfirmFailed, p.changeConfirmBody)
 	p.changeRevert = core.WithLifecycle(ac.Dispatcher, HookChangeRevertBefore, HookChangeRevertAfter, HookChangeRevertFailed, p.changeRevertBody)

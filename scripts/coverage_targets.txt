@@ -39,6 +39,7 @@ plugins/username                90
 .                               80
 cli                             80
 cmd/behemoth                    80
+config                          80
 core                            80
 dispatch                        80
 engine                          80

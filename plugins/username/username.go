@@ -122,22 +122,22 @@ type Options struct {
 	// means the default (3 and 30). MaxLength can't exceed MaxColumnLength.
 	// Like the password limits, they apply where a username is set and not
 	// at sign-in.
-	MinLength int
-	MaxLength int
+	MinLength int `config:"min_length"`
+	MaxLength int `config:"max_length"`
 
 	// Reserved lists usernames nobody may take, such as "admin" or
 	// "support". They are compared in stored form, so "Admin" is covered by
 	// "admin".
-	Reserved []string
+	Reserved []string `config:"reserved"`
 
 	// RequireAtSignUp refuses a sign-up that names no username. By default
 	// a username is optional, and a user without one signs in by email.
-	RequireAtSignUp bool
+	RequireAtSignUp bool `config:"require_at_sign_up"`
 
 	// AvailabilityRoute mounts POST /username/available, which says whether
 	// a username is free. It is off by default: the route tells anyone who
 	// asks which usernames exist. Plugin.Available works either way.
-	AvailabilityRoute bool
+	AvailabilityRoute bool `config:"availability_route"`
 }
 
 // Plugin is the username plugin. It contributes the username column to
@@ -155,20 +155,43 @@ type Plugin struct {
 // New returns the plugin configured with opts. passwords is the
 // email/password plugin of the same application, the one passed to Prepare:
 // sign-in by username runs through it. Limits left at zero take their
-// defaults. A missing plugin and limits that can't work are reported by
-// Init, as a configuration error from Boot.
+// defaults. Limits that can't work are reported by [Options.Validate], and
+// a missing plugin by Init, which calls Validate first, as a configuration
+// error from Boot.
 func New(passwords *emailpassword.Plugin, opts Options) *Plugin {
-	if opts.MinLength == 0 {
-		opts.MinLength = DefaultMinLength
-	}
-	if opts.MaxLength == 0 {
-		opts.MaxLength = DefaultMaxLength
-	}
+	opts = opts.withDefaults()
 	reserved := make(map[string]bool, len(opts.Reserved))
 	for _, name := range opts.Reserved {
 		reserved[Normalize(name)] = true
 	}
 	return &Plugin{opts: opts, passwords: passwords, reserved: reserved}
+}
+
+// withDefaults returns o with each limit left at zero set to its default.
+func (o Options) withDefaults() Options {
+	if o.MinLength == 0 {
+		o.MinLength = DefaultMinLength
+	}
+	if o.MaxLength == 0 {
+		o.MaxLength = DefaultMaxLength
+	}
+	return o
+}
+
+// Validate returns a configuration error when the length limits can't work:
+// a MinLength below 1, a MaxLength below MinLength, or a MaxLength over
+// MaxColumnLength.
+// It reads an option left at zero as its default, as New does. It needs no
+// AuthContext and does no I/O, so it can check options before Boot, such as
+// options read from a configuration file. Init calls it first, and checks
+// what the AuthContext provides after it.
+func (o Options) Validate() error {
+	o = o.withDefaults()
+	if o.MinLength < 1 || o.MaxLength < o.MinLength || o.MaxLength > MaxColumnLength {
+		return errs.NewConfigurationError("username.Options.Validate",
+			fmt.Sprintf("username length limits are invalid: min %d, max %d (the column holds %d)", o.MinLength, o.MaxLength, MaxColumnLength), nil)
+	}
+	return nil
 }
 
 // Meta implements [core.Plugin]. The plugin depends on the email/password
@@ -258,16 +281,15 @@ func (p *Plugin) Middlewares() []httpapi.Middleware {
 	return nil
 }
 
-// Init implements [core.Plugin]. It checks the options and keeps the
-// AuthContext.
+// Init implements [core.Plugin]. It checks the options with
+// [Options.Validate], then the email/password plugin New was given, and
+// keeps the AuthContext.
 func (p *Plugin) Init(ac *core.AuthContext) error {
-	const op = "username.Init"
-	if p.passwords == nil {
-		return errs.NewConfigurationError(op, "no email/password plugin was given to New; sign-in by username runs through it", nil)
+	if err := p.opts.Validate(); err != nil {
+		return err
 	}
-	if p.opts.MinLength < 1 || p.opts.MaxLength < p.opts.MinLength || p.opts.MaxLength > MaxColumnLength {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("username length limits are invalid: min %d, max %d (the column holds %d)", p.opts.MinLength, p.opts.MaxLength, MaxColumnLength), nil)
+	if p.passwords == nil {
+		return errs.NewConfigurationError("username.Init", "no email/password plugin was given to New; sign-in by username runs through it", nil)
 	}
 	p.authContext = ac
 	return nil

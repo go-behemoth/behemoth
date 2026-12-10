@@ -139,58 +139,90 @@ type Options struct {
 	// the default (8 and 128). The upper bound also caps the work the
 	// password hasher does for one request. Sign-in does not apply them: a
 	// password accepted under an older policy still signs in.
-	MinPasswordLength int
-	MaxPasswordLength int
+	MinPasswordLength int `config:"min_password_length"`
+	MaxPasswordLength int `config:"max_password_length"`
 
 	// ValidatePassword is an optional extra check on a new password, run
 	// after the length check, for example a breached-password lookup.
 	// nil = none.
-	ValidatePassword func(password string) error
+	ValidatePassword func(password string) error `config:"-"`
 
 	// ValidateEmail checks the normalized (trimmed, lowercased) email at
 	// sign-up. nil = utils.IsValidEmail, a check of the address's shape.
-	ValidateEmail func(email string) error
+	ValidateEmail func(email string) error `config:"-"`
 
 	// Reset configures password reset. It is off until Reset.LinkURL is
 	// set, and then needs a mail sender in BootConfig.Mail.
-	Reset ResetOptions
+	Reset ResetOptions `config:"reset"`
 }
 
-// New returns the plugin configured with opts. Limits left at zero take
-// their defaults. Limits that contradict each other are reported by Init, as
-// a configuration error from Boot.
+// New returns the plugin configured with opts. Options left at zero take
+// their defaults. Options that are wrong, such as limits that contradict
+// each other, are reported by [Options.Validate], which Init calls, as a
+// configuration error from Boot.
 func New(opts Options) *Plugin {
-	if opts.MinPasswordLength == 0 {
-		opts.MinPasswordLength = DefaultMinPasswordLength
+	return &Plugin{opts: opts.withDefaults()}
+}
+
+// withDefaults returns o with each option left at zero set to its default.
+func (o Options) withDefaults() Options {
+	if o.MinPasswordLength == 0 {
+		o.MinPasswordLength = DefaultMinPasswordLength
 	}
-	if opts.MaxPasswordLength == 0 {
-		opts.MaxPasswordLength = DefaultMaxPasswordLength
+	if o.MaxPasswordLength == 0 {
+		o.MaxPasswordLength = DefaultMaxPasswordLength
 	}
-	if opts.ValidateEmail == nil {
-		opts.ValidateEmail = func(email string) error {
+	if o.ValidateEmail == nil {
+		o.ValidateEmail = func(email string) error {
 			if !utils.IsValidEmail(email) {
 				return errors.New("invalid email")
 			}
 			return nil
 		}
 	}
-	if opts.Reset.TTL == 0 {
-		opts.Reset.TTL = DefaultResetTTL
+	if o.Reset.TTL == 0 {
+		o.Reset.TTL = DefaultResetTTL
 	}
-	if opts.Reset.RequestLimit == (core.Limit{}) {
-		opts.Reset.RequestLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
+	if o.Reset.RequestLimit == (core.Limit{}) {
+		o.Reset.RequestLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
 	}
-	return &Plugin{opts: opts}
+	return o
 }
 
-// Init implements [core.Plugin]. It checks the options, keeps the
-// AuthContext and wraps the sign-up and sign-in flows with their hook points,
-// and the reset flows when reset is enabled (initReset). Passwords are hashed
-// with the AuthContext's Crypto.Passwords.
+// Validate returns a configuration error for the first option that is
+// wrong:
+//
+//   - MinPasswordLength below 1, or MaxPasswordLength below it
+//   - with password reset on, a negative Reset.TTL, a Reset.LinkURL that
+//     isn't an absolute http or https URL, or a Reset.RequestLimit whose
+//     Max or Window isn't above zero
+//
+// It reads an option left at zero as its default, as New does, so a
+// Reset.RequestLimit with neither field set takes the default limit. It
+// needs no AuthContext and does no I/O, so it can check options before
+// Boot, such as options read from a configuration file. Init calls it
+// first, and checks what the AuthContext provides after it.
+func (o Options) Validate() error {
+	const op = "emailpassword.Options.Validate"
+	o = o.withDefaults()
+	if o.MinPasswordLength < 1 || o.MaxPasswordLength < o.MinPasswordLength {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("password length limits are invalid: min %d, max %d", o.MinPasswordLength, o.MaxPasswordLength), nil)
+	}
+	if o.Reset.enabled() {
+		return o.Reset.validate(op)
+	}
+	return nil
+}
+
+// Init implements [core.Plugin]. It checks the options with
+// [Options.Validate], then that the AuthContext has a password hasher. It
+// keeps the AuthContext and wraps the sign-up and sign-in flows with their
+// hook points, and the reset flows when reset is enabled (initReset).
+// Passwords are hashed with the AuthContext's Crypto.Passwords.
 func (p *Plugin) Init(ac *core.AuthContext) error {
-	if p.opts.MinPasswordLength < 1 || p.opts.MaxPasswordLength < p.opts.MinPasswordLength {
-		return errs.NewConfigurationError("emailpassword.Init",
-			fmt.Sprintf("password length limits are invalid: min %d, max %d", p.opts.MinPasswordLength, p.opts.MaxPasswordLength), nil)
+	if err := p.opts.Validate(); err != nil {
+		return err
 	}
 	if ac.Crypto.Passwords == nil {
 		return errs.NewConfigurationError("emailpassword.Init", "AuthContext.Crypto has no password hasher", nil)

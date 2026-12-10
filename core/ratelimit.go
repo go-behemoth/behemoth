@@ -51,9 +51,12 @@ type LimitDecision struct {
 	FirstRefusal bool
 }
 
+// Limit is what a rate-limit rule allows: Max attempts per key in each
+// Window, counted by the rule's algorithm. A configuration file writes it as
+// a map, such as {max: 3, window: 1h}.
 type Limit struct {
-	Max    int64
-	Window time.Duration
+	Max    int64         `config:"max"`
+	Window time.Duration `config:"window"`
 }
 
 // RateLimitAction is what a rule does with an attempt over its limit. The

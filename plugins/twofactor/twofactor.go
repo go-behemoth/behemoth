@@ -238,36 +238,36 @@ type Options struct {
 	// Issuer is the name an authenticator app shows next to the account,
 	// such as the application's name. It is required when Methods offers
 	// MethodTOTP.
-	Issuer string
+	Issuer string `config:"issuer"`
 	// Methods are the methods a user may turn on. Empty means TOTP only.
-	Methods []Method
+	Methods []Method `config:"methods"`
 
 	// CodeLength, CodeTTL, and MaxAttempts shape the codes sent by email
 	// and text message, as core.CodeOptions does. Zero means 6 digits, 5
 	// minutes, and 5 attempts.
-	CodeLength  int
-	CodeTTL     time.Duration
-	MaxAttempts int
+	CodeLength  int           `config:"code_length"`
+	CodeTTL     time.Duration `config:"code_ttl"`
+	MaxAttempts int           `config:"max_attempts"`
 	// SendLimit bounds the codes sent per user, for every purpose. Zero
 	// means 3 per 15 minutes.
-	SendLimit core.Limit
+	SendLimit core.Limit `config:"send_limit"`
 	// WaitForSend chooses how a code is handed to the sender. False, the
 	// default, queues it (SendAsync) and logs a failed send. True waits
 	// (Send), and a failed send revokes the code and is returned.
-	WaitForSend bool
+	WaitForSend bool `config:"wait_for_send"`
 
 	// RecoveryCodes is the number of codes in a set of recovery codes,
 	// 1 to 20. Zero means DefaultRecoveryCodes.
-	RecoveryCodes int
+	RecoveryCodes int `config:"recovery_codes"`
 
 	// VerifyLimit bounds the second factors tried per user, across pending
 	// sessions. Zero means 5 per 15 minutes.
-	VerifyLimit core.Limit
+	VerifyLimit core.Limit `config:"verify_limit"`
 	// MaxFailures is the number of failed second factors in a row after
 	// which only a recovery code passes, until one does or an admin resets
 	// the user. Zero means DefaultMaxFailures, and a larger value is a
 	// configuration error.
-	MaxFailures int
+	MaxFailures int `config:"max_failures"`
 }
 
 // Plugin is the two-factor plugin. It declares its tables, hook points,
@@ -283,35 +283,99 @@ type Plugin struct {
 }
 
 // New returns the plugin configured with opts. Values left at zero take
-// their defaults. Values that can't work are reported by Init, as a
-// configuration error from Boot.
+// their defaults. Values that can't work are reported by [Options.Validate],
+// which Init calls, as a configuration error from Boot.
 func New(opts Options) *Plugin {
-	opts.Methods = slices.Clone(opts.Methods)
-	if len(opts.Methods) == 0 {
-		opts.Methods = []Method{MethodTOTP}
+	return &Plugin{opts: opts.withDefaults()}
+}
+
+// withDefaults returns o with each option left at zero set to its default.
+// Its Methods is a copy, so that the caller's slice can change later
+// without changing the plugin's.
+func (o Options) withDefaults() Options {
+	o.Methods = slices.Clone(o.Methods)
+	if len(o.Methods) == 0 {
+		o.Methods = []Method{MethodTOTP}
 	}
-	if opts.CodeLength == 0 {
-		opts.CodeLength = core.DefaultCodeLength
+	if o.CodeLength == 0 {
+		o.CodeLength = core.DefaultCodeLength
 	}
-	if opts.CodeTTL == 0 {
-		opts.CodeTTL = core.DefaultCodeTTL
+	if o.CodeTTL == 0 {
+		o.CodeTTL = core.DefaultCodeTTL
 	}
-	if opts.MaxAttempts == 0 {
-		opts.MaxAttempts = core.DefaultCodeMaxAttempts
+	if o.MaxAttempts == 0 {
+		o.MaxAttempts = core.DefaultCodeMaxAttempts
 	}
-	if opts.SendLimit == (core.Limit{}) {
-		opts.SendLimit = core.Limit{Max: 3, Window: 15 * time.Minute}
+	if o.SendLimit == (core.Limit{}) {
+		o.SendLimit = core.Limit{Max: 3, Window: 15 * time.Minute}
 	}
-	if opts.RecoveryCodes == 0 {
-		opts.RecoveryCodes = DefaultRecoveryCodes
+	if o.RecoveryCodes == 0 {
+		o.RecoveryCodes = DefaultRecoveryCodes
 	}
-	if opts.VerifyLimit == (core.Limit{}) {
-		opts.VerifyLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
+	if o.VerifyLimit == (core.Limit{}) {
+		o.VerifyLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
 	}
-	if opts.MaxFailures == 0 {
-		opts.MaxFailures = DefaultMaxFailures
+	if o.MaxFailures == 0 {
+		o.MaxFailures = DefaultMaxFailures
 	}
-	return &Plugin{opts: opts}
+	return o
+}
+
+// Validate returns a configuration error for the first option that is
+// wrong:
+//
+//   - a method in Methods that isn't MethodTOTP, MethodEmail or MethodSMS
+//   - with MethodTOTP, an empty Issuer
+//   - with MethodEmail or MethodSMS, a CodeLength outside 4 to 12, a
+//     negative CodeTTL, or a MaxAttempts below 1
+//   - a SendLimit whose Max or Window isn't above zero
+//   - a RecoveryCodes outside 1 to 20
+//   - a VerifyLimit whose Max or Window isn't above zero
+//   - a MaxFailures outside 1 to DefaultMaxFailures
+//
+// It reads an option left at zero as its default, as New does, so a limit
+// with neither field set takes the default limit. It needs no AuthContext
+// and does no I/O, so it can check options before Boot, such as options
+// read from a configuration file. Init calls it first, and checks what the
+// AuthContext provides after it.
+func (o Options) Validate() error {
+	const op = "twofactor.Options.Validate"
+	o = o.withDefaults()
+	sends := false
+	for _, m := range o.Methods {
+		switch m {
+		case MethodTOTP:
+			if strings.TrimSpace(o.Issuer) == "" {
+				return errs.NewConfigurationError(op, "Options.Issuer is empty; TOTP needs it: an authenticator app shows it next to the account", nil)
+			}
+		case MethodEmail, MethodSMS:
+			sends = true
+		default:
+			return errs.NewConfigurationError(op, fmt.Sprintf("Options.Methods names %q, which is not a method: totp, email, or sms", m), nil)
+		}
+	}
+	if sends && (o.CodeLength < 4 || o.CodeLength > 12 || o.CodeTTL < 0 || o.MaxAttempts < 1) {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("code options are invalid: length %d (4 to 12), TTL %s, attempts %d", o.CodeLength, o.CodeTTL, o.MaxAttempts), nil)
+	}
+	// Declare adds the send rule whatever the methods, and the rule catalog
+	// refuses a limit that isn't above zero, so the check runs with TOTP
+	// alone too.
+	if l := o.SendLimit; l.Max <= 0 || l.Window <= 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.SendLimit has Max %d and Window %s: set both above zero, or neither for the default", l.Max, l.Window), nil)
+	}
+	if o.RecoveryCodes < 1 || o.RecoveryCodes > maxRecoveryCodes {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.RecoveryCodes is %d: a set has 1 to %d codes", o.RecoveryCodes, maxRecoveryCodes), nil)
+	}
+	if l := o.VerifyLimit; l.Max <= 0 || l.Window <= 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.VerifyLimit has Max %d and Window %s: set both above zero, or neither for the default", l.Max, l.Window), nil)
+	}
+	if o.MaxFailures < 1 || o.MaxFailures > DefaultMaxFailures {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.MaxFailures is %d: it is 1 to %d, the most NIST SP 800-63B allows", o.MaxFailures, DefaultMaxFailures), nil)
+	}
+	return nil
 }
 
 // Meta implements [core.Plugin]. The plugin depends on no other plugin: it
@@ -412,18 +476,19 @@ func (p *Plugin) onUserDelete(hctx *core.HookContext, _ behemoth.M) (behemoth.M,
 	return nil, nil
 }
 
-// Init implements [core.Plugin]. It checks the options against what the
-// methods need, keeps the AuthContext, and wraps Disable and Reset with
-// their points.
+// Init implements [core.Plugin]. It checks the options with
+// [Options.Validate], then that the AuthContext has what the methods need:
+// a mail sender for MethodEmail, an SMS sender for MethodSMS, and a code
+// manager for either. It keeps the AuthContext, and wraps Disable and Reset
+// with their points.
 func (p *Plugin) Init(ac *core.AuthContext) error {
 	const op = "twofactor.Init"
+	if err := p.opts.Validate(); err != nil {
+		return err
+	}
 	sends := false
 	for _, m := range p.opts.Methods {
 		switch m {
-		case MethodTOTP:
-			if strings.TrimSpace(p.opts.Issuer) == "" {
-				return errs.NewConfigurationError(op, "Options.Issuer is empty; TOTP needs it: an authenticator app shows it next to the account", nil)
-			}
 		case MethodEmail:
 			sends = true
 			if ac.Mailer == nil || !ac.Mailer.Configured() {
@@ -434,24 +499,10 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 			if ac.SMS == nil || !ac.SMS.Configured() {
 				return errs.NewConfigurationError(op, "no SMS sender is configured; set BootConfig.SMS.Sender: the SMS method sends its codes through it", nil)
 			}
-		default:
-			return errs.NewConfigurationError(op, fmt.Sprintf("Options.Methods names %q, which is not a method: totp, email, or sms", m), nil)
 		}
 	}
-	if sends {
-		if ac.Codes == nil {
-			return errs.NewConfigurationError(op, "AuthContext has no code manager", nil)
-		}
-		if p.opts.CodeLength < 4 || p.opts.CodeLength > 12 || p.opts.CodeTTL < 0 || p.opts.MaxAttempts < 1 {
-			return errs.NewConfigurationError(op,
-				fmt.Sprintf("code options are invalid: length %d (4 to 12), TTL %s, attempts %d", p.opts.CodeLength, p.opts.CodeTTL, p.opts.MaxAttempts), nil)
-		}
-	}
-	if p.opts.RecoveryCodes < 1 || p.opts.RecoveryCodes > maxRecoveryCodes {
-		return errs.NewConfigurationError(op, fmt.Sprintf("Options.RecoveryCodes is %d: a set has 1 to %d codes", p.opts.RecoveryCodes, maxRecoveryCodes), nil)
-	}
-	if p.opts.MaxFailures < 1 || p.opts.MaxFailures > DefaultMaxFailures {
-		return errs.NewConfigurationError(op, fmt.Sprintf("Options.MaxFailures is %d: it is 1 to %d, the most NIST SP 800-63B allows", p.opts.MaxFailures, DefaultMaxFailures), nil)
+	if sends && ac.Codes == nil {
+		return errs.NewConfigurationError(op, "AuthContext has no code manager", nil)
 	}
 	p.ac = ac
 	p.log = telemetry.NoOpLogger{}

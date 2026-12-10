@@ -63,9 +63,24 @@ Tags are never moved or deleted after they are pushed.
 - `errs.NewServerBusy`, the unavailable error with code `server_busy`. The password hasher and the rate limiter refuse with it, so both refusals have the same message.
 - Two results of the `behemoth.ratelimit.checks` metric: `timeout`, for a count that took longer than the rule's timeout, and `canceled`, for a check whose caller's context ended first. A canceled check returns the context's error and applies no failure mode.
 - `engine.Boot` logs a warning while `RateLimitConfig.Timeout` is not set, and another that names the rules that are turned off or fail open.
+- `config.Decode`, which fills an options struct from one section of a configuration file, as a YAML, TOML, or JSON library reads it. It sets each field from the key in the field's `config` tag and reads a duration written as `15m` or `72h`. It reports each wrong value and unknown key as a `*config.Error` with its path, such as `magiclink.ttl`. The package also has:
+  - `config.Keys`, which lists the keys that a struct takes
+  - `config.Prefix`, an option of `Decode` that sets the path written in front of each key in an error
+  - `config.With`, an option of `Decode` that fills each field of an interface type, such as `crypto.SecretSource`, with the value that a function of the program returns
+- `config` tags on the options of each Behemoth plugin, on `emailpassword.ResetOptions` and `oauth.ProviderConfig`, and on `core.Limit`. Each tag is the key a configuration file sets the option with, such as `link_url`, or `request_limit` with `max` and `window` below it. `ValidatePassword`, `ValidateEmail`, `CustomProviders`, and `HTTPClient` have no key, since only code can set them. `ProviderConfig.ClientSecret` has the key `client_secret`. A file can set it only when `config.Decode` gets a `config.With` option for `crypto.SecretSource`, such as one that the program passes to `engine.BuildPlugins`.
+- `Options.Validate` on each Behemoth plugin: `emailpassword`, `username`, `phonenumber`, `magiclink`, `emailverification`, `oauth`, and `twofactor`. It checks the options on their own, reading a zero option as its default, and returns the configuration error that `Init` returns for them. It needs no `AuthContext`, so a program can check options read from a file before it opens a database. A limit option, such as `magiclink.Options.RequestLimit`, needs both `Max` and `Window` above zero, or neither for the default.
+- `core.PluginFactory`, `core.FactoryInput`, and a `Factory` function in each Behemoth plugin. A factory builds its plugin from the plugin's section of a configuration file. Its `Build` decodes the section into the plugin's options, passes them to the functions given to `Factory`, checks them with `Options.Validate`, and calls `New`. Those functions set options in code, such as `ValidatePassword` and `ValidateEmail`, and override the file. The factories of `username` and `phonenumber` name `emailpassword` in `Needs` and get that plugin by name.
+- `engine.BuildPlugins`, which builds the plugins that a configuration file names, each with its factory, and returns them for `engine.Prepare`. It needs no database, and builds each plugin after the plugins it needs. It reports every problem with the file in one error, and each problem is a configuration error:
+  - a section that no factory builds, with the list of plugins that the factories build
+  - a plugin that needs a plugin the file has no section for
+  - each error of a factory's `Build`, such as a wrong key, a bad duration, or an option that `Validate` refuses
+
+  A mistake in the list of factories, such as two factories with one name, fails before any plugin is built.
+- The [Configuration files](docs/api/configuration-files.md) page shows how to build the plugins from a YAML, TOML, or JSON file. The options tables on the plugin pages give the file key of each option.
 
 ### Changed
 
+- A plugin's `Init` calls its `Options.Validate` first, so it reports a wrong option before a missing service, such as a mail sender. The message of such an error now starts with the plugin's name and `Options.Validate`, as in `magiclink.Options.Validate`. The rest of its text is the same.
 - The [OAuth plugin](docs/api/oauth.md) is no longer experimental. Sign-in, linking and unlinking provider accounts, listing them, and stored provider tokens with refresh and revocation are all built. As in the rest of Behemoth, its API can change until `v1.0.0`.
 - `VerifyOptions.Leeway` over five minutes is a configuration error.
 - `VerifyJWT` and `JWTProvider.Verify` check the signature before they decode the claims. A token whose signature does not match is refused with `invalid_signature`, also when its claims are not a JSON object, which was `malformed_token`.

@@ -63,30 +63,43 @@ Serve your callback page at that URI. See [Build the callback page](#build-the-c
 
 ## Options
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `Providers` | none | The built-in providers a user can sign in with, as data. See [Configure a provider](#configure-a-provider). |
-| `CustomProviders` | none | Providers you implement. See [Write a provider](#write-a-provider). |
-| `CallbackURL` | required | The page of your application the providers send the browser back to. Absolute, `http` or `https`, without a query or a fragment. Each provider's redirect URI is below it. |
-| `StateTTL` | 10 minutes | How long a started sign-in can be completed: the time a user has at the provider. `TokenConfig.TTLOverrides[core.TokenKindOAuthState]` takes precedence. |
-| `HTTPClient` | `ac.HTTPClient`, the client of `BootConfig.Outbound` | The client the built-in providers call the provider with. Set it to give the plugin a client of its own, such as one for a test server. Build it with `outbound.NewClient`, or make sure it follows no redirect: the code exchange sends the client secret. See [Outbound calls](outbound.md). |
-| `LinkByVerifiedEmail` | none | The ids of the providers whose first sign-in may link to an existing user with the same email, when both sides verified it. See [Link by a verified email](#link-by-a-verified-email). |
-| `StoreTokens` | none | The ids of the providers whose tokens the plugin keeps, to call the provider's API for the user. See [Call the provider's API](#call-the-providers-api). |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `Providers` | `providers` | none | The built-in providers a user can sign in with, as data. See [Configure a provider](#configure-a-provider). |
+| `CustomProviders` | code only | none | Providers you implement. See [Write a provider](#write-a-provider). |
+| `CallbackURL` | `callback_url` | required | The page of your application the providers send the browser back to. Absolute, `http` or `https`, without a query or a fragment. Each provider's redirect URI is below it. |
+| `StateTTL` | `state_ttl` | 10 minutes | How long a started sign-in can be completed: the time a user has at the provider. `TokenConfig.TTLOverrides[core.TokenKindOAuthState]` takes precedence. |
+| `HTTPClient` | code only | `ac.HTTPClient`, the client of `BootConfig.Outbound` | The client the built-in providers call the provider with. Set it to give the plugin a client of its own, such as one for a test server. Build it with `outbound.NewClient`, or make sure it follows no redirect: the code exchange sends the client secret. See [Outbound calls](outbound.md). |
+| `LinkByVerifiedEmail` | `link_by_verified_email` | none | The ids of the providers whose first sign-in may link to an existing user with the same email, when both sides verified it. See [Link by a verified email](#link-by-a-verified-email). |
+| `StoreTokens` | `store_tokens` | none | The ids of the providers whose tokens the plugin keeps, to call the provider's API for the user. See [Call the provider's API](#call-the-providers-api). |
 
-`Boot` returns a configuration error for no provider at all, a `ProviderConfig` that is incomplete or whose secret can't be read, a nil provider, an id that is used twice, an id that is not 1 to 64 characters of `a-z`, `0-9`, `-`, and `_`, the id `credential`, a `CallbackURL` that is not usable, and an id in `LinkByVerifiedEmail` or `StoreTokens` that is no provider's. `Boot` calls no provider. A provider that is down fails its sign-ins, not the boot.
+In a configuration file, the plugin's section is `oauth`, and `oauth.Factory` builds the plugin from it. A file can't hold `CustomProviders` and `HTTPClient`, and sets a provider's client secret only through a function of your program. See [Options a file can't set](configuration-files.md#options-a-file-cant-set).
+
+`Options.Validate` returns a configuration error, without a database, for:
+
+- no provider at all
+- a `ProviderConfig` that is incomplete, or whose fields don't fit its kind
+- a nil provider in `CustomProviders`
+- an id that is used twice, that is not 1 to 64 characters of `a-z`, `0-9`, `-`, and `_`, or that is `credential`
+- a `CallbackURL` that is not an absolute `http` or `https` URL, or that has a query or a fragment
+- an id in `LinkByVerifiedEmail` or `StoreTokens` that is no provider's
+
+`Boot` calls it, and also returns a configuration error for a client secret that can't be read. It calls no provider, so a provider that is down fails its sign-ins and not the boot.
 
 ## Configure a provider
 
 A `ProviderConfig` describes one built-in provider:
 
-| Field | Meaning |
-| --- | --- |
-| `Kind` | `oauth.KindOIDC`, `oauth.KindGoogle`, or `oauth.KindGitHub`. Required. |
-| `ID` | The provider's id. It defaults to the kind for Google and GitHub, and is required for `KindOIDC`, such as `"okta"`. It is stored with every account the provider signs in, so don't change it once users have signed in. |
-| `ClientID` | The client id the provider issued to your application. Required. |
-| `ClientSecret` | A `crypto.SecretSource` with the client secret. Its current secret is used. Required for Google and GitHub. Without it, a `KindOIDC` provider is a public client and authenticates with PKCE alone. |
-| `Issuer` | The issuer of a `KindOIDC` provider, such as `"https://login.example.com"`. Required for `KindOIDC`, and empty for the other two. It is `https`, or `http` on `localhost` or a loopback address, and it has to be exactly the issuer the provider's discovery document names. |
-| `Scopes` | Replaces the kind's scopes. An OpenID Connect provider needs `openid`. |
+| Field | File key | Meaning |
+| --- | --- | --- |
+| `Kind` | `kind` | `oauth.KindOIDC`, `oauth.KindGoogle`, or `oauth.KindGitHub`, written `oidc`, `google`, or `github` in a file. Required. |
+| `ID` | `id` | The provider's id. It defaults to the kind for Google and GitHub, and is required for `KindOIDC`, such as `"okta"`. It is stored with every account the provider signs in, so don't change it once users have signed in. |
+| `ClientID` | `client_id` | The client id the provider issued to your application. Required. |
+| `ClientSecret` | `client_secret` | A `crypto.SecretSource` with the client secret. Its current secret is used. Required for Google and GitHub. Without it, a `KindOIDC` provider is a public client and authenticates with PKCE alone. A file sets it only through a function of your program; see [The OAuth client secret](configuration-files.md#the-oauth-client-secret). |
+| `Issuer` | `issuer` | The issuer of a `KindOIDC` provider, such as `"https://login.example.com"`. Required for `KindOIDC`, and empty for the other two. It is `https`, or `http` on `localhost` or a loopback address, and it has to be exactly the issuer the provider's discovery document names. |
+| `Scopes` | `scopes` | Replaces the kind's scopes. An OpenID Connect provider needs `openid`. |
+
+In a configuration file, each entry of `providers` is a map of these keys.
 
 The kinds differ as follows:
 

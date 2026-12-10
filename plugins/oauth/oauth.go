@@ -133,10 +133,10 @@ var providerID = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
 type Options struct {
 	// Providers are the providers that ship with the plugin, configured as
 	// data: any OpenID Connect provider, Google, and GitHub.
-	Providers []ProviderConfig
+	Providers []ProviderConfig `config:"providers"`
 
 	// CustomProviders are providers the application implements.
-	CustomProviders []Provider
+	CustomProviders []Provider `config:"-"`
 
 	// HTTPClient makes the calls of the built-in providers: discovery, keys,
 	// the code exchange, and GitHub's API. Nil means AuthContext.HTTPClient,
@@ -145,7 +145,7 @@ type Options struct {
 	// sends them to a test server. Build it with outbound.NewClient, or make
 	// sure it follows no redirect: the code exchange sends the client
 	// secret.
-	HTTPClient *http.Client
+	HTTPClient *http.Client `config:"-"`
 
 	// CallbackURL is the page of the application a provider sends the
 	// browser back to, such as "https://app.example.com/auth/callback".
@@ -155,13 +155,13 @@ type Options struct {
 	// followed by "/" and the provider's id (RedirectURI):
 	// "https://app.example.com/auth/callback/google". That is the URI to
 	// register at the provider, and the page the application serves.
-	CallbackURL string
+	CallbackURL string `config:"callback_url"`
 
 	// StateTTL is how long a started sign-in can be finished: the time a
 	// user has to sign in at the provider. Zero means DefaultStateTTL.
 	// TokenConfig.TTLOverrides for core.TokenKindOAuthState takes
 	// precedence.
-	StateTTL time.Duration
+	StateTTL time.Duration `config:"state_ttl"`
 
 	// LinkByVerifiedEmail lists the ids of the providers whose first
 	// sign-in may link to an existing user by email. When such a provider
@@ -177,7 +177,7 @@ type Options struct {
 	// reports as verified, so an account is as safe as the weakest listed
 	// provider. List only a provider that verifies the addresses it
 	// reports, for the users it reports them for.
-	LinkByVerifiedEmail []string
+	LinkByVerifiedEmail []string `config:"link_by_verified_email"`
 
 	// StoreTokens lists the ids of the providers whose tokens the plugin
 	// keeps in the user's account: the access token, the refresh token, the
@@ -197,7 +197,7 @@ type Options struct {
 	// without which Google issues no refresh token. Another OpenID Connect
 	// provider usually needs the scope "offline_access" in
 	// ProviderConfig.Scopes for one.
-	StoreTokens []string
+	StoreTokens []string `config:"store_tokens"`
 }
 
 // Plugin is the OAuth sign-in plugin. It declares the oauth_state token
@@ -225,13 +225,95 @@ type Plugin struct {
 }
 
 // New returns the plugin configured with opts. Values left at zero take
-// their defaults. Missing or invalid options are reported by Init, as a
-// configuration error from Boot.
+// their defaults. Missing or invalid options are reported by
+// [Options.Validate], which Init calls, and a client secret that can't be
+// read by Init, as a configuration error from Boot.
 func New(opts Options) *Plugin {
-	if opts.StateTTL == 0 {
-		opts.StateTTL = DefaultStateTTL
+	return &Plugin{opts: opts.withDefaults()}
+}
+
+// withDefaults returns o with each option left at zero set to its default.
+func (o Options) withDefaults() Options {
+	if o.StateTTL == 0 {
+		o.StateTTL = DefaultStateTTL
 	}
-	return &Plugin{opts: opts}
+	return o
+}
+
+// Validate returns a configuration error for the first option that is
+// wrong:
+//
+//   - a negative StateTTL
+//   - a CallbackURL that isn't an absolute http or https URL, or has a
+//     query or a fragment
+//   - no provider in Providers or CustomProviders
+//   - a ProviderConfig that is incomplete, or whose fields contradict its
+//     kind
+//   - a nil entry in CustomProviders
+//   - a provider id that is malformed, reserved, or used twice
+//   - an id in LinkByVerifiedEmail or StoreTokens that names no provider
+//
+// It reads an option left at zero as its default, as New does. It needs no
+// AuthContext and does no I/O, so it can check options before Boot, such as
+// options read from a configuration file. It doesn't read the client
+// secrets, which Init does. Init calls it first.
+func (o Options) Validate() error {
+	const op = "oauth.Options.Validate"
+	o = o.withDefaults()
+	if o.StateTTL < 0 {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.StateTTL is negative: %s", o.StateTTL), nil)
+	}
+	callbackURL, err := url.Parse(o.CallbackURL)
+	if err != nil || (callbackURL.Scheme != "http" && callbackURL.Scheme != "https") || callbackURL.Host == "" ||
+		callbackURL.User != nil || callbackURL.RawQuery != "" || callbackURL.ForceQuery || callbackURL.Fragment != "" {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.CallbackURL %q is not an absolute http or https URL without a query or a fragment", o.CallbackURL), err)
+	}
+	if len(o.Providers)+len(o.CustomProviders) == 0 {
+		return errs.NewConfigurationError(op, "Options.Providers and Options.CustomProviders are empty; the plugin needs at least one provider", nil)
+	}
+
+	type placed struct{ at, id string }
+	all := make([]placed, 0, len(o.Providers)+len(o.CustomProviders))
+	for i, cfg := range o.Providers {
+		at := fmt.Sprintf("Options.Providers[%d]", i)
+		if err := cfg.check(at); err != nil {
+			return errs.NewConfigurationError(op, err.Error(), nil)
+		}
+		all = append(all, placed{at, cfg.id()})
+	}
+	for i, provider := range o.CustomProviders {
+		at := fmt.Sprintf("Options.CustomProviders[%d]", i)
+		if provider == nil {
+			return errs.NewConfigurationError(op, at+" is nil", nil)
+		}
+		all = append(all, placed{at, provider.ID()})
+	}
+	ids := make(map[string]bool, len(all))
+	for _, entry := range all {
+		switch {
+		case !providerID.MatchString(entry.id):
+			return errs.NewConfigurationError(op, fmt.Sprintf(
+				"%s has the id %q; an id is 1 to 64 lowercase letters, digits, \"-\" and \"_\", and starts with a letter or a digit", entry.at, entry.id), nil)
+		case entry.id == models.ProviderCredential:
+			// The provider_id of the account that holds a user's password.
+			return errs.NewConfigurationError(op, fmt.Sprintf("%s has the reserved id %q", entry.at, entry.id), nil)
+		case ids[entry.id]:
+			return errs.NewConfigurationError(op, fmt.Sprintf("two providers have the id %q", entry.id), nil)
+		}
+		ids[entry.id] = true
+	}
+	for i, id := range o.LinkByVerifiedEmail {
+		if !ids[id] {
+			return errs.NewConfigurationError(op, fmt.Sprintf("Options.LinkByVerifiedEmail[%d] is %q, which is the id of no provider", i, id), nil)
+		}
+	}
+	for i, id := range o.StoreTokens {
+		if !ids[id] {
+			return errs.NewConfigurationError(op, fmt.Sprintf("Options.StoreTokens[%d] is %q, which is the id of no provider", i, id), nil)
+		}
+	}
+	return nil
 }
 
 // RedirectURI returns the redirect URI of the provider with the id
@@ -320,29 +402,16 @@ func (p *Plugin) Middlewares() []httpapi.Middleware {
 	return nil
 }
 
-// Init implements [core.Plugin]. It checks the options, builds the
-// built-in providers, keeps the AuthContext and wraps the flows with their
-// hook points. A missing provider, a ProviderConfig that is incomplete or
-// whose client secret can't be read, a provider id that is malformed,
-// reserved or used twice, a CallbackURL that is not usable, and an id in
-// LinkByVerifiedEmail or StoreTokens that names no provider are
-// configuration errors.
+// Init implements [core.Plugin]. It checks the options with
+// [Options.Validate], builds the built-in providers, keeps the AuthContext
+// and wraps the flows with their hook points. Building a built-in provider
+// reads its client secret once, and a secret that can't be read is a
+// configuration error.
 // Init calls no provider: a provider that is down fails the sign-ins, not
 // the boot.
 func (p *Plugin) Init(ac *core.AuthContext) error {
-	const op = "oauth.Init"
-	if p.opts.StateTTL < 0 {
-		return errs.NewConfigurationError(op, fmt.Sprintf("Options.StateTTL is negative: %s", p.opts.StateTTL), nil)
-	}
-	callbackURL, err := url.Parse(p.opts.CallbackURL)
-	if err != nil || (callbackURL.Scheme != "http" && callbackURL.Scheme != "https") || callbackURL.Host == "" ||
-		callbackURL.User != nil || callbackURL.RawQuery != "" || callbackURL.ForceQuery || callbackURL.Fragment != "" {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.CallbackURL %q is not an absolute http or https URL without a query or a fragment", p.opts.CallbackURL), err)
-	}
-
-	if len(p.opts.Providers)+len(p.opts.CustomProviders) == 0 {
-		return errs.NewConfigurationError(op, "Options.Providers and Options.CustomProviders are empty; the plugin needs at least one provider", nil)
+	if err := p.opts.Validate(); err != nil {
+		return err
 	}
 	client := providerHTTP{client: p.opts.HTTPClient}
 	if client.client == nil {
@@ -351,57 +420,25 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 	if client.client == nil { // an AuthContext Boot did not build
 		client.client = outbound.NewClient(outbound.Options{}, ac.Telemetry)
 	}
-	type placed struct {
-		at       string
-		provider Provider
-	}
-	// A provider's settings can depend on whether its tokens are kept, so
-	// the set comes first. Its ids are checked once the providers exist.
+	// A provider's settings can depend on whether its tokens are kept.
 	storeTokens := make(map[string]bool, len(p.opts.StoreTokens))
 	for _, id := range p.opts.StoreTokens {
 		storeTokens[id] = true
 	}
-	all := make([]placed, 0, len(p.opts.Providers)+len(p.opts.CustomProviders))
+	providers := make(map[string]Provider, len(p.opts.Providers)+len(p.opts.CustomProviders))
 	for i, cfg := range p.opts.Providers {
-		at := fmt.Sprintf("Options.Providers[%d]", i)
-		provider, err := newBuiltinProvider(at, cfg, client, time.Now, storeTokens)
+		provider, err := newBuiltinProvider(fmt.Sprintf("Options.Providers[%d]", i), cfg, client, time.Now, storeTokens)
 		if err != nil {
-			return errs.NewConfigurationError(op, err.Error(), nil)
+			return errs.NewConfigurationError("oauth.Init", err.Error(), nil)
 		}
-		all = append(all, placed{at, provider})
+		providers[provider.ID()] = provider
 	}
-	for i, provider := range p.opts.CustomProviders {
-		all = append(all, placed{fmt.Sprintf("Options.CustomProviders[%d]", i), provider})
-	}
-	providers := make(map[string]Provider, len(all))
-	for _, entry := range all {
-		if entry.provider == nil {
-			return errs.NewConfigurationError(op, entry.at+" is nil", nil)
-		}
-		id := entry.provider.ID()
-		switch {
-		case !providerID.MatchString(id):
-			return errs.NewConfigurationError(op, fmt.Sprintf(
-				"%s has the id %q; an id is 1 to 64 lowercase letters, digits, \"-\" and \"_\", and starts with a letter or a digit", entry.at, id), nil)
-		case id == models.ProviderCredential:
-			// The provider_id of the account that holds a user's password.
-			return errs.NewConfigurationError(op, fmt.Sprintf("%s has the reserved id %q", entry.at, id), nil)
-		case providers[id] != nil:
-			return errs.NewConfigurationError(op, fmt.Sprintf("two providers have the id %q", id), nil)
-		}
-		providers[id] = entry.provider
+	for _, provider := range p.opts.CustomProviders {
+		providers[provider.ID()] = provider
 	}
 	linkByEmail := make(map[string]bool, len(p.opts.LinkByVerifiedEmail))
-	for i, id := range p.opts.LinkByVerifiedEmail {
-		if providers[id] == nil {
-			return errs.NewConfigurationError(op, fmt.Sprintf("Options.LinkByVerifiedEmail[%d] is %q, which is the id of no provider", i, id), nil)
-		}
+	for _, id := range p.opts.LinkByVerifiedEmail {
 		linkByEmail[id] = true
-	}
-	for i, id := range p.opts.StoreTokens {
-		if providers[id] == nil {
-			return errs.NewConfigurationError(op, fmt.Sprintf("Options.StoreTokens[%d] is %q, which is the id of no provider", i, id), nil)
-		}
 	}
 
 	p.providers = providers

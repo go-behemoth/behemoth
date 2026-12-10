@@ -57,7 +57,7 @@ The table lists the packages in the order they may import each other. A package 
 
 | Row | Packages | Imports from Behemoth |
 | --- | --- | --- |
-| 1 | `clause`, `utils`, `identity`, `storage` | none |
+| 1 | `clause`, `utils`, `identity`, `storage`, `config` | none |
 | 2 | `behemoth`, the root package | `clause` |
 | 3 | `errs` | the root package |
 | 4 | `telemetry` | the root package, `errs`, `identity` |
@@ -80,6 +80,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | --- | --- | --- |
 | `behemoth` | `M`, `Model`, `Database`, `KeyValueStorage`, and the other storage contracts, as now, and `Environment` | the root package, `types/env.go` |
 | `identity` | the caller's types, described in [`caller.md`](caller.md) | new |
+| `config` | `Decode`, which fills an options struct from a section of a configuration file, and `Keys`, which lists the keys the struct takes. See [ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md). | new |
 | `errs` | the error taxonomy | `errors` |
 | `schema` | the schema contracts, the registry, the field types, and the public view | `types/schema`, `types/public_view.go` |
 | `crypto` | the crypto contracts and their implementations | `types/cryptotypes`, `crypto` |
@@ -91,7 +92,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `ratelimit` | the rate limiter, its catalog, and the fixed window | `types/init`, `types/ratelimit` |
 | `messaging` | the mailer, the SMS sender, and their send queue | `types/init` |
 | `httpapi` | the HTTP types, their implementations, and the routes of core's own features | `core`, `errs`, and `auth`, in part 2 |
-| `engine` | `Prepare`, `Boot`, their configuration, and core's own declarations | `types/init` |
+| `engine` | `Prepare`, `Boot`, their configuration, and core's own declarations. `BuildPlugins`, which builds plugins from a configuration file | `types/init` |
 
 `store.Hooks` stays where it is. It is an interface that the store declares for what it consumes, which is the Go convention. Its implementation moves out of `types/init` with the dispatcher.
 

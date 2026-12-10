@@ -97,7 +97,7 @@ These invariants hold:
 - *Keep the environment proxy.* It is what every Go program does. A platform sets the variables on the process, and the application's own clients honor them already.
 - *No proxy by default, and a `ProxyURL` option.* The setting would show in a configuration file, and the composition root would read the environment. A library application that relies on the variables would lose its proxy without a warning.
 
-**Decision:** keep the environment proxy, like the system's certificate authorities, which Go also reads from the platform. The deviation is recorded in `docs/ongoing.md` under "An application configures behemoth with Go values only".
+**Decision:** keep the environment proxy, like the system's certificate authorities, which Go also reads from the platform. The deviation is recorded in `docs/ongoing.md` under "Outside the plugins, an application configures behemoth with Go values only".
 
 **Revisit if:** the standalone service needs the proxy in its configuration file.
 
@@ -119,5 +119,5 @@ These invariants hold:
 These parts are deferred:
 
 - **An address guard.** It would refuse private, loopback, and link-local addresses, for URLs that come from a configuration file. It comes with the standalone service (ADR-0003). Today the URLs come from the application's code, and `CheckURL` asks for `https`, or `http` on a loopback address for development, where a credential or a key is involved.
-- **A proxy URL and a CA bundle as plain values next to `Transport`.** Today they need a `Transport`. Tracked in `docs/ongoing.md` under "An application configures behemoth with Go values only".
+- **A proxy URL and a CA bundle as plain values next to `Transport`.** Today they need a `Transport`. Tracked in `docs/ongoing.md` under "Outside the plugins, an application configures behemoth with Go values only".
 - **Metrics for outbound calls.** The span carries the timing and the status. No counter or histogram counts the calls yet.

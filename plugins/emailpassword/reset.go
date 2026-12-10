@@ -105,16 +105,16 @@ type ResetOptions struct {
 	// Setting it enables password reset. Must be an absolute HTTP or HTTPS
 	// URL. The plugin appends the token as a "token" query parameter.
 	// The page collects the new password and submits it to the confirm route.
-	LinkURL string
+	LinkURL string `config:"link_url"`
 
 	// TTL is how long a reset link remains valid. Zero uses DefaultResetTTL.
 	// TokenConfig.TTLOverrides for core.TokenKindPasswordReset takes precedence.
-	TTL time.Duration
+	TTL time.Duration `config:"ttl"`
 
 	// RequestLimit limits reset requests per email address, regardless of
 	// caller. This prevents repeated emails to the same address. Zero allows
 	// 5 requests per 15 minutes.
-	RequestLimit core.Limit
+	RequestLimit core.Limit `config:"request_limit"`
 
 	// WaitForSend controls whether the request waits for the mail sender.
 	//
@@ -125,18 +125,38 @@ type ResetOptions struct {
 	//
 	// true: The request waits for Mailer.Send to finish. If sending fails,
 	// the reset link is revoked and auth.passwordReset.requestFailed fires.
-	WaitForSend bool
+	WaitForSend bool `config:"wait_for_send"`
 
 	// LeaveEmailUnverified prevents password resets from marking the user's
 	// email as verified. By default, a successful reset verifies an
 	// unverified email because following the link demonstrates control
 	// of that address. Set this when EmailVerified must only reflect
 	// verification through the application's own process.
-	LeaveEmailUnverified bool
+	LeaveEmailUnverified bool `config:"leave_email_unverified"`
 }
 
 // enabled reports whether password reset is enabled.
 func (o ResetOptions) enabled() bool { return o.LinkURL != "" }
+
+// validate returns a configuration error, with the operation op, for the
+// first option of an enabled reset that is wrong: a negative TTL, a LinkURL
+// that isn't an absolute http or https URL, or a RequestLimit whose Max or
+// Window isn't above zero. Options.Validate calls it with the defaults set.
+func (o ResetOptions) validate(op string) error {
+	if o.TTL < 0 {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.Reset.TTL is negative: %s", o.TTL), nil)
+	}
+	linkURL, err := url.Parse(o.LinkURL)
+	if err != nil || (linkURL.Scheme != "http" && linkURL.Scheme != "https") || linkURL.Host == "" {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.Reset.LinkURL %q is not an absolute http or https URL", o.LinkURL), err)
+	}
+	if l := o.RequestLimit; l.Max <= 0 || l.Window <= 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.Reset.RequestLimit has Max %d and Window %s: set both above zero, or neither for the default", l.Max, l.Window), nil)
+	}
+	return nil
+}
 
 // ResetRequest holds the input for RequestPasswordReset.
 //
@@ -277,8 +297,9 @@ func (p *Plugin) declareReset(ic *core.PluginInitContext) error {
 	return nil
 }
 
-// initReset checks the reset options and wraps the two flows with their
-// points. Init calls it when reset is enabled.
+// initReset checks that the AuthContext has what an enabled reset needs, a
+// mail sender and a token manager, and wraps the two flows with their
+// points. Init calls it when reset is enabled, after Options.Validate.
 func (p *Plugin) initReset(ac *core.AuthContext) error {
 	const op = "emailpassword.Init"
 	if ac.Mailer == nil || !ac.Mailer.Configured() {
@@ -287,15 +308,7 @@ func (p *Plugin) initReset(ac *core.AuthContext) error {
 	if ac.TokenManager == nil {
 		return errs.NewConfigurationError(op, "password reset is enabled and AuthContext has no token manager", nil)
 	}
-	if p.opts.Reset.TTL < 0 {
-		return errs.NewConfigurationError(op, fmt.Sprintf("Options.Reset.TTL is negative: %s", p.opts.Reset.TTL), nil)
-	}
-	linkURL, err := url.Parse(p.opts.Reset.LinkURL)
-	if err != nil || (linkURL.Scheme != "http" && linkURL.Scheme != "https") || linkURL.Host == "" {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.Reset.LinkURL %q is not an absolute http or https URL", p.opts.Reset.LinkURL), err)
-	}
-	p.resetURL = linkURL
+	p.resetURL, _ = url.Parse(p.opts.Reset.LinkURL) // Options.Validate has checked it
 	p.resetRequest = core.WithLifecycle(ac.Dispatcher, HookResetRequestBefore, HookResetRequestAfter, HookResetRequestFailed, p.resetRequestBody)
 	p.reset = core.WithLifecycle(ac.Dispatcher, HookResetBefore, HookResetAfter, HookResetFailed, p.resetBody)
 	return nil

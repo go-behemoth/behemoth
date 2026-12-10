@@ -266,46 +266,46 @@ type Options struct {
 	// or https. The plugin adds the token as the "token" query parameter.
 	// The page posts that token to the verify route; a link that verified
 	// on a GET would be used up by mail scanners that open links.
-	LinkURL string
+	LinkURL string `config:"link_url"`
 
 	// TTL is how long a link works. Zero means DefaultTTL.
 	// TokenConfig.TTLOverrides for core.TokenKindEmailVerification takes
 	// precedence.
-	TTL time.Duration
+	TTL time.Duration `config:"ttl"`
 
 	// SendLimit bounds the links sent per email, from any caller: the
 	// route, the automatic send for a new user, a CLI. Zero means 5 per 15
 	// minutes.
-	SendLimit core.Limit
+	SendLimit core.Limit `config:"send_limit"`
 
 	// RequireVerified refuses the sign-in of a user whose email is not
 	// verified, with a forbidden error (ErrorCodeEmailNotVerified). It
 	// applies to every sign-in that fires auth.signIn.credentialsVerified.
 	// The user asks for a new link through the send route, which needs no
 	// session.
-	RequireVerified bool
+	RequireVerified bool `config:"require_verified"`
 
 	// ChangeLinkURL and RevertLinkURL turn the email change flow on (see
 	// RequestChange). Set both or neither. Like LinkURL they are pages of
 	// the application, absolute, http or https, and get the token as the
 	// "token" query parameter. The page at ChangeLinkURL posts it to the
 	// confirm route, the one at RevertLinkURL to the revert route.
-	ChangeLinkURL string
-	RevertLinkURL string
+	ChangeLinkURL string `config:"change_link_url"`
+	RevertLinkURL string `config:"revert_link_url"`
 
 	// ChangeTTL is how long the link that confirms a new address works.
 	// Zero means DefaultChangeTTL.
-	ChangeTTL time.Duration
+	ChangeTTL time.Duration `config:"change_ttl"`
 
 	// RevertTTL is how long the link sent to the old address can undo the
 	// change. Zero means DefaultRevertTTL. For that long the old mailbox
 	// keeps a say over the account, which is the point of it and also its
 	// cost: see docs/api/emailverification.md.
-	RevertTTL time.Duration
+	RevertTTL time.Duration `config:"revert_ttl"`
 
 	// ChangeLimit bounds change requests per user, from any caller. Each
 	// request sends a notice to the current address. Zero means 3 an hour.
-	ChangeLimit core.Limit
+	ChangeLimit core.Limit `config:"change_limit"`
 }
 
 // Plugin is the email verification plugin. It adds the send and verify
@@ -332,25 +332,65 @@ type Plugin struct {
 }
 
 // New returns the plugin configured with opts. Values left at zero take
-// their defaults. Missing or invalid options are reported by Init, as a
-// configuration error from Boot.
+// their defaults. Missing or invalid options are reported by
+// [Options.Validate], which Init calls, as a configuration error from Boot.
 func New(opts Options) *Plugin {
-	if opts.TTL == 0 {
-		opts.TTL = DefaultTTL
+	return &Plugin{opts: opts.withDefaults()}
+}
+
+// withDefaults returns o with each option left at zero set to its default.
+func (o Options) withDefaults() Options {
+	if o.TTL == 0 {
+		o.TTL = DefaultTTL
 	}
-	if opts.SendLimit == (core.Limit{}) {
-		opts.SendLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
+	if o.SendLimit == (core.Limit{}) {
+		o.SendLimit = core.Limit{Max: 5, Window: 15 * time.Minute}
 	}
-	if opts.ChangeTTL == 0 {
-		opts.ChangeTTL = DefaultChangeTTL
+	if o.ChangeTTL == 0 {
+		o.ChangeTTL = DefaultChangeTTL
 	}
-	if opts.RevertTTL == 0 {
-		opts.RevertTTL = DefaultRevertTTL
+	if o.RevertTTL == 0 {
+		o.RevertTTL = DefaultRevertTTL
 	}
-	if opts.ChangeLimit == (core.Limit{}) {
-		opts.ChangeLimit = core.Limit{Max: 3, Window: time.Hour}
+	if o.ChangeLimit == (core.Limit{}) {
+		o.ChangeLimit = core.Limit{Max: 3, Window: time.Hour}
 	}
-	return &Plugin{opts: opts}
+	return o
+}
+
+// Validate returns a configuration error for the first option that is
+// wrong:
+//
+//   - a negative TTL
+//   - a LinkURL that is missing or isn't an absolute http or https URL
+//   - a SendLimit whose Max or Window isn't above zero
+//   - with the email change flow on, only one of ChangeLinkURL and
+//     RevertLinkURL, a negative ChangeTTL or RevertTTL, either URL not
+//     absolute http or https, or a ChangeLimit whose Max or Window isn't
+//     above zero
+//
+// It reads an option left at zero as its default, as New does, so a limit
+// with neither field set takes the default limit. It needs no AuthContext
+// and does no I/O, so it can check options before Boot, such as options
+// read from a configuration file. Init calls it first, and checks what the
+// AuthContext provides after it.
+func (o Options) Validate() error {
+	const op = "emailverification.Options.Validate"
+	o = o.withDefaults()
+	if o.TTL < 0 {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.TTL is negative: %s", o.TTL), nil)
+	}
+	if _, err := parseLinkURL(op, "LinkURL", o.LinkURL); err != nil {
+		return err
+	}
+	if l := o.SendLimit; l.Max <= 0 || l.Window <= 0 {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("Options.SendLimit has Max %d and Window %s: set both above zero, or neither for the default", l.Max, l.Window), nil)
+	}
+	if o.changeEnabled() {
+		return o.validateChange(op)
+	}
+	return nil
 }
 
 // Meta implements [core.Plugin]. The plugin depends on no other plugin: it
@@ -532,21 +572,17 @@ func (p *Plugin) Middlewares() []httpapi.Middleware {
 	return nil
 }
 
-// Init implements [core.Plugin]. It checks the options, keeps the
-// AuthContext and wraps the two flows with their hook points.
+// Init implements [core.Plugin]. It checks the options with
+// [Options.Validate], then that the AuthContext has a mail sender. It keeps
+// the AuthContext and wraps the two flows with their hook points.
 func (p *Plugin) Init(ac *core.AuthContext) error {
-	const op = "emailverification.Init"
-	if ac.Mailer == nil || !ac.Mailer.Configured() {
-		return errs.NewConfigurationError(op, "no mail sender is configured; set BootConfig.Mail.Sender: the plugin does not send email itself", nil)
-	}
-	if p.opts.TTL < 0 {
-		return errs.NewConfigurationError(op, fmt.Sprintf("Options.TTL is negative: %s", p.opts.TTL), nil)
-	}
-	page, err := parseLinkURL(op, "LinkURL", p.opts.LinkURL)
-	if err != nil {
+	if err := p.opts.Validate(); err != nil {
 		return err
 	}
-	p.linkURL = page
+	if ac.Mailer == nil || !ac.Mailer.Configured() {
+		return errs.NewConfigurationError("emailverification.Init", "no mail sender is configured; set BootConfig.Mail.Sender: the plugin does not send email itself", nil)
+	}
+	p.linkURL, _ = url.Parse(p.opts.LinkURL) // Validate has checked it
 	p.authContext = ac
 	p.log = telemetry.NoOpLogger{}
 	if ac.Telemetry != nil {

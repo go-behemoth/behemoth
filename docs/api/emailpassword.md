@@ -26,13 +26,15 @@ A user who signs up starts with `EmailVerified` false. To confirm addresses, add
 
 The zero value works. Every field is optional.
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `MinPasswordLength` | 8 | Shortest password accepted at sign-up and at a password reset, in characters. |
-| `MaxPasswordLength` | 128 | Longest password accepted at sign-up and at a password reset, in characters. |
-| `ValidatePassword` | none | An extra check on a new password, run after the length check. Return an error to reject it. |
-| `ValidateEmail` | `utils.IsValidEmail` | The check on the email at sign-up. It receives the address trimmed and lowercased. |
-| `Reset` | off | Password reset. Setting `Reset.LinkURL` turns it on; see [Password reset](#password-reset). |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `MinPasswordLength` | `min_password_length` | 8 | Shortest password accepted at sign-up and at a password reset, in characters. |
+| `MaxPasswordLength` | `max_password_length` | 128 | Longest password accepted at sign-up and at a password reset, in characters. |
+| `ValidatePassword` | code only | none | An extra check on a new password, run after the length check. Return an error to reject it. |
+| `ValidateEmail` | code only | `utils.IsValidEmail` | The check on the email at sign-up. It receives the address trimmed and lowercased. |
+| `Reset` | `reset` | off | Password reset. Setting `Reset.LinkURL` turns it on; see [Password reset](#password-reset). |
+
+In a configuration file, the plugin's section is `emailpassword`, and `emailpassword.Factory` builds the plugin from it. A file can't hold `ValidatePassword` and `ValidateEmail`, which are functions. Set them through the factory, as [Options a file can't set](configuration-files.md#options-a-file-cant-set) shows.
 
 ```go
 plugin := emailpassword.New(emailpassword.Options{
@@ -47,7 +49,7 @@ plugin := emailpassword.New(emailpassword.Options{
 ```
 
 - The rules apply where a password is set: at sign-up and at a password reset. Sign-in does not apply them, so raising `MinPasswordLength` later does not lock out users whose password is shorter.
-- A minimum above the maximum, or a negative limit, is a configuration error from `Boot`.
+- A minimum above the maximum, or a negative limit, is a configuration error from `Options.Validate`, which needs no database. `Boot` calls it.
 - Passwords are hashed with the hasher configured in `BootConfig.Crypto`. The plugin has no hashing option of its own. See [Bound the password hashes that run at once](#bound-the-password-hashes-that-run-at-once).
 - `crypto.Config.Password` sets the Argon2id parameters. A field left at zero takes the value of `crypto.DefaultParams`. A salt or key length under 16 bytes, or a `Memory` under 8 KiB per lane (`Parallelism`), is a configuration error from `Boot`.
 - The sign-up response says `invalid email` or `invalid password`, with the code `email_invalid_input` or `password_invalid_input`. The text of the error your function returns is not sent to the client.
@@ -297,15 +299,23 @@ Your sender gets two kinds of message, both as a `core.MailMessage`:
 | `core.MailPasswordReset` | a link was requested | `URL`, `Token` and `ExpiresAt` of the link |
 | `core.MailPasswordChanged` | a reset went through | no link. It tells the owner their password was changed, in case it was not them. |
 
-| `ResetOptions` field | Default | Meaning |
-| --- | --- | --- |
-| `LinkURL` | empty: reset is off | The page of your application the link points to. Absolute, `http` or `https`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
-| `TTL` | 1 hour | How long a link works. `TokenConfig.TTLOverrides[core.TokenKindPasswordReset]` takes precedence. |
-| `RequestLimit` | 5 per 15 minutes | Reset requests allowed per email. |
-| `WaitForSend` | false | false: the request returns once the message is queued, and a failed send is logged. true: the request waits for your sender, and a failed send revokes the link. |
-| `LeaveEmailUnverified` | false | Set it to stop a completed reset from marking the email as verified. |
+| `ResetOptions` field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `LinkURL` | `link_url` | empty: reset is off | The page of your application the link points to. Absolute, `http` or `https`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
+| `TTL` | `ttl` | 1 hour | How long a link works. `TokenConfig.TTLOverrides[core.TokenKindPasswordReset]` takes precedence. |
+| `RequestLimit` | `request_limit` | 5 per 15 minutes | Reset requests allowed per email. |
+| `WaitForSend` | `wait_for_send` | false | false: the request returns once the message is queued, and a failed send is logged. true: the request waits for your sender, and a failed send revokes the link. |
+| `LeaveEmailUnverified` | `leave_email_unverified` | false | Set it to stop a completed reset from marking the email as verified. |
 
-With reset on, a missing mail sender, a `LinkURL` that is not an absolute URL, and a negative `TTL` are configuration errors from `Boot`.
+In a configuration file, these keys sit under `reset`, in the `emailpassword` section.
+
+With reset on, `Options.Validate` returns a configuration error, without a database, for:
+
+- a `LinkURL` that is not an absolute URL
+- a negative `TTL`
+- a `RequestLimit` that sets only one of `Max` and `Window`, or sets either below zero
+
+`Boot` calls it, and also returns a configuration error for a missing mail sender.
 
 `examples/init` runs reset end to end: a sender that prints the link (`mail.go`) and the page the link opens (`pages.go`).
 

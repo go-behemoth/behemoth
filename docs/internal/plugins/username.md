@@ -155,10 +155,10 @@ These limits apply:
 
 **Options considered:**
 
-- *`username.New(passwords, opts)`.* The dependency is in the signature. A configuration file can't carry a pointer, so the standalone service's plugin factories will have to resolve it by name.
+- *`username.New(passwords, opts)`.* The dependency is in the signature. A configuration file can't carry a pointer, so a factory that builds the plugin from a file resolves it by name.
 - *A plugin lookup on `AuthContext`, used in `Init`.* The constructor takes data only. It adds a registry of plugins to core, and a type assertion that fails at `Boot` instead of a compile error.
 
-**Decision:** The first. `PluginMeta.Dependencies` names `emailpassword` as well, which orders the two and fails `Prepare` when it is missing.
+**Decision:** The first. `PluginMeta.Dependencies` names `emailpassword` as well, which orders the two and fails `Prepare` when it is missing. `username.Factory`, which builds the plugin from a configuration file, names `emailpassword` in its `Needs` and gets that plugin through `FactoryInput.Plugin` ([ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md)). The phone number plugin gets it the same way.
 
 **Revisit if:** several plugins need another plugin's value. A lookup on `AuthContext` would then be worth its cost.
 

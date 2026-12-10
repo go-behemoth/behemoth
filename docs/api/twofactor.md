@@ -42,18 +42,30 @@ Your senders get a code in a message of these kinds, with the code in `Code` and
 
 ## Options
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `Issuer` | none | The name an authenticator app shows next to the account, such as your application's. Required when `Methods` offers TOTP. |
-| `Methods` | TOTP only | The methods a user may turn on: `twofactor.MethodTOTP`, `MethodEmail`, `MethodSMS`. |
-| `CodeLength` | 6 | Digits of a code sent by email or SMS, 4 to 12. |
-| `CodeTTL` | 5 minutes | How long a sent code works. |
-| `MaxAttempts` | 5 | How many times one sent code may be tried, the right guess included. |
-| `SendLimit` | 3 per 15 minutes | Codes sent per user, for every purpose together. |
-| `WaitForSend` | false | false: the call returns once the message is queued, and a failed send is logged. true: the call waits for your sender, and a failed send revokes the code and is returned. |
-| `RecoveryCodes` | 10 | Codes in a set of recovery codes, 1 to 20. |
-| `VerifyLimit` | 5 per 15 minutes | Second factors tried per user, across sign-ins. |
-| `MaxFailures` | 100 | Failed second factors in a row after which only a recovery code passes. At most 100, the most NIST SP 800-63B allows. |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `Issuer` | `issuer` | none | The name an authenticator app shows next to the account, such as your application's. Required when `Methods` offers TOTP. |
+| `Methods` | `methods` | TOTP only | The methods a user may turn on: `twofactor.MethodTOTP`, `MethodEmail`, `MethodSMS`, written `totp`, `email`, and `sms` in a file. |
+| `CodeLength` | `code_length` | 6 | Digits of a code sent by email or SMS, 4 to 12. |
+| `CodeTTL` | `code_ttl` | 5 minutes | How long a sent code works. |
+| `MaxAttempts` | `max_attempts` | 5 | How many times one sent code may be tried, the right guess included. |
+| `SendLimit` | `send_limit` | 3 per 15 minutes | Codes sent per user, for every purpose together. |
+| `WaitForSend` | `wait_for_send` | false | false: the call returns once the message is queued, and a failed send is logged. true: the call waits for your sender, and a failed send revokes the code and is returned. |
+| `RecoveryCodes` | `recovery_codes` | 10 | Codes in a set of recovery codes, 1 to 20. |
+| `VerifyLimit` | `verify_limit` | 5 per 15 minutes | Second factors tried per user, across sign-ins. |
+| `MaxFailures` | `max_failures` | 100 | Failed second factors in a row after which only a recovery code passes. At most 100, the most NIST SP 800-63B allows. |
+
+In a configuration file, the plugin's section is `twofactor`, and `twofactor.Factory` builds the plugin from it. See [Configuration files](configuration-files.md).
+
+`Options.Validate` returns a configuration error, without a database, for:
+
+- a method in `Methods` other than these three
+- an empty `Issuer` while `Methods` offers TOTP
+- with email or SMS codes offered, a `CodeLength` outside 4 to 12, or a negative `CodeTTL` or `MaxAttempts`
+- a `SendLimit` or `VerifyLimit` that sets only one of `Max` and `Window`, or sets either below zero
+- a `RecoveryCodes` outside 1 to 20, or a `MaxFailures` that is negative or above 100
+
+`Boot` calls it, and checks the senders that the methods need, as [Setup](#setup) describes.
 
 TOTP codes are fixed at SHA-1, six digits, and 30 seconds, the parameters every authenticator app supports.
 

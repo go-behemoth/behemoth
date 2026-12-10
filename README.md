@@ -276,6 +276,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [Two-factor authentication](./docs/api/twofactor.md) | A second factor at sign-in: TOTP, codes by email or SMS, recovery codes, the lock, routes, and rate limits |
 | [OAuth](./docs/api/oauth.md) | Sign-in through an OAuth 2.0 or OpenID Connect provider: providers, the callback page, linking provider accounts, the provider's tokens, routes, and rate limits |
 | [Email verification](./docs/api/emailverification.md) | Confirming a user's address: when a link is sent, routes, requiring a verified email, and changing an address safely |
+| [Configuration files](./docs/api/configuration-files.md) | Building the plugins from a YAML, TOML, or JSON file: the factories, how values are read, the options only code can set, and the errors |
 | [Mail](./docs/api/mail.md) | The mail sender plugins use, and waiting or background sends |
 | [Router adapters](./docs/api/routers.md) | Mounting the routes on `net/http`, Gin, Echo, chi, or Fiber, and what is specific to each |
 | [Callers and permissions](./docs/api/callers.md) | Who a call runs for: reading the caller, naming your own code, authenticating another transport, and the permissions flows require |

@@ -42,80 +42,110 @@ var defaultScopes = map[string][]string{
 // Options.Providers takes a list of them.
 type ProviderConfig struct {
 	// Kind is KindOIDC, KindGoogle or KindGitHub. Required.
-	Kind string
+	Kind string `config:"kind"`
 	// ID is the provider's id (Provider.ID). Empty means the kind, for
 	// KindGoogle and KindGitHub. Required for KindOIDC, as the name of the
 	// provider, such as "okta".
-	ID string
+	ID string `config:"id"`
 	// ClientID is the client id the provider issued to the application.
 	// Required.
-	ClientID string
+	ClientID string `config:"client_id"`
 	// ClientSecret is the source of the client secret the provider issued.
 	// The plugin reads it at Init, to fail there when it is missing, and
 	// again for every code it redeems, so a rotated secret takes effect
 	// without a restart. Its current secret is the one used. Required for
 	// KindGoogle and KindGitHub. Nil for KindOIDC means a public client,
 	// which authenticates with PKCE alone.
-	ClientSecret crypto.SecretSource
+	ClientSecret crypto.SecretSource `config:"client_secret"`
 	// Issuer is the issuer of a KindOIDC provider, such as
 	// "https://login.example.com". Required for KindOIDC: https, or http
 	// on a loopback address, and exactly the issuer the discovery document
 	// names. Empty for the other kinds, which have theirs built in.
-	Issuer string
+	Issuer string `config:"issuer"`
 	// Scopes replaces the kind's scopes: "openid email profile" for
 	// KindOIDC and KindGoogle, which have to keep "openid", and
 	// "read:user user:email" for KindGitHub.
-	Scopes []string
+	Scopes []string `config:"scopes"`
 }
 
-// newBuiltinProvider returns the provider cfg describes, or a configuration
-// error naming the field that is wrong. at is cfg's place in
-// Options.Providers, for the error. storeTokens holds the ids of
-// Options.StoreTokens.
-func newBuiltinProvider(at string, cfg ProviderConfig, client providerHTTP, now func() time.Time, storeTokens map[string]bool) (Provider, error) {
-	scopes := cfg.Scopes
-	if len(scopes) == 0 {
-		scopes = defaultScopes[cfg.Kind]
+// id returns the id of the provider c describes: ID, or the kind for
+// KindGoogle and KindGitHub when ID is empty.
+func (c ProviderConfig) id() string {
+	if c.ID == "" && c.Kind != KindOIDC {
+		return c.Kind
 	}
-	id := cfg.ID
-	if id == "" && cfg.Kind != KindOIDC {
-		id = cfg.Kind
-	}
+	return c.ID
+}
 
-	switch cfg.Kind {
+// scopes returns the scopes the provider c describes asks for: Scopes, or
+// the kind's default scopes when Scopes is empty.
+func (c ProviderConfig) scopes() []string {
+	if len(c.Scopes) == 0 {
+		return defaultScopes[c.Kind]
+	}
+	return c.Scopes
+}
+
+// check returns an error naming the first field of c that is wrong, with
+// at, c's place in Options.Providers, in front of the field. It doesn't
+// read the client secret: newBuiltinProvider does, at Init.
+func (c ProviderConfig) check(at string) error {
+	switch c.Kind {
 	case KindOIDC, KindGoogle, KindGitHub:
 	default:
-		return nil, fmt.Errorf("%s.Kind is %q; it is %q, %q or %q", at, cfg.Kind, KindOIDC, KindGoogle, KindGitHub)
+		return fmt.Errorf("%s.Kind is %q; it is %q, %q or %q", at, c.Kind, KindOIDC, KindGoogle, KindGitHub)
 	}
-	if id == "" {
-		return nil, fmt.Errorf("%s.ID is empty; a provider of kind %q needs one", at, cfg.Kind)
+	if c.id() == "" {
+		return fmt.Errorf("%s.ID is empty; a provider of kind %q needs one", at, c.Kind)
 	}
-	if cfg.ClientID == "" {
-		return nil, fmt.Errorf("%s.ClientID is empty", at)
+	if c.ClientID == "" {
+		return fmt.Errorf("%s.ClientID is empty", at)
 	}
-	if cfg.ClientSecret == nil && cfg.Kind != KindOIDC {
-		return nil, fmt.Errorf("%s.ClientSecret is nil; %s needs the client secret", at, cfg.Kind)
+	if c.ClientSecret == nil && c.Kind != KindOIDC {
+		return fmt.Errorf("%s.ClientSecret is nil; %s needs the client secret", at, c.Kind)
 	}
+	if c.Kind != KindGitHub && !slices.Contains(c.scopes(), "openid") {
+		return fmt.Errorf("%s.Scopes has no \"openid\"; an OpenID Connect provider needs it", at)
+	}
+	switch c.Kind {
+	case KindGitHub:
+		if c.Issuer != "" {
+			return fmt.Errorf("%s.Issuer is set; GitHub has its endpoints built in", at)
+		}
+	case KindGoogle:
+		if c.Issuer != "" {
+			return fmt.Errorf("%s.Issuer is set; Google's is built in", at)
+		}
+	default:
+		if err := outbound.CheckURL(c.Issuer); err != nil {
+			return fmt.Errorf("%s.Issuer: %w", at, err)
+		}
+		if u, _ := url.Parse(c.Issuer); u.RawQuery != "" || u.ForceQuery {
+			// OpenID Connect Discovery 1.0, section 2: an issuer has no query.
+			return fmt.Errorf("%s.Issuer %q has a query", at, c.Issuer)
+		}
+	}
+	return nil
+}
+
+// newBuiltinProvider returns the provider cfg describes. cfg has passed
+// check, which Options.Validate runs. It reads the client secret once, so
+// that a secret that can't be read fails Init, and returns an error naming
+// the field when it can't. at is cfg's place in Options.Providers, for the
+// error. storeTokens holds the ids of Options.StoreTokens.
+func newBuiltinProvider(at string, cfg ProviderConfig, client providerHTTP, now func() time.Time, storeTokens map[string]bool) (Provider, error) {
 	if cfg.ClientSecret != nil {
 		if _, err := currentSecret(context.Background(), cfg.ClientSecret); err != nil {
 			return nil, fmt.Errorf("%s.ClientSecret: %w", at, err)
 		}
 	}
-	if cfg.Kind != KindGitHub && !slices.Contains(scopes, "openid") {
-		return nil, fmt.Errorf("%s.Scopes has no \"openid\"; an OpenID Connect provider needs it", at)
-	}
+	id, scopes := cfg.id(), cfg.scopes()
 	auth := clientAuth{clientID: cfg.ClientID, secret: cfg.ClientSecret}
 
 	switch cfg.Kind {
 	case KindGitHub:
-		if cfg.Issuer != "" {
-			return nil, fmt.Errorf("%s.Issuer is set; GitHub has its endpoints built in", at)
-		}
 		return &githubProvider{id: id, auth: auth, scopes: scopes, http: client, now: now}, nil
 	case KindGoogle:
-		if cfg.Issuer != "" {
-			return nil, fmt.Errorf("%s.Issuer is set; Google's is built in", at)
-		}
 		google := &oidcProvider{
 			id: id, issuer: googleIssuer, issuers: []string{googleIssuer, "accounts.google.com"},
 			auth: auth, scopes: scopes, http: client, now: now,
@@ -126,14 +156,6 @@ func newBuiltinProvider(at string, cfg ProviderConfig, client providerHTTP, now 
 			google.authParams = url.Values{"access_type": {"offline"}}
 		}
 		return google, nil
-	}
-
-	if err := outbound.CheckURL(cfg.Issuer); err != nil {
-		return nil, fmt.Errorf("%s.Issuer: %w", at, err)
-	}
-	if u, _ := url.Parse(cfg.Issuer); u.RawQuery != "" || u.ForceQuery {
-		// OpenID Connect Discovery 1.0, section 2: an issuer has no query.
-		return nil, fmt.Errorf("%s.Issuer %q has a query", at, cfg.Issuer)
 	}
 	return &oidcProvider{
 		id: id, issuer: cfg.Issuer, issuers: []string{cfg.Issuer},

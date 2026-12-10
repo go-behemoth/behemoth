@@ -158,4 +158,5 @@ Keep this list current, newest last.
 | [0009](0009-recording-the-factors-of-a-session.md) | Record on each session the factors that authenticated it | Accepted |
 | [0010](0010-bounding-concurrent-password-hashes.md) | Bound the password hashes that run at once in the hasher | Proposed |
 | [0011](0011-ordering-session-cache-writes-by-row-version.md) | Order the session cache's writes by a version on the session row | Accepted |
-| [0012](0012-failing-closed-when-a-rate-limit-count-fails.md) | Fail closed when a rate-limit count fails or is slow | Proposed |
+| [0012](0012-failing-closed-when-a-rate-limit-count-fails.md) | Fail closed when a rate-limit count fails or is slow | Accepted |
+| [0013](0013-building-plugins-from-a-configuration-file.md) | Build plugins from a configuration file through factories | Accepted |
