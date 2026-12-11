@@ -43,7 +43,7 @@ Logging differs from the plan in these ways:
 - The store logs nothing, and the token manager logs one line. On inspection neither swallows errors: they return them, and the router logs what reaches it.
 - `PluginContext` was deleted. A plugin names its own logger from `AuthContext.Telemetry`.
 
-- The boot summary reports whether a key-value store is configured, not the names of the session and rate-limit backends, and has one configuration warning.
+- The boot summary reports whether a key-value store is configured, not the names of the session and rate-limit backends. `logging.md` lists its configuration warnings.
 
 ### Audit
 

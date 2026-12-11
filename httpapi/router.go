@@ -35,9 +35,10 @@ type RouterConfig struct {
 	// "https://auth.example.com": a scheme, a host and an optional port,
 	// without BasePath. The origin check (OriginCheck) accepts a
 	// state-changing request from it. Boot fails on a value that is not an
-	// origin. Empty = the check compares a request's Origin with its Host
-	// header instead, which fails behind a proxy that rewrites Host; set
-	// it in production.
+	// origin. Under a cookie delivery, Boot also fails on an http BaseURL
+	// without Carrier.CookieInsecure, and on an https one with it. Empty =
+	// the check compares a request's Origin with its Host header instead,
+	// which fails behind a proxy that rewrites Host; set it in production.
 	BaseURL string
 	// TrustedOrigins are the origins a browser may be redirected to, such as
 	// "https://app.example.com": a scheme, a host and an optional port,
@@ -47,6 +48,10 @@ type RouterConfig struct {
 	// served from another origin than behemoth. Empty = no origin is
 	// trusted: a redirect may only be a path on the application's own
 	// site, and only behemoth's own origin may send such a request.
+	// With an https BaseURL, Boot logs a warning that lists the http
+	// entries other than localhost and the loopback addresses, at each
+	// start that serves routes under a cookie delivery. Anyone on the
+	// network path can change a page served over plain HTTP.
 	TrustedOrigins []string
 
 	// TrustedProxies are the CIDR blocks (load balancers, reverse proxies)

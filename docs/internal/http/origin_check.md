@@ -48,6 +48,18 @@ Every refusal is one error for a client: a `CategoryForbidden` error with the co
 
 With `BaseURL` empty, the check builds the own origin for each request from the request's `Host` header and the scheme the `Origin` header named. Only the host and the port are compared this way. `logBootSummary` writes a Warn line when `BaseURL` is empty, a cookie delivery is on and `BootConfig.HTTP` is set. A process that mounts no routes gets no warning.
 
+### Trusted origins served over plain HTTP
+
+Step 7 accepts a trusted origin whatever its scheme. Anyone on the network path between a browser and the server of a plain-HTTP page can change that page. The changed page's requests then pass the check. With an `https` base URL, `logBootSummary` writes a Warn line whose `origins` field lists those origins (`plainHTTPOrigins`). The line has the condition of the `BaseURL` warning: a cookie delivery is on and `BootConfig.HTTP` is set.
+
+Three cases get no mention:
+
+- **`localhost` and the loopback addresses.** Their pages don't cross the network. A staging deployment that lets developers run the front end on their own machine would otherwise warn at every start.
+- **An `http` base URL.** Every page is then served over plain HTTP, and the `CookieInsecure` warning covers it.
+- **No base URL.** `Boot` can't tell the scheme, and the `BaseURL` warning applies.
+
+The origin stays trusted, since refusing it would break an internal front end served over plain HTTP. Such a front end works with a `Secure` cookie: the cookie travels on its requests to behemoth's `https` address.
+
 ## The refusal of form content types
 
 Handlers decode their body as JSON whatever its `Content-Type` says. A page of another origin can post a body that decodes as JSON without a CORS preflight, with a form (`enctype="text/plain"`) or a `no-cors` `fetch`. The only types it can name that way are `text/plain`, `application/x-www-form-urlencoded`, and `multipart/form-data`.
@@ -60,10 +72,14 @@ Invariant: no route of behemoth reads a form body. A route that has to, such as 
 
 ## The cookie and the base URL
 
-`RouterConfig.Carrier.CookieSameSite` and `CookieDomain` decide when a browser sends the session cookie, so `Boot` checks them against the base URL (`checkCookieAgainstBaseURL`), under the cookie deliveries only:
+`RouterConfig.Carrier.CookieSameSite`, `CookieInsecure`, and `CookieDomain` decide when a browser keeps and sends the session cookie, so `Boot` checks them against the base URL (`checkCookieAgainstBaseURL`), under the cookie deliveries only:
 
 - **`SameSiteNone` needs `BaseURL`.** The browser then sends the cookie with cross-site requests, and the origin check is all that refuses a forged one. Without a base URL the check compares with the `Host` header and ignores the scheme.
+- **`CookieInsecure` needs an `http` `BaseURL`.** Over HTTPS a browser keeps a `Secure` cookie, behind a proxy that terminates TLS too. There the setting only takes protections away: the cookie also travels on plain-HTTP requests to the host, a plain-HTTP response can replace it, and the OAuth binding cookie loses its `__Host-` prefix. Without a base URL, `Boot` can't tell which scheme the browser uses, so the setting needs one.
+- **An `http` `BaseURL` needs `CookieInsecure`, `localhost` included.** A browser drops a `Secure` cookie that arrives over plain HTTP. Chrome and Firefox make an exception for `localhost`, and Safari does not. Sign-in would answer `200` and leave no session.
 - **`CookieDomain` has to cover the host of `BaseURL`.** A browser drops a cookie whose `Domain` is neither the host that set it nor a parent of it. Sign-in would answer `200` and leave no session.
+
+The scheme of `BaseURL` therefore fixes `CookieInsecure`: off with `https`, on with `http`. Without a base URL it has to be off.
 
 A `CookieDomain` widens who receives the cookie to every subdomain, and one of them may be hostile. The origin check still compares exact origins, so that subdomain's requests are refused.
 
@@ -149,6 +165,20 @@ These parts are deferred:
 
 **Revisit if:** the Warn line is ignored in practice and applications run in production on the fallback. `BaseURL` would then become required under the cookie deliveries.
 
+### `CookieInsecure` has to match the base URL's scheme
+
+**Context:** Nothing compared `CookieInsecure` with the base URL. With an `https` base URL it only took protections away, and a proxy that terminates TLS invites the mistake, since behemoth itself then receives plain HTTP. With an `http` base URL and the default `Secure`, every sign-in seemed to work and left no session.
+
+**Options considered:**
+
+- *Warn only.* The behavior before. A production deployment could keep the weakened cookie, with a line in its log at each start.
+- *Refuse each mismatch.* Two settings have to agree before the cookie loses `Secure`. One setup can't be configured: behemoth at an `https` base URL and also at a second, plain-HTTP address listed in `TrustedOrigins`. That setup takes `Secure` off the cookie of every user, the users of the `https` address too. TLS on the second address fixes it.
+- *Set `Secure` from the base URL's scheme, and remove `CookieInsecure`.* One setting less, and nothing to mismatch. One wrong value in `BaseURL`, such as the address a proxy forwards to, would then turn `Secure` off in production, with only a warning.
+
+**Decision:** refuse each mismatch, `localhost` included. An exception for `localhost` would let a setup start that Safari can't sign in with.
+
+**Revisit if:** applications need behemoth at a plain-HTTP and an HTTPS address at once, or every major browser keeps a `Secure` cookie on `http://localhost`.
+
 ### Installed for the cookie deliveries only
 
 **Context:** `RouterConfig.Carrier.Delivery` decides whether a request is ever authenticated by a cookie.
@@ -194,5 +224,7 @@ These parts are deferred:
 | `TestOriginCheckMiddlewareInThePipeline` | `httpapi/origin_check_test.go` | the `403` body, and that a refused request reaches no later stage |
 | `TestRefuseFormContentTypes` | `httpapi/origin_check_test.go` | the three refused types, the types that pass, and a `GET` |
 | `TestBootInstallsTheOriginCheckForCookieDeliveries` | `tests/plugins/origin_check_test.go` | both middlewares per delivery, on the sign-in route |
-| `TestBootChecksTheSessionCookieAgainstTheBaseURL` | `tests/plugins/origin_check_test.go` | `SameSiteNone` without a base URL, and a domain that does not cover the host |
+| `TestBootChecksTheSessionCookieAgainstTheBaseURL` | `tests/plugins/origin_check_test.go` | `SameSiteNone` without a base URL; `CookieInsecure` with an `https` base URL and without one; a `Secure` cookie with an `http` base URL, `localhost` included; a domain that does not cover the host, also with an `http` base URL; none of them under a bearer delivery |
 | `TestBootRefusesAMalformedBaseURL` | `tests/plugins/origin_check_test.go` | the configuration error |
+| `TestBootWarnsAboutAnInsecureCookieAndAMissingBaseURL` | `tests/engine/boot_warnings_test.go` | the Warn line for an empty `BaseURL`: under a cookie delivery, and not under a bearer delivery or without a driver |
+| `TestBootWarnsAboutPlainHTTPTrustedOrigins` | `tests/engine/boot_warnings_test.go` | the Warn line and its `origins` field, as `core.ParseOrigin` writes them, with an `https` base URL under a cookie delivery; none for `localhost` and the loopback addresses, an `http` base URL, no base URL, a bearer delivery, or a process without a driver |

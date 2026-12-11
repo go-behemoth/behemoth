@@ -37,7 +37,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 | `CookieName` | `session_token` | The cookie's name, for the deliveries that use one. |
 | `CookieDomain` | empty | The cookie's `Domain` attribute, a host name such as `example.com`. Empty sends the cookie only to the host that set it. See [Cookie attributes](#cookie-attributes). |
 | `CookieSameSite` | `httpapi.SameSiteLax` | The cookie's `SameSite` attribute: `httpapi.SameSiteLax`, `httpapi.SameSiteStrict`, or `httpapi.SameSiteNone`. |
-| `CookieInsecure` | false | Leaves `Secure` off the cookie, for development over plain HTTP. |
+| `CookieInsecure` | false | Leaves `Secure` off the cookie, for development over plain HTTP, `localhost` included. Needs an `http` `RouterConfig.BaseURL`. `Boot` logs a warning while it is set. See [Cookie attributes](#cookie-attributes). |
 
 A negative duration, a `Delivery` that is not one of the four values, and a cookie setting that can't work are configuration errors from `Boot`. See [Cookie attributes](#cookie-attributes) for the cookie settings `Boot` refuses.
 
@@ -100,7 +100,7 @@ There is no combination with the body. A token is never read from a request's bo
 | The front end and Behemoth share one host | nothing |
 | A server-rendered front end on a sibling subdomain, such as `app.example.com` next to `auth.example.com`, has to receive the cookie | `CookieDomain: "example.com"` |
 | The front end is on another site, such as `app.example.org` | `CookieSameSite: httpapi.SameSiteNone`, with `RouterConfig.BaseURL` set and the front end in `RouterConfig.TrustedOrigins` |
-| Development over plain HTTP on a host other than `localhost` | `CookieInsecure: true` |
+| Development over plain HTTP, `localhost` included | `CookieInsecure: true`, with `RouterConfig.BaseURL` set to the `http` address, such as `http://localhost:8080` |
 
 ```go
 inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
@@ -121,7 +121,11 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 - A `CookieDomain` that is not a host name. A leading dot is accepted and ignored.
 - `httpapi.SameSiteNone` with `CookieInsecure`. Browsers accept `SameSite=None` on a `Secure` cookie only.
 - `httpapi.SameSiteNone` under a cookie delivery without `RouterConfig.BaseURL`. The browser then sends the cookie with cross-site requests, and the [origin check](#cross-site-requests) is what refuses a forged one.
+- `CookieInsecure` under a cookie delivery, unless `RouterConfig.BaseURL` is an `http` address. Over HTTPS a browser keeps a `Secure` cookie, behind a proxy that terminates TLS too, so the setting would only let the cookie travel over plain HTTP as well. Without a base URL, `Boot` can't tell the scheme.
+- An `http` `RouterConfig.BaseURL` under a cookie delivery without `CookieInsecure`, `localhost` included. A browser drops a `Secure` cookie that arrives over plain HTTP, and Safari does on `localhost` too, so every sign-in would leave no session.
 - A `CookieDomain` that is neither the host of `RouterConfig.BaseURL` nor a parent of it. A browser drops such a cookie.
+
+`CookieInsecure` is for development only. Without `Secure`, the cookie travels over plain HTTP, where anyone on the network path can read it and use the session. When it is set under a cookie delivery and `Boot` mounts routes, `Boot` logs a warning.
 
 With `httpapi.SameSiteStrict`, a user who follows a link from another site to your application arrives without the cookie, and appears signed out until the next navigation.
 
@@ -245,6 +249,8 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 | `TrustedOrigins` | empty | Other origins whose pages may call Behemoth, such as a front end on another host. Each entry is matched exactly. The same list decides where a [redirect URL](magiclink.md#the-redirect-url) may point. |
 
 A value that is not an `http` or `https` origin is a configuration error from `Boot`.
+
+An `http` origin in `TrustedOrigins` is accepted. Anyone on the network path can change a page served over plain HTTP, though, and the check accepts the changed page's requests. With an `https` `BaseURL`, `Boot` logs a warning that lists such origins, other than `localhost` and the loopback addresses.
 
 A request passes in these cases:
 

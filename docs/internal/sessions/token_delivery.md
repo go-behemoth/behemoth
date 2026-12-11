@@ -91,7 +91,7 @@ Set-Cookie: session_token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-A
 ```
 
 - A browser replaces a cookie only with one of the same name, path, and domain. `Write`, `Extend`, and `Clear` therefore build the cookie in one function, `TokenCarrier.sessionCookie`, and differ in the value and the expiry.
-- `HttpOnly` and `Path=/` are fixed. `Domain`, `SameSite`, and `Secure` come from `RouterConfig.Carrier.CookieDomain`, `CookieSameSite`, and `CookieInsecure`; the line above shows the defaults. `TokenCarrierConfig.Validate` refuses an unknown mode, a domain that is not a host name, and `SameSiteNone` without `Secure`. `Boot` checks the two that depend on `RouterConfig.BaseURL`: see [`../http/origin_check.md`](../http/origin_check.md), "The cookie and the base URL".
+- `HttpOnly` and `Path=/` are fixed. `Domain`, `SameSite`, and `Secure` come from `RouterConfig.Carrier.CookieDomain`, `CookieSameSite`, and `CookieInsecure`; the line above shows the defaults. `TokenCarrierConfig.Validate` refuses an unknown mode, a domain that is not a host name, and `SameSiteNone` without `Secure`. `Boot` checks the settings that depend on `RouterConfig.BaseURL`, `CookieInsecure` among them: it needs an `http` base URL, and an `http` base URL needs it. See [`../http/origin_check.md`](../http/origin_check.md), "The cookie and the base URL". While `CookieInsecure` is set, `logBootSummary` writes a Warn line at each start that serves routes under a cookie delivery.
 - Invariant: a changed `CookieDomain` does not reach cookies already in browsers. `Clear` then emits a cookie of the new domain, and the old one stays until it expires. Its token is refused once the session is gone.
 - `Max-Age=0` is what current browsers act on. `Expires` is for a client that reads only that.
 - It writes to the response and nothing else. It does not revoke.
@@ -212,6 +212,7 @@ A response carries a user as `AuthContext.Public.Of(user)`: a flat map of the us
 | `TestSessionCheckThroughTheRouter` | `tests/plugins/emailpassword_test.go` | through the router: `401` with message and code for a missing and an unknown token, nothing logged at Error; with the database closed, `500` without the error's text, logged once as a failed request |
 | `TestSignInPendingSecondFactorCarriesTheToken` | `tests/plugins/signin_response_test.go` | the pending body, and its token by header and by body |
 | `TestBootRefusesAnUnknownTokenDelivery` | same | the configuration error, which names `RouterConfig.Carrier.Delivery` |
+| `TestBootWarnsAboutAnInsecureCookieAndAMissingBaseURL` | `tests/engine/boot_warnings_test.go` | the Warn line while `CookieInsecure` is set: under `DeliveryCookie` and `DeliveryBoth`, and not under the bearer deliveries or without a driver |
 | `TestMagicLinkRoutes` | `tests/plugins/magiclink_test.go` | the verify route delivers the token like the password route |
 
 ---

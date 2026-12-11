@@ -115,23 +115,52 @@ func TestBootRefusesAMalformedBaseURL(t *testing.T) {
 	}
 }
 
-// Boot refuses a session cookie that can't work with the base URL: one
-// that is sent cross-site without a base URL for the origin check to
-// compare with, and one whose domain does not cover behemoth's host.
+// Boot refuses a session cookie that does not fit the base URL:
+//
+//   - one sent cross-site without a base URL for the origin check to
+//     compare with
+//   - one without Secure, unless the base URL is http
+//   - one with Secure under an http base URL, localhost included
+//   - one whose domain does not cover behemoth's host
+//
+// A bearer delivery sets no cookie, so none of these refuses it.
 func TestBootChecksTheSessionCookieAgainstTheBaseURL(t *testing.T) {
+	const (
+		https = "https://auth.example.com"
+		plain = "http://192.168.1.5:8080"
+		// For each refusal about Secure, words that only its message has.
+		insecureWithoutBase = "CookieInsecure needs RouterConfig.BaseURL"
+		insecureWithHTTPS   = "with the https RouterConfig.BaseURL"
+		secureWithHTTP      = "where a browser drops a Secure cookie"
+	)
+	insecure := httpapi.TokenCarrierConfig{CookieInsecure: true}
 	for name, tc := range map[string]struct {
 		carrier httpapi.TokenCarrierConfig
 		baseURL string
 		refused string // "" = Boot succeeds
 	}{
 		"SameSite none without a base URL":      {httpapi.TokenCarrierConfig{CookieSameSite: httpapi.SameSiteNone}, "", "BaseURL"},
-		"SameSite none with a base URL":         {httpapi.TokenCarrierConfig{CookieSameSite: httpapi.SameSiteNone}, "https://auth.example.com", ""},
+		"SameSite none with a base URL":         {httpapi.TokenCarrierConfig{CookieSameSite: httpapi.SameSiteNone}, https, ""},
 		"SameSite none under a bearer delivery": {httpapi.TokenCarrierConfig{CookieSameSite: httpapi.SameSiteNone, Delivery: httpapi.DeliveryHeader}, "", ""},
-		"a domain that is the host":             {httpapi.TokenCarrierConfig{CookieDomain: "auth.example.com"}, "https://auth.example.com", ""},
+		"a domain that is the host":             {httpapi.TokenCarrierConfig{CookieDomain: "auth.example.com"}, https, ""},
 		"a domain that is a parent of the host": {httpapi.TokenCarrierConfig{CookieDomain: ".Example.com"}, "https://auth.example.com:8443", ""},
-		"a domain of another site":              {httpapi.TokenCarrierConfig{CookieDomain: "example.org"}, "https://auth.example.com", "CookieDomain"},
-		"a domain that only ends alike":         {httpapi.TokenCarrierConfig{CookieDomain: "ample.com"}, "https://auth.example.com", "CookieDomain"},
+		"a domain of another site":              {httpapi.TokenCarrierConfig{CookieDomain: "example.org"}, https, "CookieDomain"},
+		"a domain that only ends alike":         {httpapi.TokenCarrierConfig{CookieDomain: "ample.com"}, https, "CookieDomain"},
 		"a domain without a base URL":           {httpapi.TokenCarrierConfig{CookieDomain: "example.com"}, "", ""},
+		"a domain with an http base URL":        {httpapi.TokenCarrierConfig{CookieDomain: "example.org", CookieInsecure: true}, "http://auth.example.com", "CookieDomain"},
+
+		"CookieInsecure with an http base URL":                 {insecure, plain, ""},
+		"CookieInsecure on localhost":                          {insecure, "http://localhost:8080", ""},
+		"CookieInsecure with an https base URL":                {insecure, https, insecureWithHTTPS},
+		"CookieInsecure with an https base URL in capitals":    {insecure, "HTTPS://Auth.example.com", insecureWithHTTPS},
+		"CookieInsecure under DeliveryBoth":                    {httpapi.TokenCarrierConfig{CookieInsecure: true, Delivery: httpapi.DeliveryBoth}, https, insecureWithHTTPS},
+		"CookieInsecure without a base URL":                    {insecure, "", insecureWithoutBase},
+		"CookieInsecure under a bearer delivery":               {httpapi.TokenCarrierConfig{CookieInsecure: true, Delivery: httpapi.DeliveryHeader}, https, ""},
+		"CookieInsecure without a base URL under DeliveryBody": {httpapi.TokenCarrierConfig{CookieInsecure: true, Delivery: httpapi.DeliveryBody}, "", ""},
+		"a Secure cookie with an http base URL":                {httpapi.TokenCarrierConfig{}, plain, secureWithHTTP},
+		"a Secure cookie on localhost":                         {httpapi.TokenCarrierConfig{}, "http://localhost:8080", secureWithHTTP},
+		"a Secure cookie with an http base URL in capitals":    {httpapi.TokenCarrierConfig{}, "HTTP://192.168.1.5:8080", secureWithHTTP},
+		"an http base URL under a bearer delivery":             {httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader}, plain, ""},
 	} {
 		_, _, err := bootRouter(t, httpapi.RouterConfig{BaseURL: tc.baseURL, Carrier: tc.carrier})
 		if tc.refused == "" {

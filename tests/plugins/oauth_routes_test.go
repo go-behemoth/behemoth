@@ -234,6 +234,7 @@ func TestOAuthBindingCookieFollowsTheSessionCookie(t *testing.T) {
 	t.Run("development over plain HTTP", func(t *testing.T) {
 		app, err := bootOAuth(t, oauth.Options{}, nil, func(cfg *engine.BootConfig) {
 			cfg.Router.Carrier.Delivery, cfg.Router.Carrier.CookieInsecure = httpapi.DeliveryCookie, true
+			cfg.Router.BaseURL = "http://localhost:8080"
 		})
 		require.NoError(t, err)
 		app.google.identity = ada

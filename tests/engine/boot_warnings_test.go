@@ -1,0 +1,143 @@
+package engine_test
+
+import (
+	"log/slog"
+	"strings"
+	"testing"
+
+	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/telemetry"
+	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// bootWarnings boots core with cfg and returns the Warn lines Boot wrote. It
+// sets cfg.Telemetry to a recorder of its own.
+func bootWarnings(t *testing.T, cfg engine.BootConfig) []telemetrytest.LogEntry {
+	t.Helper()
+	tel, rec := telemetrytest.New()
+	cfg.Telemetry = tel
+	_, err := boot(t, t.Context(), cfg)
+	require.NoError(t, err)
+	var warnings []telemetrytest.LogEntry
+	for _, e := range rec.Logger.At(slog.LevelWarn) {
+		if e.Fields[telemetry.FieldComponent] == "boot" {
+			warnings = append(warnings, e)
+		}
+	}
+	return warnings
+}
+
+// mountNothing is a FrameworkDriver that takes the routes and serves none.
+// With it, Boot runs as it does in a process that serves them.
+type mountNothing struct{}
+
+func (mountNothing) Mount(...httpapi.Route) error { return nil }
+
+// Boot warns while CookieInsecure is set and while BaseURL is empty, at a
+// start that serves routes under a cookie delivery. A bearer delivery sets
+// no cookie and runs no origin check, and a process without a driver serves
+// no request, so neither gets a warning. Under a cookie delivery, Boot
+// accepts CookieInsecure only with an http base URL, so each case that sets
+// it under a cookie delivery has one.
+func TestBootWarnsAboutAnInsecureCookieAndAMissingBaseURL(t *testing.T) {
+	const (
+		https    = "https://auth.example.com"
+		plain    = "http://192.168.1.5:8080"
+		insecure = "RouterConfig.Carrier.CookieInsecure is set"
+		noBase   = "RouterConfig.BaseURL is not set"
+	)
+	served := mountNothing{}
+	for name, tc := range map[string]struct {
+		driver   httpapi.FrameworkDriver // nil: no route is served
+		delivery httpapi.TokenDelivery
+		insecure bool // CookieInsecure
+		baseURL  string
+		want     []string // each Warn line up to its semicolon, in order
+	}{
+		"a base URL and a Secure cookie":        {served, "", false, https, nil},
+		"an insecure cookie":                    {served, "", true, plain, []string{insecure}},
+		"an insecure cookie under DeliveryBoth": {served, httpapi.DeliveryBoth, true, plain, []string{insecure}},
+		"CookieInsecure under DeliveryHeader":   {served, httpapi.DeliveryHeader, true, https, nil},
+		"CookieInsecure under DeliveryBody":     {served, httpapi.DeliveryBody, true, plain, nil},
+		"an insecure cookie without a driver":   {nil, "", true, plain, nil},
+		"no base URL":                           {served, "", false, "", []string{noBase}},
+		"no base URL under DeliveryHeader":      {served, httpapi.DeliveryHeader, false, "", nil},
+		"no base URL without a driver":          {nil, "", false, "", nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			warnings := bootWarnings(t, engine.BootConfig{
+				// A timeout, so that the warning about an unset one stays out.
+				RateLimit: core.RateLimitConfig{Timeout: core.DefaultRateLimitTimeout},
+				Router: httpapi.RouterConfig{
+					BaseURL: tc.baseURL,
+					Carrier: httpapi.TokenCarrierConfig{Delivery: tc.delivery, CookieInsecure: tc.insecure},
+				},
+				HTTP: tc.driver,
+			})
+			var got []string
+			for _, w := range warnings {
+				head, _, _ := strings.Cut(w.Message, ";")
+				got = append(got, head)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+// Boot warns about the trusted origins served over plain HTTP while the
+// base URL is https, at a start that serves routes under a cookie delivery.
+// The warning's "origins" field lists them in the form the origin check
+// compares. The warning leaves out localhost and the loopback addresses: a
+// page from one of them does not cross the network.
+func TestBootWarnsAboutPlainHTTPTrustedOrigins(t *testing.T) {
+	const (
+		https = "https://auth.example.com"
+		head  = "RouterConfig.TrustedOrigins has plain-HTTP origins"
+	)
+	served := mountNothing{}
+	for name, tc := range map[string]struct {
+		driver   httpapi.FrameworkDriver // nil: no route is served
+		delivery httpapi.TokenDelivery
+		baseURL  string
+		trusted  []string // TrustedOrigins
+		want     []string // the warning's origins; nil = no warning
+	}{
+		"https origins only":               {served, "", https, []string{"https://app.example.com"}, nil},
+		"an http origin":                   {served, "", https, []string{"https://app.example.com", "http://intranet.example.com"}, []string{"http://intranet.example.com"}},
+		"origins in capitals":              {served, "", "HTTPS://Auth.example.com", []string{"HTTP://Intranet.example.com:80/", "http://10.0.0.5:3000"}, []string{"http://intranet.example.com", "http://10.0.0.5:3000"}},
+		"localhost and loopback addresses": {served, "", https, []string{"http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000"}, nil},
+		"under DeliveryBoth":               {served, httpapi.DeliveryBoth, https, []string{"http://intranet.example.com"}, []string{"http://intranet.example.com"}},
+		"under DeliveryHeader":             {served, httpapi.DeliveryHeader, https, []string{"http://intranet.example.com"}, nil},
+		"without a driver":                 {nil, "", https, []string{"http://intranet.example.com"}, nil},
+		"an http base URL":                 {served, "", "http://192.168.1.5:8080", []string{"http://192.168.1.5:3000"}, nil},
+		"no base URL":                      {served, "", "", []string{"http://intranet.example.com"}, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			warnings := bootWarnings(t, engine.BootConfig{
+				RateLimit: core.RateLimitConfig{Timeout: core.DefaultRateLimitTimeout},
+				Router: httpapi.RouterConfig{
+					BaseURL:        tc.baseURL,
+					TrustedOrigins: tc.trusted,
+					// CookieInsecure where Boot requires it: with an http base URL.
+					Carrier: httpapi.TokenCarrierConfig{Delivery: tc.delivery, CookieInsecure: strings.HasPrefix(tc.baseURL, "http://")},
+				},
+				HTTP: tc.driver,
+			})
+			var got [][]string // the origins of each warning about them
+			for _, w := range warnings {
+				if strings.HasPrefix(w.Message, head) {
+					got = append(got, w.Fields["origins"].([]string))
+				}
+			}
+			if tc.want == nil {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Equal(t, [][]string{tc.want}, got)
+		})
+	}
+}

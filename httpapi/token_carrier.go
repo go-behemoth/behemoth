@@ -114,9 +114,13 @@ type TokenCarrierConfig struct {
 	// requires RouterConfig.BaseURL with it.
 	CookieSameSite SameSiteMode
 	// CookieInsecure leaves the Secure attribute off the session cookie,
-	// for development over plain HTTP on a host that is not localhost.
-	// False, the default, sets Secure. Validate refuses it together with
-	// SameSiteNone, which browsers accept on a Secure cookie only.
+	// for development over plain HTTP, localhost included. False, the
+	// default, sets Secure. Validate refuses it together with SameSiteNone,
+	// which browsers accept on a Secure cookie only. Under a cookie
+	// delivery, Boot requires it with an http RouterConfig.BaseURL, and
+	// refuses it with an https base URL or without one. Boot also logs a
+	// warning while it is set, at each start that serves routes under a
+	// cookie delivery.
 	CookieInsecure bool
 }
 

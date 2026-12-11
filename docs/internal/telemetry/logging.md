@@ -152,9 +152,15 @@ One Info line, `behemoth booted`:
 | `routes` | number of routes in the table |
 | `routes_mounted` | false when `BootConfig.HTTP` is nil: the table was built and checked but is not served |
 | `kv` | false when `BootConfig.KV` is nil: sessions and rate-limit counters use the database only |
+| `secret_watch` | false when the secret source can't report new secrets: rotating a secret needs a restart |
 
-One Warn line per configuration that is valid but probably a mistake. There is one check so far:
+One Warn line per configuration that is valid but probably a mistake, or that weakens a protection:
 
 - `RouterConfig.ClientIPHeader` is set and `TrustedProxies` is empty. `httpapi.ClientIP` ignores the header unless the direct peer is a trusted proxy, so every request is attributed to its direct peer. Behind a load balancer that means one address for all clients, and per-IP rate limits apply to everyone together.
+- `RouterConfig.BaseURL` is empty, under a cookie delivery, in a process that serves routes. The origin check then compares a request's `Origin` with its `Host` header, which fails behind a proxy that rewrites `Host`. See [`../http/origin_check.md`](../http/origin_check.md).
+- `RouterConfig.Carrier.CookieInsecure` is set, under a cookie delivery, in a process that serves routes. The session cookie then has no `Secure` attribute and travels over plain HTTP. See [`../sessions/token_delivery.md`](../sessions/token_delivery.md).
+- `RouterConfig.TrustedOrigins` has `http` origins other than `localhost` and the loopback addresses, and `RouterConfig.BaseURL` is `https`, under a cookie delivery, in a process that serves routes. Anyone on the network path can change a page served over plain HTTP, and the origin check accepts the changed page's requests. The line's `origins` field lists them (`plainHTTPOrigins`). See [`../http/origin_check.md`](../http/origin_check.md).
+- `RateLimitConfig.Timeout` is zero. The line's `default` field is `core.DefaultRateLimitTimeout`, which then applies to every rule without a timeout of its own. See [`../ratelimit/rate_limiter.md`](../ratelimit/rate_limiter.md).
+- A rate-limit rule is turned off or set to fail open, or `RateLimitConfig.FailureMode` is `core.FailOpen`. The line's fields name the rules, and the global mode when it fails open (`weakenedRateLimits`). See [`../ratelimit/rate_limiter.md`](../ratelimit/rate_limiter.md).
 
 New checks go in `logBootSummary`. A configuration that cannot work is an error from `Boot`, not a warning.

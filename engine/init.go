@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
@@ -568,13 +569,23 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	return inst, nil
 }
 
-// checkCookieAgainstBaseURL reports a session cookie that can't work with
-// the base URL, under the deliveries that set one. carrier has its defaults
-// applied, and baseURL has been parsed by NewOriginCheck already.
+// checkCookieAgainstBaseURL reports a session cookie that does not fit the
+// base URL, under the deliveries that set one. carrier has its defaults
+// applied, and baseURL has been parsed by NewOriginCheck already, so its
+// scheme is http or https.
 //
 //   - SameSiteNone needs a base URL. The browser then sends the cookie with
 //     cross-site requests, the origin check is all that refuses a forged
 //     one, and without a base URL the check compares with the Host header.
+//   - CookieInsecure needs an http base URL. Over HTTPS a browser keeps a
+//     Secure cookie, behind a proxy that terminates TLS too. There the
+//     setting only lets the cookie travel over plain HTTP as well, and lets
+//     a plain-HTTP response replace it. Without a base URL, Boot can't tell
+//     which scheme the browser uses.
+//   - An http base URL needs CookieInsecure, localhost included. A browser
+//     drops a Secure cookie that arrives over plain HTTP, and Safari does on
+//     localhost too. Every sign-in would then seem to succeed and leave no
+//     session.
 //   - CookieDomain has to be the base URL's host or a parent of it. A
 //     browser drops a cookie whose Domain does not cover the host that set
 //     it, and every sign-in would then seem to succeed and leave no session.
@@ -583,18 +594,28 @@ func checkCookieAgainstBaseURL(carrier httpapi.TokenCarrierConfig, baseURL strin
 		return nil
 	}
 	if baseURL == "" {
-		if carrier.CookieSameSite == httpapi.SameSiteNone {
+		switch {
+		case carrier.CookieSameSite == httpapi.SameSiteNone:
 			return fmt.Errorf("RouterConfig.Carrier.CookieSameSite %q needs RouterConfig.BaseURL, which the origin check compares requests with", carrier.CookieSameSite)
+		case carrier.CookieInsecure:
+			return errors.New("RouterConfig.Carrier.CookieInsecure needs RouterConfig.BaseURL, set to the http address a browser reaches behemoth at, such as http://localhost:8080")
 		}
-		return nil
-	}
-	domain := strings.ToLower(strings.TrimPrefix(carrier.CookieDomain, "."))
-	if domain == "" {
 		return nil
 	}
 	u, err := url.Parse(strings.TrimSpace(baseURL))
 	if err != nil {
 		return fmt.Errorf("RouterConfig.BaseURL %q: %w", baseURL, err)
+	}
+	// url.Parse lowercases the scheme.
+	switch plainHTTP := u.Scheme == "http"; {
+	case carrier.CookieInsecure && !plainHTTP:
+		return fmt.Errorf("RouterConfig.Carrier.CookieInsecure is set with the https RouterConfig.BaseURL %q, where a browser keeps a Secure cookie, behind a proxy that terminates TLS too; leave CookieInsecure off", baseURL)
+	case !carrier.CookieInsecure && plainHTTP:
+		return fmt.Errorf("RouterConfig.BaseURL %q is http, where a browser drops a Secure cookie, Safari on localhost too; set RouterConfig.Carrier.CookieInsecure for development over plain HTTP, or use the https address", baseURL)
+	}
+	domain := strings.ToLower(strings.TrimPrefix(carrier.CookieDomain, "."))
+	if domain == "" {
+		return nil
 	}
 	if host := strings.ToLower(u.Hostname()); host != domain && !strings.HasSuffix(host, "."+domain) {
 		return fmt.Errorf("RouterConfig.Carrier.CookieDomain %q does not cover the host of RouterConfig.BaseURL %q, so a browser would drop the session cookie", carrier.CookieDomain, baseURL)
@@ -603,8 +624,8 @@ func checkCookieAgainstBaseURL(carrier httpapi.TokenCarrierConfig, baseURL strin
 }
 
 // logBootSummary writes one Info line describing what Boot built, and one
-// Warn line per configuration that is valid but probably not intended. It
-// runs last, so a line means Boot succeeded.
+// Warn line per configuration that is valid but probably a mistake, or that
+// weakens a protection. It runs last, so a line means Boot succeeded.
 func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, cfg BootConfig) {
 	log.Info(ctx, "behemoth booted", behemoth.M{
 		"plugins":        order,
@@ -617,9 +638,27 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, r
 		log.Warn(ctx, "RouterConfig.ClientIPHeader is set but TrustedProxies is empty; the header is ignored and every request is attributed to its direct peer",
 			behemoth.M{"header": cfg.Router.ClientIPHeader})
 	}
-	// Only where routes are served: a worker or a CLI answers no request.
-	if cfg.HTTP != nil && cfg.Router.BaseURL == "" && cfg.Router.Carrier.WithDefaults().Delivery.ReadsCookie() {
-		log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host", nil)
+	// Only where routes are served with the session token in a cookie: a
+	// worker or a CLI answers no request, and a bearer delivery sets no
+	// cookie and runs no origin check.
+	if cfg.HTTP != nil && cfg.Router.Carrier.WithDefaults().Delivery.ReadsCookie() {
+		if cfg.Router.BaseURL == "" {
+			log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host", nil)
+		}
+		// CookieInsecure is for development over plain HTTP, so every start
+		// says it is on.
+		if cfg.Router.Carrier.CookieInsecure {
+			log.Warn(ctx, "RouterConfig.Carrier.CookieInsecure is set; the session cookie has no Secure attribute and travels over plain HTTP, where anyone on the network path can read it and take over the session", nil)
+		}
+		// Only with an https base URL. With an http one, every page is served
+		// over plain HTTP, which the CookieInsecure warning covers, and
+		// without one Boot can't tell the scheme.
+		if own, err := core.ParseOrigin(cfg.Router.BaseURL); err == nil && strings.HasPrefix(own, "https://") {
+			if plain := plainHTTPOrigins(cfg.Router.TrustedOrigins); len(plain) > 0 {
+				log.Warn(ctx, "RouterConfig.TrustedOrigins has plain-HTTP origins and RouterConfig.BaseURL is https; anyone on the network path can change a page served from one of them, and the origin check accepts the changed page's requests",
+					behemoth.M{"origins": plain})
+			}
+		}
 	}
 	// A timeout nobody chose, and limits that are off or fail open, are
 	// valid but weaken a protection, so every start says so. See ADR-0012.
@@ -630,6 +669,39 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, r
 	if weakened := weakenedRateLimits(cfg.RateLimit); len(weakened) > 0 {
 		log.Warn(ctx, "rate limits are off or fail open; a request bound by a rule is not counted while the rule is off, and goes through when its count fails or times out", weakened)
 	}
+}
+
+// plainHTTPOrigins returns the trusted origins (trusted, as in
+// RouterConfig.TrustedOrigins) that a browser loads over plain HTTP from
+// another machine: the http origins other than localhost and the loopback
+// addresses. Each is written as core.ParseOrigin writes it. Boot logs them
+// as a warning at startup when the base URL is https.
+//
+// An entry that is not an origin is skipped. Boot has refused it already.
+func plainHTTPOrigins(trusted []string) []string {
+	var plain []string
+	for _, raw := range trusted {
+		origin, err := core.ParseOrigin(raw)
+		if err != nil || !strings.HasPrefix(origin, "http://") {
+			continue
+		}
+		if u, err := url.Parse(origin); err == nil && !isLoopbackHost(u.Hostname()) {
+			plain = append(plain, origin)
+		}
+	}
+	return plain
+}
+
+// isLoopbackHost reports whether host, the host name of a URL without its
+// port, is localhost or a loopback address (127.0.0.0/8, ::1). A request to
+// such a host stays on the machine that sends it. outbound.CheckURL allows
+// plain HTTP to the same hosts.
+func isLoopbackHost(host string) bool {
+	if host == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // weakenedRateLimits lists what the rate-limit config (cfg) turns off or
