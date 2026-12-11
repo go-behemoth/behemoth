@@ -42,7 +42,6 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
@@ -124,7 +123,6 @@ func cryptoConfig() (crypto.Config, error) {
 		log.Print("BEHEMOTH_SECRET not set: using a random secret, sessions won't survive a restart")
 	}
 	return crypto.Config{
-		Secrets:    crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1},
-		KeyManager: crypto.KeyManagerConfig{Environment: behemoth.EnvDev},
+		Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1},
 	}, nil
 }

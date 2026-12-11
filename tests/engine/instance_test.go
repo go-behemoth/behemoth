@@ -44,7 +44,7 @@ var (
 
 // boot boots core and plugins with cfg, over a new SQLite database, and
 // closes the instance when the test ends. cfg gets a static secret when it
-// has no source.
+// has no source, and testutils.Quiet() when it has no Telemetry.
 func boot(t *testing.T, ctx context.Context, cfg engine.BootConfig, plugins ...core.Plugin) (*engine.Instance, error) {
 	t.Helper()
 	prepared, err := engine.Prepare(plugins, engine.PrepareConfig{})
@@ -55,6 +55,9 @@ func boot(t *testing.T, ctx context.Context, cfg engine.BootConfig, plugins ...c
 	testutils.MigrateApp(t, db, prepared)
 	if cfg.Crypto.Secrets == nil {
 		cfg.Crypto.Secrets = crypto.StaticSecretSource{Secrets: map[int]string{1: testSecret}, Current: 1}
+	}
+	if cfg.Telemetry == nil {
+		cfg.Telemetry = testutils.Quiet()
 	}
 
 	inst, err := engine.Boot(ctx, prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), cfg)

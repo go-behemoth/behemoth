@@ -25,11 +25,6 @@ type KeyManagerConfig struct {
 	// secret is only as hard to guess as that secret. Any other value under
 	// 32, negative included, is a configuration error.
 	MinSecretBytes int
-	// Environment is where the process runs. In production, an empty secret
-	// and the development default get an error of their own. Elsewhere they
-	// are refused too: an empty secret by the length check, and the
-	// development default by the hex check.
-	Environment behemoth.Environment
 }
 
 // minSecretBytes is the size of the keys derived from a master secret, and
@@ -49,8 +44,6 @@ func (c KeyManagerConfig) withDefaults() (KeyManagerConfig, error) {
 	}
 	return c, nil
 }
-
-const devDefaultSecret = "dev-insecure-default-secret-do-not-use-in-production"
 
 type derivedKeyCacheKey struct {
 	version int
@@ -155,8 +148,9 @@ func (km *DefaultKeyManager) Watchable() bool {
 
 // decodeAndValidate decodes the secrets a source gave. It returns a
 // configuration error when there are none, when current is not among them,
-// or when one of them can't be used. cfg must already have its defaults: a
-// zero MinSecretBytes would let a secret of any length through.
+// or when one of them is empty, is not hex, or decodes to fewer bytes than
+// cfg.MinSecretBytes. cfg must already have its defaults: a zero
+// MinSecretBytes would let a secret of any length through.
 // NewDefaultKeyManager sets them, and keeps that cfg for the updates
 // applyUpdate checks.
 func decodeAndValidate(raw map[int]string, current int, cfg KeyManagerConfig) (map[int][]byte, error) {
@@ -171,9 +165,12 @@ func decodeAndValidate(raw map[int]string, current int, cfg KeyManagerConfig) (m
 
 	decoded := make(map[int][]byte, len(raw))
 	for version, value := range raw {
-		if cfg.Environment == behemoth.EnvProduction && (value == "" || value == devDefaultSecret) {
+		// An empty secret would fail the length check too, as a secret of 0
+		// bytes. It gets a message of its own because it usually means a
+		// variable that was never set.
+		if value == "" {
 			return nil, errs.NewConfigurationError("KeyManager.Load",
-				fmt.Sprintf("refusing empty/default secret for version %d in production", version), nil)
+				fmt.Sprintf("version %d is empty", version), nil)
 		}
 		b, err := hex.DecodeString(value)
 		if err != nil {

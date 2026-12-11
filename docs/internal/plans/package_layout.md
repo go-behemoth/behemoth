@@ -4,6 +4,8 @@ This document describes the layout Behemoth's packages move to: which package ho
 
 **Status:** part 1 done, as of 2026-10-19. Part 2 done, as of 2026-10-21: the HTTP types are in `httpapi`, and `layout_test.go` checks that no package below it serves HTTP. [Implementation steps](#implementation-steps) lists the work, and [Decisions](#decisions) what part 2 settled.
 
+`Environment`, which step 1 moved to the root package, was removed on 2026-12-11 with the key manager's `Environment` field, its only reader. The rows that name it describe the move as it was done. [`../security/relaxed_settings.md`](../security/relaxed_settings.md) explains why Behemoth has no development mode.
+
 The documents it builds on are:
 
 - [ADR-0007](../decisions/0007-layering-the-packages.md): the layout, and the options weighed against it.

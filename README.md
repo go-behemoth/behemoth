@@ -237,6 +237,8 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
 
    The sign-up answers `201 Created` with the new user. The sign-in answers `200 OK` and carries the session token in the `Set-Auth-Token` header. A client sends it back as `Authorization: Bearer TOKEN`. Without the `Router` setting in `main.go`, the token travels in a cookie.
 
+   At startup, the server writes one warning: `RateLimitConfig.Timeout` is not set. The quick start keeps the default. Before you deploy, choose a timeout as [Hooks](./docs/api/hooks.md#choose-what-happens-when-counting-fails) explains.
+
 7. Stop the server with Ctrl-C, and PostgreSQL when you are done: `docker rm -f behemoth-db`.
 
 To protect your own routes and read who is signed in, see [Sessions](./docs/api/sessions.md). To call the same flows from code, without a router, see [Email and password](./docs/api/emailpassword.md#call-the-flows-from-code).

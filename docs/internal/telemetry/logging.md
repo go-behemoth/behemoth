@@ -20,7 +20,7 @@ Each component takes a named logger once, at construction, so its lines carry a 
 
 | Component | `component` | Named by | Lines |
 | --- | --- | --- | --- |
-| `Boot` | `boot` | `logBootSummary` | the boot summary, configuration warnings |
+| `Boot` | `boot` | `bootLogger` | the boot summary, configuration warnings, the database checks' warnings |
 | `Router` | `router` | `NewRouter`, from `AuthContext.Telemetry` | request failed (Error), request refused: no capacity (Warn), request rejected (Debug) |
 | `DefaultDispatcher`, `dataHooks` | `hooks` | `NewDefaultDispatcher` | handler errors and panics, failed audit writes, undispatchable after-commit points |
 | `Store` | `store` | `runCommitted`, on use | after-commit callback panicked (Error) |
@@ -163,4 +163,31 @@ One Warn line per configuration that is valid but probably a mistake, or that we
 - `RateLimitConfig.Timeout` is zero. The line's `default` field is `core.DefaultRateLimitTimeout`, which then applies to every rule without a timeout of its own. See [`../ratelimit/rate_limiter.md`](../ratelimit/rate_limiter.md).
 - A rate-limit rule is turned off or set to fail open, or `RateLimitConfig.FailureMode` is `core.FailOpen`. The line's fields name the rules, and the global mode when it fails open (`weakenedRateLimits`). See [`../ratelimit/rate_limiter.md`](../ratelimit/rate_limiter.md).
 
-New checks go in `logBootSummary`. A configuration that cannot work is an error from `Boot`, not a warning.
+Two Warn lines come earlier, from the database checks, when the adapter implements them:
+
+- An index that a table declares to speed up reads is missing (`IndexChecker`, the MongoDB adapter). The line's `index` field names it. A missing index that enforces uniqueness fails `Boot` instead.
+- The database does not enforce foreign keys and `BootConfig.AllowUnenforcedForeignKeys` is set (`behemoth.ForeignKeyChecker`, the SQLite adapter). Without the setting, `Boot` fails. The line's `reason` field is the check's error.
+
+New checks go in `logBootSummary`. A configuration that cannot work is an error from `Boot`, not a warning. [`../security/relaxed_settings.md`](../security/relaxed_settings.md) lists the settings that relax a protection, each with its warning.
+
+### Without a logger
+
+`bootLogger` returns the logger of all these lines. When the application set no logger, it returns one that writes the Warn lines to standard error as text, through `telemetry.New`, so they are redacted like any other line. The Info line is dropped. `Boot` has no logger when `BootConfig.Telemetry` or its `Logger` is nil, and when its logger is `telemetry.NoOpLogger`. `telemetry.New` puts a `NoOpLogger` in place of a nil logger, so after `New` the two look the same. Every other component's lines are still dropped.
+
+The test helpers that boot, `testutils.Boot` and `boot` in `tests/engine`, replace a nil `Telemetry` with `testutils.Quiet()`, whose logger drops every line. Without it, the output of a failing package would repeat the warnings once for each `Boot` it ran, about 400 lines across `tests/engine` and `tests/plugins`.
+
+## Design decisions
+
+### `Boot`'s warnings go to standard error without a logger
+
+**Context:** `BootConfig.Telemetry` is optional, and without a logger every line was dropped, `Boot`'s warnings included. Those warnings are how a setting for development shows itself at each start: `CookieInsecure`, a rate-limit rule that fails open, and unenforced foreign keys, among the others in [`../security/relaxed_settings.md`](../security/relaxed_settings.md). An application without a logger, such as the quick start, never saw them.
+
+**Options considered:**
+
+- *Write `Boot`'s Warn lines to standard error when there is no logger.* It adds a few lines per start at most, and changes nothing for an application that set a logger.
+- *Make the default logger write Warn and Error lines to standard error, for every component.* It covers the warnings after `Boot` too, such as a session cache that fails. A library that prints on its own while it serves requests surprises an application that chose not to log.
+- *Keep dropping them, and say in the quick start that a logger shows them.* A reader who skips that sentence still sees nothing.
+
+**Decision:** The first. Only `Boot`'s lines change, a few per start at most, and an application with a logger sees no difference. It is the one place core writes outside the application's logger, and `../guidelines/service_ready_components.md` names it as the exception to its logging rule. A service always sets a logger, so it never writes these lines to standard error.
+
+**Revisit if:** a warning after `Boot` needs to reach an application without a logger, such as the key manager's when its secret watch stops.

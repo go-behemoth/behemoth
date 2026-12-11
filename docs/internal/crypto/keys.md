@@ -19,7 +19,7 @@ Every symmetric key Behemoth uses comes from one master secret per version, thro
 
 ## Keys
 
-A master secret is hex in the source, at least 32 bytes once decoded, the size of each key derived from it. `KeyManagerConfig.MinSecretBytes` can raise that floor for every version the source gives. Zero means 32, and any other value under 32, negative included, is a configuration error, returned before the source is loaded. The key of a purpose for a version is:
+A master secret is hex in the source, at least 32 bytes once decoded, the size of each key derived from it. `KeyManagerConfig.MinSecretBytes` can raise that floor for every version the source gives. Zero means 32, and any other value under 32, negative included, is a configuration error, returned before the source is loaded. An empty secret gets an error of its own, `version 1 is empty` for version 1, because it usually comes from a variable that was never set. The key of a purpose for a version is:
 
 ```
 HKDF-SHA256(secret of the version, no salt, info = the purpose string), 32 bytes
@@ -154,8 +154,8 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestDefaultKeyManager_CurrentDuringRotation` | `crypto/key_manager_test.go` | the key and the version `Current` returns agree while rotations run; with `-race`, no unlocked read |
 | `TestDefaultKeyManager_UpdateThatChangesNothing` | same | an update that changes nothing is neither logged nor audited |
 | `TestDefaultKeyManager_RefusesANewSecretForAHeldVersion` | same | an update that changes a held version's secret is refused whole, with an Error line that does not carry the secret, also when it adds a version or moves the current one |
-| `TestNewDefaultKeyManager_SecretFloor` | same | a secret under the floor is refused, at 32 by default and at a raised floor; a floor under 32, negative included, is a configuration error, and the source is not loaded |
-| `TestDefaultKeyManager_RefusesAShortSecretInAnUpdate` | same | an update with a version under the floor, the default one or a raised one, is refused whole, with an Error line |
+| `TestNewDefaultKeyManager_SecretFloor` | same | a secret under the floor is refused, at 32 by default and at a raised floor; an empty secret is refused as empty; a floor under 32, negative included, is a configuration error, and the source is not loaded |
+| `TestDefaultKeyManager_RefusesAShortSecretInAnUpdate` | same | an update with a version under the floor, the default one or a raised one, or with an empty version, is refused whole, with an Error line that gives the reason |
 | `TestSealKnownAnswer`, `TestSealIsBoundToItsOwnerAndPurpose` | `tests/store/seal_test.go` | the sealed form of a known value and binding, which pins the encoding; another owner or purpose is refused; a binding without both fields is an error |
 | `TestHMACSHA256_RFC4231` | `crypto/vectors_test.go` | the signer's and the secret hasher's HMAC-SHA256 under RFC 4231's keys, test cases 1 to 4, 6, and 7 |
 | `TestKeyManagerDerivesWithHKDF_RFC5869` | same | the key manager's HKDF-SHA256 with RFC 5869's test case 3, the one without a salt. Its input key is 22 bytes, so the test builds the key manager without `NewDefaultKeyManager`'s checks |

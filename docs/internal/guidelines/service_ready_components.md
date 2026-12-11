@@ -139,6 +139,8 @@ A component that reads `os.Getenv` itself has a setting that the file does not s
 
 Core writes nothing to standard output and calls no `log.Printf`. A plugin takes its logger from the `AuthContext` (`telemetry.Named(ac.Telemetry.Logger, PluginName)`). A service's logs are structured lines that the platform collects, and one stray print breaks the format.
 
+The one exception is `Boot` without a logger. It then writes its warnings to standard error, so that a setting that weakens a protection is seen at each start. With a logger set, as a service always has, nothing goes there. See [`../telemetry/logging.md`](../telemetry/logging.md).
+
 ### A schema change keeps the previous version working
 
 During a rolling upgrade the old and the new version run against one database for a while. A column a plugin adds is nullable or has a default, so the old version's inserts still succeed. A column or a table that a version stops using is removed in a later version.

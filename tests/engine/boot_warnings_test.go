@@ -1,15 +1,23 @@
 package engine_test
 
 import (
+	"context"
+	"database/sql"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/schema"
+	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -140,4 +148,85 @@ func TestBootWarnsAboutPlainHTTPTrustedOrigins(t *testing.T) {
 			assert.Equal(t, [][]string{tc.want}, got)
 		})
 	}
+}
+
+// Without a logger, Boot writes its Warn lines to standard error as text,
+// and not its Info line. With a logger, it writes nothing there. The test
+// boots without a rate-limit timeout, so Boot warns about it.
+//
+// boot replaces a nil Telemetry with testutils.Quiet(), whose logger drops
+// every line, so the test passes a Telemetry that telemetry.New built
+// without a logger.
+func TestBootWritesItsWarningsToStandardErrorWithoutALogger(t *testing.T) {
+	const timeout = `level=WARN msg="RateLimitConfig.Timeout is not set;`
+
+	stderr := stderrOf(t, func() {
+		_, err := boot(t, t.Context(), engine.BootConfig{Telemetry: telemetry.New(nil, nil, nil)})
+		require.NoError(t, err)
+	})
+	assert.Contains(t, stderr, timeout)
+	assert.Contains(t, stderr, "component=boot")
+	assert.NotContains(t, stderr, "behemoth booted")
+
+	tel, rec := telemetrytest.New()
+	stderr = stderrOf(t, func() {
+		_, err := boot(t, t.Context(), engine.BootConfig{Telemetry: tel})
+		require.NoError(t, err)
+	})
+	assert.Empty(t, stderr)
+	assert.NotEmpty(t, rec.Logger.At(slog.LevelWarn), "the logger gets the Warn line")
+}
+
+// The database checks warn before the summary, and their lines go to
+// standard error too when there is no logger. The database is opened
+// without _foreign_keys=on, so its foreign key check fails, and
+// AllowUnenforcedForeignKeys lets Boot start anyway. Its index check
+// reports one missing index.
+func TestBootWritesTheDatabaseChecksWarningsToStandardError(t *testing.T) {
+	prepared, err := engine.Prepare(nil, engine.PrepareConfig{})
+	require.NoError(t, err)
+	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "unenforced.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	testutils.MigrateApp(t, db, prepared)
+
+	stderr := stderrOf(t, func() {
+		_, err := testutils.Boot(t, t.Context(), prepared, missingIndex{sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver)}, engine.BootConfig{
+			Crypto:                     crypto.Config{Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: testSecret}, Current: 1}},
+			Telemetry:                  telemetry.New(nil, nil, nil),
+			AllowUnenforcedForeignKeys: true,
+		})
+		require.NoError(t, err)
+	})
+	assert.Contains(t, stderr, `level=WARN msg="foreign keys are not enforced;`)
+	assert.Contains(t, stderr, `level=WARN msg="a declared index is missing;`)
+	assert.Contains(t, stderr, "index=users.example_index")
+}
+
+// missingIndex is the SQLite adapter with an index check that reports one
+// missing index, as the MongoDB adapter does for an index that only speeds
+// reads up.
+type missingIndex struct{ *sqliteAdapter.SQLiteAdapter }
+
+func (missingIndex) CheckIndexes(context.Context, []schema.Table) ([]string, error) {
+	return []string{"users.example_index"}, nil
+}
+
+// stderrOf runs f with os.Stderr set to a file, and returns what was
+// written there. No test in this package runs in parallel, so nothing else
+// writes to the file.
+func stderrOf(t *testing.T, f func()) string {
+	t.Helper()
+	file, err := os.CreateTemp(t.TempDir(), "stderr")
+	require.NoError(t, err)
+	saved := os.Stderr
+	os.Stderr = file
+	func() {
+		defer func() { os.Stderr = saved }()
+		f()
+	}()
+	require.NoError(t, file.Close())
+	out, err := os.ReadFile(file.Name())
+	require.NoError(t, err)
+	return string(out)
 }

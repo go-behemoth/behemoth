@@ -28,7 +28,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-A nil logger or metrics sink means none. A nil audit recorder means the default. See [Audit](#audit). `BootConfig.Telemetry` itself may be nil.
+A nil logger means none, except for the warnings of `Boot`, which then go to standard error. See [Boot summary](#boot-summary). A nil metrics sink means none. A nil audit recorder means the default. See [Audit](#audit). `BootConfig.Telemetry` itself may be nil, which is the same as passing nil for all three.
 
 ## Choose a logger
 
@@ -104,7 +104,15 @@ The client receives only `{"error": "internal server error"}` and the `X-Request
 
 When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), whether a key-value store is configured (`kv`), and whether `Boot` follows the secret source for new secrets (`secret_watch`). `secret_watch` is false for a source that can't report new secrets, such as `crypto.StaticSecretSource`: rotating the secret then needs a restart.
 
-It also warns about configurations that work but are probably not what you meant. One such case is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored.
+It also writes a warning at every start for each configuration that works but is probably not what you meant. One is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored. A setting that weakens a protection gets a warning too, such as `RouterConfig.Carrier.CookieInsecure`.
+
+Without a logger, `Boot` writes these warnings to standard error, one text line each, and drops the Info line:
+
+```
+time=2026-12-11T10:00:00.000Z level=WARN msg="RateLimitConfig.Timeout is not set; a rate-limit count waits up to the default before the rule's failure mode applies, so set a timeout measured against the counter storage" component=boot default=500ms
+```
+
+`Boot` has no logger when `BootConfig.Telemetry` or its `Logger` is nil, and when its logger is `telemetry.NoOpLogger`. Set a logger to send the warnings somewhere else.
 
 ### SQL statements
 

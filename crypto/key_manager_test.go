@@ -90,8 +90,9 @@ func TestNewDefaultKeyManager(t *testing.T) {
 }
 
 // A master secret has at least 32 bytes, in every version. MinSecretBytes
-// can raise that floor. A nonzero MinSecretBytes under 32, negative
-// included, is a configuration error, and the source is not loaded.
+// can raise that floor. An empty secret gets an error that says it is
+// empty. A nonzero MinSecretBytes under 32, negative included, is a
+// configuration error, and the source is not loaded.
 func TestNewDefaultKeyManager_SecretFloor(t *testing.T) {
 	source := func(size int) StaticSecretSource {
 		return StaticSecretSource{Secrets: map[int]string{1: hex.EncodeToString(bytes.Repeat([]byte{7}, size))}, Current: 1}
@@ -102,7 +103,8 @@ func TestNewDefaultKeyManager_SecretFloor(t *testing.T) {
 	}{
 		"32 bytes":             {0, 32, ""},
 		"31 bytes":             {0, 31, "KeyManager.Load: version 1 is 31 bytes, need >= 32"},
-		"an empty secret":      {0, 0, "KeyManager.Load: version 1 is 0 bytes, need >= 32"},
+		"an empty secret":      {0, 0, "KeyManager.Load: version 1 is empty"},
+		"empty, with a floor":  {64, 0, "KeyManager.Load: version 1 is empty"},
 		"a floor of 32":        {32, 32, ""},
 		"a raised floor":       {64, 64, ""},
 		"under a raised floor": {64, 63, "KeyManager.Load: version 1 is 63 bytes, need >= 64"},
@@ -131,14 +133,17 @@ func TestNewDefaultKeyManager_SecretFloor(t *testing.T) {
 
 // An update with a secret under the floor is refused whole, as at the
 // first load, and the key manager keeps its secrets and current version.
-// A raised floor holds for updates too.
+// A raised floor holds for updates too, and an empty secret gets the same
+// error as at the first load.
 func TestDefaultKeyManager_RefusesAShortSecretInAnUpdate(t *testing.T) {
 	secret := func(b byte, size int) string { return hex.EncodeToString(bytes.Repeat([]byte{b}, size)) }
 	for name, tc := range map[string]struct {
 		min, held, short int
+		want             string // the reason in the Error line
 	}{
-		"the default floor": {0, 32, 31},
-		"a raised floor":    {64, 64, 63},
+		"the default floor": {0, 32, 31, "version 2 is 31 bytes, need >= 32"},
+		"a raised floor":    {64, 64, 63, "version 2 is 63 bytes, need >= 64"},
+		"an empty secret":   {0, 32, 0, "version 2 is empty"},
 	} {
 		tel, rec := telemetrytest.New()
 		km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{MinSecretBytes: tc.min},
@@ -154,7 +159,7 @@ func TestDefaultKeyManager_RefusesAShortSecretInAnUpdate(t *testing.T) {
 		lines := rec.Logger.At(slog.LevelError)
 		if assert.Len(t, lines, 1, name) {
 			assert.Equal(t, "rejected invalid secret rotation update", lines[0].Message, name)
-			assert.Contains(t, fmt.Sprint(lines[0].Fields), fmt.Sprintf("version 2 is %d bytes, need >= %d", tc.short, tc.held), name)
+			assert.Contains(t, fmt.Sprint(lines[0].Fields), tc.want, name)
 		}
 	}
 }

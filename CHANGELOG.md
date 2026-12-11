@@ -97,6 +97,11 @@ Tags are never moved or deleted after they are pushed.
 - `core.FailClosed` refuses with an unavailable error of code `server_busy`, which a route answers with `503`. It used to refuse with `rate_limited` and `429`, the answer for a client over its limit, and the flow's failed point fired, so an outage of the counter storage was audited as failed sign-ins. The new refusal fires no failed point.
 - `RateLimitConfig.Rules` replaces `Limits` and `Disabled`. Write `Limits: map[string]core.Limit{name: limit}` as `Rules: map[string]core.RuleConfig{name: {Limit: limit}}`, and a name in `Disabled` as `name: {Disabled: true}` in `Rules`.
 - `engine.Boot` refuses an `http` `RouterConfig.BaseURL` under a cookie delivery unless `RouterConfig.Carrier.CookieInsecure` is set, `localhost` included. A browser drops a `Secure` cookie that arrives over plain HTTP, and Safari does on `localhost` too. A sign-in then seemed to work and left no session. For development over plain HTTP, set `CookieInsecure`.
+- Without a logger, `engine.Boot` writes its warnings to standard error, one text line each. They used to be dropped, so an application without a logger never saw, for example, that a rate-limit rule was set to fail open. `Boot` has no logger when `BootConfig.Telemetry` is nil, when its `Logger` is nil, and when its logger is `telemetry.NoOpLogger`. The other lines, `Boot`'s summary included, are still dropped. Set a logger to send the warnings somewhere else.
+
+### Removed
+
+- `behemoth.Environment`, `behemoth.EnvProduction`, `behemoth.EnvDev`, and `crypto.KeyManagerConfig.Environment`. Only the key manager read the field, and it changed nothing but an error message: the key manager refused an empty secret in every environment. Remove the field from your `KeyManagerConfig`. The error for an empty secret now says that it is empty, as in `version 1 is empty`.
 
 ### Fixed
 

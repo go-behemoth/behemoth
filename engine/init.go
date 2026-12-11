@@ -9,9 +9,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"maps"
 	"net"
 	"net/url"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -216,9 +219,12 @@ type BootConfig struct {
 	// KV is optional. nil = sessions and rate-limit counters use the database.
 	KV behemoth.KeyValueStorage
 
-	// Telemetry is optional. nil = no-op logger, audit recorder and metrics.
-	// Build it with telemetry.New; a nil field of a struct literal also
-	// becomes a no-op.
+	// Telemetry is optional. Build it with telemetry.New. A nil field of a
+	// struct literal is handled as New handles a nil argument. Without a
+	// logger, Boot writes its own Warn lines to standard error, and every
+	// other line is dropped. Without an audit recorder, Boot records audit
+	// events in the audit_log table. Without a metrics sink or a tracer,
+	// metrics and spans are dropped.
 	Telemetry *telemetry.Telemetry
 
 	// Hooks registers the application's own hook handlers, under the owner
@@ -320,6 +326,10 @@ type IndexChecker interface {
 // secrets. The work Boot starts, such as the secret watch, keeps ctx's
 // values but not its cancellation or its deadline: it runs until
 // [Instance.Close]. A Boot that fails calls Close itself before it returns.
+//
+// Boot logs a Warn line for each setting that weakens a protection or looks
+// like a mistake, at every start. Without a logger in cfg.Telemetry, it
+// writes these lines to standard error.
 func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootConfig) (_ *Instance, err error) {
 	if app == nil {
 		return nil, errs.NewConfigurationError("Boot", "Boot requires the result of Prepare", nil)
@@ -338,6 +348,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	kv := cfg.KV
 
 	tel := telemetry.OrDefault(cfg.Telemetry)
+	bootLog := bootLogger(tel, os.Stderr)
 	// Fail here instead of storing duplicates when the database has no way
 	// to refuse them: on MongoDB a missing unique index is silent.
 	if checker, ok := db.(IndexChecker); ok {
@@ -346,7 +357,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 			return nil, fmt.Errorf("database index check failed: %w", err)
 		}
 		for _, w := range warnings {
-			tel.Named("boot").Logger.Warn(ctx, "a declared index is missing; reads that use it scan the collection", behemoth.M{"index": w})
+			bootLog.Warn(ctx, "a declared index is missing; reads that use it scan the collection", behemoth.M{"index": w})
 		}
 	}
 	// Fail here when a deleted user's session could outlive the user: on
@@ -356,7 +367,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 			if !cfg.AllowUnenforcedForeignKeys {
 				return nil, fmt.Errorf("database foreign key check failed: %w", err)
 			}
-			tel.Named("boot").Logger.Warn(ctx, "foreign keys are not enforced; a session can outlive a user deleted while signing in", behemoth.M{"reason": err.Error()})
+			bootLog.Warn(ctx, "foreign keys are not enforced; a session can outlive a user deleted while signing in", behemoth.M{"reason": err.Error()})
 		}
 	}
 	if !tel.AuditConfigured() {
@@ -553,7 +564,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		}
 	}
 	watchable := cryptoSuite.Watchable()
-	logBootSummary(ctx, tel.Named("boot").Logger, order, len(router.Routes()), watchable, cfg)
+	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, cfg)
 	// Last, so that a Boot that fails has started no watch.
 	// A source that can't report new secrets doesn't get a new goroutine and
 	// its Watch would return immediately.
@@ -621,6 +632,20 @@ func checkCookieAgainstBaseURL(carrier httpapi.TokenCarrierConfig, baseURL strin
 		return fmt.Errorf("RouterConfig.Carrier.CookieDomain %q does not cover the host of RouterConfig.BaseURL %q, so a browser would drop the session cookie", carrier.CookieDomain, baseURL)
 	}
 	return nil
+}
+
+// bootLogger returns the logger Boot writes its own lines to: the logger of
+// Boot's telemetry (tel), named "boot". When tel has no logger, it returns
+// one that writes the Warn lines to w as text, and drops the Info line.
+// Boot passes standard error as w, so that a setting that weakens a
+// protection is reported even then.
+func bootLogger(tel *telemetry.Telemetry, w io.Writer) telemetry.Logger {
+	// telemetry.New, which OrDefault calls, sets NoOpLogger in place of a
+	// nil logger.
+	if _, none := tel.Logger.(telemetry.NoOpLogger); none {
+		return telemetry.New(telemetry.NewTextLogger(w, slog.LevelWarn), nil, nil).Named("boot").Logger
+	}
+	return tel.Named("boot").Logger
 }
 
 // logBootSummary writes one Info line describing what Boot built, and one

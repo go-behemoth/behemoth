@@ -38,6 +38,8 @@ This example is the smallest Behemoth application: email and password sign-up an
    go run .
    ```
 
+   At startup, it writes one warning: `RateLimitConfig.Timeout` is not set. The quick start keeps the default. Before you deploy, choose a timeout as [Hooks](../../docs/api/hooks.md#choose-what-happens-when-counting-fails) explains.
+
 4. In another terminal, sign up and sign in:
 
    ```bash

@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
@@ -166,8 +165,7 @@ func cryptoConfig() (crypto.Config, error) {
 	}
 
 	return crypto.Config{
-		Secrets:    crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1},
-		KeyManager: crypto.KeyManagerConfig{Environment: behemoth.EnvDev},
-		Password:   nil, // crypto.DefaultParams
+		Secrets:  crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1},
+		Password: nil, // crypto.DefaultParams
 	}, nil
 }
