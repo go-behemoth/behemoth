@@ -64,7 +64,7 @@ In priority order:
 ### How the service learns its plugins
 
 - *Each plugin registers a factory from `init()`,* through a blank import. A registry in a package variable is shared by every application in the process, parallel tests included. [`request_routing.md`](../http/request_routing.md) rejects it for the router adapters.
-- *Plugins loaded at runtime,* with Go's `plugin` package or as separate processes. The `plugin` package loads only a plugin built with the binary's exact toolchain and dependency versions, and runs only on Linux, macOS and FreeBSD. A separate process can't join the transaction a data hook writes in.
+- *Plugins loaded at runtime,* with Go's `plugin` package or as separate processes. The `plugin` package loads only a plugin built with the binary's exact toolchain and dependency versions, and runs only on Linux, macOS, and FreeBSD. A separate process can't join the transaction a data hook writes in.
 - *A list of factories that `main` builds.* A plugin that the official image doesn't ship then needs a custom build, whose list has one more entry.
 
 ## Decision
@@ -93,8 +93,8 @@ type FactoryInput struct {
 }
 ```
 
-- Every exported field of a first-party options struct has a `config` tag. `config:"-"` marks the four fields that only code sets: `ValidatePassword`, `ValidateEmail`, `CustomProviders` and `HTTPClient`.
-- `config.Decode` fills a struct from the `map[string]any` that a YAML, TOML or JSON library produces:
+- Every exported field of a first-party options struct has a `config` tag. `config:"-"` marks the four fields that only code sets: `ValidatePassword`, `ValidateEmail`, `CustomProviders`, and `HTTPClient`.
+- `config.Decode` fills a struct from the `map[string]any` that a YAML, TOML, or JSON library produces:
   - An unknown key fails.
   - A duration is text in Go's syntax, such as `15m` or `72h`. A number fails, since its unit would be a guess.
   - An integer field takes any whole number, and fails on a fraction or an overflow.
@@ -138,11 +138,11 @@ A list in `main` meets driver 4 without global state. Runtime loading would spar
 
 - **Gains:**
   - The service can build every first-party plugin from its file, and an operator who runs only these writes no Go.
-  - A wrong key, type or duration fails at start, with the key's path.
+  - A wrong key, type, or duration fails at start, with the key's path.
   - A mistake in a plugin's options shows at `BuildPlugins`, before `Boot`, so a check of the file needs no database.
   - A plugin from another module needs only tags and a `Factory`.
   - A library application keeps calling `New`, and sees no change.
-- **Accepted Costs and Risks:**
+- **Costs and risks:**
   - The file keys become a contract with operators, like the HTTP body keys, and renaming one breaks deployments. apidiff doesn't see tags, so the saved key lists are what catch a rename.
   - Behemoth maintains a decoder.
   - Each first-party options struct has one more exported method, and each plugin's checks are split between `Validate` and `Init`.

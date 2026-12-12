@@ -2,7 +2,6 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-22
-- **Deciders:** MastewalB
 - **Affects:** `core` (`SessionMeta`, `SessionManager.Promote`, the factor names), `core/hooks` (the checkpoint payload), `models` (`Session` and the `sessions` table), `identity` (`SessionRef`), `auth`, the email/password, magic link, phone number, OAuth, and two-factor plugins, and sign-in plugins written outside this repository
 
 ## Context and problem
@@ -57,7 +56,7 @@ Accept any second factor after any first factor.
 
 ## Decision
 
-We chose Option C. Factor names are plain strings in lowercase snake case. `core` names the six that Behemoth's plugins record, and another plugin may record a name of its own. The column holds the names separated by spaces, in the order they were proved.
+Chosen - Option C. Factor names are plain strings in lowercase snake case. `core` names the six that Behemoth's plugins record, and another plugin may record a name of its own. The column holds the names separated by spaces, in the order they were proved.
 
 ## Rationale
 
@@ -68,7 +67,7 @@ Option D gives up the property that a second factor exists for. Option B can't e
 - **Gains:**
   - The channel rule compares names that the caller already carries, without a read.
   - A session says how it was authenticated, for a list of the user's sessions, for the audit log, and later for an `amr` claim.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - The column is new on a core table, and the new version writes it, so an application migrates before it deploys. M9 in `docs/ongoing.md` describes the same order for a new table.
   - Every sign-in plugin passes its factor, plugins outside this repository included. One that doesn't records no factor.
   - The names become a contract once shipped: stored sessions and an application's checks hold them.
@@ -76,9 +75,9 @@ Option D gives up the property that a second factor exists for. Option B can't e
 
 ## Invariants
 
-- **Every sign-in flow passes the factor it checked, in the checkpoint payload and in `SessionMeta`.** A flow that skips it lets a second factor repeat its channel.
-- **A factor name means one channel, whichever plugin records it.** `email` is control of a mailbox, and `sms` is control of a phone number by text message. If two plugins used one name for two channels, the rule would exclude the wrong method.
-- **Factors are appended, never removed or rewritten.** A session's list is the history of its proofs.
+- Every sign-in flow passes the factor it checked, in the checkpoint payload and in `SessionMeta`. A flow that skips it lets a second factor repeat its channel.
+- A factor name means one channel, whichever plugin records it. `email` is control of a mailbox, and `sms` is control of a phone number by text message. If two plugins used one name for two channels, the rule would exclude the wrong method.
+- Factors are appended, never removed or rewritten. A session's list is the history of its proofs.
 
 ## Revisit when
 

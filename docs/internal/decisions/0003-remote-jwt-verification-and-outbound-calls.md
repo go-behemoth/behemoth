@@ -2,16 +2,15 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-14
-- **Deciders:** MastewalB
 - **Affects:** `crypto`, `types/cryptotypes` (`KeySet`, `ExternalKeySet`), `outbound` (new), `keysource` (new), `types` (`AuthContext`), `types/init` (`Boot`, `BootConfig`), `telemetry`, `plugins/oauth`
 
 ## Context and problem
 
-Two pieces of work meet here.
+This record covers two pieces of work: verifying JWTs that someone else signed, and calling other services.
 
-**Verifying JWTs that someone else signed.** `plugins/oauth/oidc.go` checks a provider's ID tokens. It turns JWKs into keys, fetches and caches the provider's key set with a limit on refetches, and checks the signature and the registered claims against an allowlist of algorithms. `crypto/jwt.go` does the same for Behemoth's external tokens, against the key set derived from the master secret (ADR-0002). Algorithm pinning, key lookup and claim checks exist twice. A third user is coming: a service, or an SDK, that verifies Behemoth's session tokens with the published key set (`docs/api/session-tokens.md`).
+For verification, `plugins/oauth/oidc.go` checks a provider's ID tokens. It turns JWKs into keys, fetches and caches the provider's key set with a limit on refetches, and checks the signature and the registered claims against an allowlist of algorithms. `crypto/jwt.go` does the same for Behemoth's external tokens, against the key set derived from the master secret (ADR-0002). Algorithm pinning, key lookup and claim checks exist twice. A third user is coming: a service, or an SDK, that verifies Behemoth's session tokens with the published key set (`docs/api/session-tokens.md`).
 
-**Calling other services.** The OAuth plugin is the only code that makes outbound calls today. It has its own rules for them: a timeout, no redirects, a cap on the answer, and a user agent (`plugins/oauth/protocol.go`). More callers are planned: hook callouts and a mail sender that posts to a URL (`service_ready_components.md`), and the key set fetch above. Nothing gives them the same rules, and no outbound call shows in a trace.
+For calls to other services, the OAuth plugin is the only code that makes outbound calls today. It has its own rules for them: a timeout, no redirects, a cap on the answer, and a user agent (`plugins/oauth/protocol.go`). More callers are planned: hook callouts and a mail sender that posts to a URL (`service_ready_components.md`), and the key set fetch above. Nothing gives them the same rules, and no outbound call shows in a trace.
 
 An earlier proposal moved the remote key set into `crypto`, with an `*http.Client` passed in. `crypto` would then call the network, and its key sets would assume HTTP.
 
@@ -53,7 +52,7 @@ One `Client` with HTTP and gRPC implementations, used for every outbound call.
 
 ## Decision
 
-We chose Option C.
+Chosen - Option C.
 
 | Layer | Owns | Network |
 | --- | --- | --- |
@@ -88,19 +87,19 @@ func CheckURL(raw string) error
 
 This refines ADR-0002: `ExternalKeySet` becomes a `KeySet` that also signs, so that a key set that can only verify, such as a provider's, implements `KeySet` alone.
 
-The questions this raised are settled as follows:
+The related questions are settled as follows:
 
-- **The sources are in package `keysource`,** which imports `crypto` and `outbound`. `outbound` stays free of key formats, and `crypto` of network calls. `docs/internal/crypto/key_sets.md` has the options.
-- **The package is `outbound`.** `transport` already names the managers' package and `TokenTransport` (`docs/ongoing.md`, "The session manager also carries the token over HTTP").
-- **`AuthContext.HTTPClient` is the shared client.** `Boot` builds it from `BootConfig.Outbound`. A plugin uses it unless an option of the plugin replaces it.
-- **An address guard is not built yet.** It would refuse private, loopback, and link-local addresses for URLs that come from a configuration file, and it comes with the standalone service. `outbound.Options` says where it goes.
-- **Outbound calls are traced from the first version**: one span per call, `behemoth.outbound.request`, with the method, the host, and the status. The telemetry is a parameter of `NewClient`, not an option, and `Boot` passes its own.
+- The sources are in package `keysource`, which imports `crypto` and `outbound`. `outbound` stays free of key formats, and `crypto` of network calls. `docs/internal/crypto/key_sets.md` has the options.
+- The package is `outbound`. `transport` already names the managers' package and `TokenTransport` (`docs/ongoing.md`, "The session manager also carries the token over HTTP").
+- `AuthContext.HTTPClient` is the shared client. `Boot` builds it from `BootConfig.Outbound`. A plugin uses it unless an option of the plugin replaces it.
+- An address guard is not built yet. It would refuse private, loopback, and link-local addresses for URLs that come from a configuration file, and it comes with the standalone service. `outbound.Options` says where it goes.
+- Outbound calls are traced from the first version: one span per call, `behemoth.outbound.request`, with the method, the host, and the status. The telemetry is a parameter of `NewClient`, not an option, and `Boot` passes its own.
 
 ## Rationale
 
 Option C meets drivers 1 to 3 by keeping the parts apart that change for different reasons: the checks change with the JWT specifications, the caching with rotation policy, and the sources with where keys live. Option B meets driver 1 and loses 2 and 3. Option A loses 1, which matters most: verification is where a mistake turns into a forged sign-in.
 
-Driver 4 is met by one constructor and not by a wrapper type. The client is a plain `*http.Client`, so anything that takes one works with it, a cloud SDK included. Option D loses driver 5, and gains nothing a caller needs.
+One constructor meets driver 4, without a wrapper type. The client is a plain `*http.Client`, so anything that takes one works with it, a cloud SDK included. Option D loses driver 5, and gains nothing a caller needs.
 
 ## Consequences
 
@@ -108,7 +107,7 @@ Driver 4 is met by one constructor and not by a wrapper type. The client is a pl
   - one verifier, used by the OAuth plugin, by Behemoth's external tokens, and by a future SDK;
   - key caching tested without a network;
   - every outbound call with a timeout, no redirects, a bounded answer, a user agent, and a span.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - `KeySource` and `outbound` are two more things to learn;
   - the shared client does not retry, so a caller that needs retries writes them for its own calls;
   - the default transport takes the proxy from the environment, as Go's does, which `service_ready_components.md` asks core not to do ("Core reads no environment, file or flag"). `docs/internal/http/outbound.md` has the reasoning.
@@ -120,11 +119,11 @@ Driver 4 is met by one constructor and not by a wrapper type. The client is a pl
 
 ## Invariants
 
-- **`crypto` makes no outbound call.** A key set that needs the network gets its keys from a source.
-- **A source's error is a failure of the system.** A token whose `kid` the set lacks even after a refetch is a refused token (`CategoryToken`).
-- **A token's algorithm comes from its key.** For a key that names none, it comes from the caller's allowlist, and has to fit the key's type. It never comes from the token's header alone.
-- **The shared client follows no redirect unless its options say so, and never retries.** An authorization code works once, and a redirect could take a client secret elsewhere.
-- **The client is a plain `*http.Client`.** No interface wraps it.
+- `crypto` makes no outbound call. A key set that needs the network gets its keys from a source.
+- A source's error is a failure of the system. A token whose `kid` the set lacks even after a refetch is a refused token (`CategoryToken`).
+- A token's algorithm comes from its key. For a key that names none, it comes from the caller's allowlist, and has to fit the key's type. It never comes from the token's header alone.
+- The shared client follows no redirect unless its options say so, and never retries. An authorization code works once, and a redirect could take a client secret elsewhere.
+- The client is a plain `*http.Client`. No interface wraps it.
 
 ## Revisit when
 

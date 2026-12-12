@@ -102,8 +102,8 @@ One mode for errors and timeouts keeps a rule's failure handling to one setting.
   - A failed or slow store no longer turns the limits off unless the application chose that, and a flood that exhausts the table's counter is refused.
   - A request waits at most the rule's timeout for each count.
   - An outage shows as `503`s and Warn lines, with no failed point and no audit event.
-  - Each rule can have its own limit, mode and timeout, set by name with data.
-- **Costs and risks we accepted:**
+  - Each rule can have its own limit, mode, and timeout, set by name with data.
+- **Costs and risks:**
   - Removing `Limits` and `Disabled` breaks applications that set them.
   - Applications that set `FailClosed` in v0.2.0 get `503 server_busy` in place of `429 rate_limited`. Applications that kept the default now fail closed.
   - A deployment whose counter store doesn't work refuses every request a rule covers, from the first one, and Boot doesn't detect it. Before, it ran without limits.

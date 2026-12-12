@@ -1,15 +1,14 @@
 # 0006. Require a declared permission in every self-service flow and admin operation
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-19
-- **Deciders:** MastewalB
 - **Affects:** `core` (`Access`, `PermissionCatalog`, `PluginInitContext`), `identity` (the grant), `engine` (`Boot`), every plugin with a self-service flow or an admin operation, and plugins written outside this repository
 
 ## Context and problem
 
 [`../plans/caller.md`](../plans/caller.md) gives a flow `Access`, through which it requires what it needs of its caller: a user, a fresh session, or a privileged caller. Today every caller that gets past "is there a user" holds all of that user's rights, because a session is the only credential.
 
-That will change. A personal API key, or an agent that acts for a user with an OAuth access token, holds part of a user's rights. On that day each self-service flow has to answer whether this caller may run it, and each admin operation has to answer whether this principal may.
+Partial grants will change that. A personal API key, or an agent that acts for a user with an OAuth access token, holds part of a user's rights. Each self-service flow then has to answer whether this caller may run it, and each admin operation has to answer whether this principal may.
 
 Plugins are written against `Access` from its first release, including plugins outside this repository. Whatever a require call says when it is written is what that plugin says when partial grants arrive.
 
@@ -60,19 +59,19 @@ A grant lists hook points, such as `auth.emailChange.beforeRequest`.
 
 ## Decision
 
-We chose Option C, with these parts:
+Chosen - Option C, with these rules:
 
-- **A name is `resource:action` in lowercase snake case,** such as `email:change` or `session_token:issue`. That is the usual form of an OAuth scope, so a name can become a scope without a translation.
-- **One name stands for one action that a user would grant on its own.** A scope that a user consents to can later bundle several names.
-- **Self and admin permissions are separate sets,** and each require method accepts one kind only.
-- **The zero grant holds nothing.** The authenticator gives a session every self permission, and a system caller holds every permission.
-- **Freshness is required at the call site,** with `RequireFreshUser`, and not in the declaration.
+- A name is `resource:action` in lowercase snake case, such as `email:change` or `session_token:issue`. That is the usual form of an OAuth scope, so a name can become a scope without a translation.
+- One name stands for one action that a user would grant on its own. A scope that a user consents to can later bundle several names.
+- Self and admin permissions are separate sets, and each require method accepts one kind only.
+- The zero grant holds nothing. The authenticator gives a session every self permission, and a system caller holds every permission.
+- Freshness is required at the call site, with `RequireFreshUser`, and not in the declaration.
 
 ## Rationale
 
 Driver 1 rules out Option A, and driver 3 rules out Option B. Option D ties stored grants to the names of hook points, which name phases of an implementation and change with it, and it can't give two flows one grant.
 
-Option C costs a declaration per flow, which driver 6 accepts, and the commitment of naming early. That commitment is the reason to name now. Once partial grants exist, grants store the names, so the names are cheapest to choose while there are few of them and nothing stores them.
+Option C costs a declaration per flow, which driver 6 accepts, and a commitment to names before anything grants them partially. Naming now is still the safer choice: once partial grants exist, grants store the names, so the names are cheapest to choose while there are few of them and nothing stores them.
 
 Separate sets for self and admin permissions meet driver 4 by construction. Without them, an agent granted `email:change` on its user's account could pass an admin operation that also required `email:change`, and change any user's email.
 
@@ -84,7 +83,7 @@ Freshness stays at the call site so that a reader of the flow sees it. Policy in
   - A plugin written today is safe when partial grants arrive, without a change.
   - A missing declaration fails the first test that runs the flow.
   - The catalog lists every permission with its owner and description, for documentation and consent screens.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - Each self-service flow and admin operation declares a permission, and plugin authors learn one more catalog.
   - A name, once shipped, is a public contract.
   - Until partial grants exist, every caller that gets past "is there a user" holds every self permission, so the check refuses nobody yet.
@@ -92,10 +91,10 @@ Freshness stays at the call site so that a reader of the flow sees it. Policy in
 
 ## Invariants
 
-- **Every self-service flow requires a declared self permission, and every admin operation a declared admin permission.** A flow that skips the requirement grants a delegated caller everything once partial grants exist.
-- **A self permission never satisfies `RequireAdmin`, and an admin permission never satisfies `RequireUser`.** If one does, a grant on one's own account reaches every account.
-- **The zero grant holds nothing.** If it holds anything, a caller that nobody set up holds it.
-- **A shipped name doesn't change.** Grants store names, so a renamed permission silently revokes what was granted under the old name.
+- Every self-service flow requires a declared self permission, and every admin operation a declared admin permission. A flow that skips the requirement grants a delegated caller everything once partial grants exist.
+- A self permission never satisfies `RequireAdmin`, and an admin permission never satisfies `RequireUser`. If one does, a grant on one's own account reaches every account.
+- The zero grant holds nothing. If it holds anything, a caller that nobody set up holds it.
+- A shipped name doesn't change. Grants store names, so a renamed permission silently revokes what was granted under the old name.
 
 ## Revisit when
 

@@ -1,6 +1,6 @@
 # 0014. Report a revoke whose session cache write fails, and cap how long a session stays cached
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-12
 - **Affects:** `core` (`SessionConfig`), `auth` (`DefaultSessionManager`), `engine` (Boot's checks and warnings), the routes and flows that revoke sessions, and every application with a session cache, through the new default
 

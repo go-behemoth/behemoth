@@ -2,7 +2,6 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-22
-- **Deciders:** MastewalB
 - **Affects:** `core` (`SessionManager.Promote`), `auth` (`DefaultSessionManager`), the two-factor plugin, and any plugin that promotes a session
 
 ## Context and problem
@@ -11,8 +10,8 @@ A sign-in that needs a second factor creates a pending session and hands its tok
 
 Keeping the token causes two problems:
 
-- **The client's copy falls out of step.** Under the cookie deliveries the cookie was set to expire with the pending session, 10 minutes after the sign-in. A browser drops it then, although the session now lasts days. Setting the cookie again needs the raw token. The flow that verifies the second factor never sees it: the flow learns the session from the caller (`identity.SessionRef`), which holds no secret. Only the HTTP handler could read the token from the request, so the fix would live in the wrapper, which [`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md) asks to avoid.
-- **The token outlives a change of privilege.** A pending token is handed out before the user is fully authenticated, and it passes through places an active token avoids: a script that read a body delivery, a log of the challenge requests. The OWASP Session Management Cheat Sheet asks for a new session id after any change of privilege level. With the token kept, whoever copied the pending token holds the active session as soon as the user passes the second factor.
+- The client's copy falls out of step. Under the cookie deliveries the cookie was set to expire with the pending session, 10 minutes after the sign-in. A browser drops it then, although the session now lasts days. Setting the cookie again needs the raw token. The flow that verifies the second factor never sees it: the flow learns the session from the caller (`identity.SessionRef`), which holds no secret. Only the HTTP handler could read the token from the request, so the fix would live in the wrapper, which [`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md) asks to avoid.
+- The token outlives a change of privilege. A pending token is handed out before the user is fully authenticated, and it passes through places an active token avoids: a script that read a body delivery, a log of the challenge requests. The OWASP Session Management Cheat Sheet asks for a new session id after any change of privilege level. With the token kept, whoever copied the pending token holds the active session as soon as the user passes the second factor.
 
 ## Decision drivers
 
@@ -51,7 +50,7 @@ The verify flow calls `Create` for an active session and revokes the pending one
 
 ## Decision
 
-We chose Option B. `Promote` also records the second factor ([ADR-0009](0009-recording-the-factors-of-a-session.md)), and its write is guarded on the pending state, so of two promotions of one session, one succeeds.
+Chosen - Option B. `Promote` also records the second factor ([ADR-0009](0009-recording-the-factors-of-a-session.md)), and its write is guarded on the pending state, so of two promotions of one session, one succeeds.
 
 ## Rationale
 
@@ -62,7 +61,7 @@ Option A leaves open the window that driver 1 is about, and puts part of the ope
 - **Gains:**
   - A pending token stops working when its session becomes active.
   - The verify flow's result is a sign-in result, so every transport delivers it the way it delivers a sign-in.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - `Promote` returns a raw token, and its callers change. Today they are tests only.
   - A client takes the token from the answer to the second factor, as it takes one from a sign-in. A client that keeps the pending token gets `session_invalid`.
   - The session cache drops the entry under the old lookup hash, and stores the session under the new one.
@@ -70,8 +69,8 @@ Option A leaves open the window that driver 1 is about, and puts part of the ope
 
 ## Invariants
 
-- **A session's token changes when the session becomes active.** If it doesn't, a pending token copied before the second factor authenticates the active session.
-- **The new token and the new state are written together, in one guarded write.** If they were two writes, a request between them would find an active session under the old token.
+- A session's token changes when the session becomes active. If it doesn't, a pending token copied before the second factor authenticates the active session.
+- The new token and the new state are written together, in one guarded write. If they were two writes, a request between them would find an active session under the old token.
 
 ## Revisit when
 

@@ -2,7 +2,6 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-28
-- **Deciders:** MastewalB
 - **Affects:** `models` (`Session`, the `sessions` table), `store` (session updates), `auth` (`DefaultSessionManager`), `core` (a new optional capability of `KeyValueStorage`), `storage/adapters/redis`
 
 ## Context and problem
@@ -58,9 +57,9 @@ Both races are reproduced in `tests/store/managers_test.go`. `TestSessionRevoked
 
 The same order of events (read a copy, the row changes, the entry is deleted, the old copy is written) occurs in three more places:
 
-- **A user is deleted.** `Store.DeleteUser` removes the user's sessions. The data hooks call `Evict` inside the transaction, and `Discard` after the commit, and both delete the entries (`dispatch/datahooks.go`). A `Get` that read the row before the delete committed, and writes to the cache after `Discard`, leaves a session in the cache whose row no longer exists.
-- **A session is promoted.** `Promote` deletes the entry under the pending token. A `Get` of the pending token that read the row before the promotion can put the pending copy back. `Promote`'s guarded write keeps that copy from being promoted again, so this is minor, but the pending token validates as pending for longer than [ADR-0008](0008-renewing-the-session-token-on-promotion.md) intends.
-- **A session is extended.** A `Get` that read the row before a `Touch` can overwrite the extended copy with the earlier expiry. That is not a security problem. The cache then expires a session that the row says is still valid.
+- A user is deleted. `Store.DeleteUser` removes the user's sessions. The data hooks call `Evict` inside the transaction, and `Discard` after the commit, and both delete the entries (`dispatch/datahooks.go`). A `Get` that read the row before the delete committed, and writes to the cache after `Discard`, leaves a session in the cache whose row no longer exists.
+- A session is promoted. `Promote` deletes the entry under the pending token. A `Get` of the pending token that read the row before the promotion can put the pending copy back. `Promote`'s guarded write keeps that copy from being promoted again, so this is minor, but the pending token validates as pending for longer than [ADR-0008](0008-renewing-the-session-token-on-promotion.md) intends.
+- A session is extended. A `Get` that read the row before a `Touch` can overwrite the extended copy with the earlier expiry. That is not a security problem. The cache then expires a session that the row says is still valid.
 
 ### Constraints
 
@@ -150,7 +149,7 @@ Add an integer `version` to the session row. Every update of the row increments 
 
 ## Decision
 
-We chose option H. A KV without the new capability falls back to option B, a short cap on the lifetime of each entry.
+Chosen - option H. A KV without the new capability falls back to option B, a short cap on the lifetime of each entry.
 
 ### The version
 
@@ -216,7 +215,7 @@ A delete forgets the version, and after it any older copy counts as newer than n
 | `Evict`, in the delete's transaction | `Delete` | `Delete`, unchanged |
 | `Discard`, after the commit | `Delete` | a "gone" value at the largest version |
 
-A cached revoked row is safe: `get` already refuses a revoked session, from the cache as from the database. It also saves the database read for a revoked token that clients keep sending. The comment in `revokeModel` that calls a delete the one correct choice reverses: a delete is now the wrong one.
+A cached revoked row is safe: `get` already refuses a revoked session, from the cache as from the database. It also saves the database read for a revoked token that clients keep sending. The comment in `revokeModel` that calls a delete the one correct choice no longer holds: with versions, a delete is the wrong one.
 
 A "gone" value is a fixed value that `fetchByLookupHash` reads as NotFound. Deletion is final, so the gone value of a deleted session takes the largest version, which nothing can replace. A promotion moves the session to a new token, so the gone value under the pending token takes the promoted row's version.
 
@@ -267,13 +266,13 @@ When the KV doesn't implement `VersionedCache`, the manager keeps today's `Set` 
 
 Option H is the only one that meets drivers 1 and 2 together. The others lose for these reasons:
 
-- **Option A** accepts a gap that driver 1 rules out, and the gap appears when an administrator relies on a revoke most, during an incident.
-- **Option B** bounds the races and doesn't close them. It stays as the fallback for a KV without the capability, because it needs nothing from the KV.
-- **Option C** moves the window and doesn't close it.
-- **Option D** closes race 1 and leaves race 2 open, or trades it for a three-way race. It also doesn't fix the expiry race. It needs a new capability as option H does, and gives less for it.
-- **Option E** depends on timing and starts work that can't be stopped, which driver 6 rules out.
-- **Option F** costs two more round trips on every miss and every extension, and it reopens the race when a lock expires during a pause.
-- **Option G** is option H with a clock in place of a counter, and the clocks of several replicas don't agree (driver 2).
+- Option A accepts a gap that driver 1 rules out, and the gap appears when an administrator relies on a revoke most, during an incident.
+- Option B bounds the races and doesn't close them. It stays as the fallback for a KV without the capability, because it needs nothing from the KV.
+- Option C moves the window and doesn't close it.
+- Option D closes race 1 and leaves race 2 open, or trades it for a three-way race. It also doesn't fix the expiry race. It needs a new capability as option H does, and gives less for it.
+- Option E depends on timing and starts work that can't be stopped, which driver 6 rules out.
+- Option F costs two more round trips on every miss and every extension, and it reopens the race when a lock expires during a pause.
+- Option G is option H with a clock in place of a counter, and the clocks of several replicas don't agree (driver 2).
 
 Option H puts the order where it already exists. The database serializes the writes to a row, and the guard records that order in the row. The KV keeps the order with one comparison. A hit still costs no database statement (driver 3), and the guard is a feature that every adapter has (driver 4).
 
@@ -284,7 +283,7 @@ Option H puts the order where it already exists. The database serializes the wri
   - The expiry in the cache never moves backward.
   - Concurrent updates of one session row are detected. Today a `Touch` can extend a row that a revoke has just ended.
   - A revoked token that clients keep sending is refused from the cache, without a database read.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - The `sessions` table gains a column, and applications run a migration. The new code needs the column, so the migration runs before the deploy.
   - `Store.UpdateSession` and `Store.UpdateSessionIn` are removed, which breaks code that calls them. `UpdateSessionAt` takes the version the caller read.
   - During a rolling deploy, old replicas update rows without the guard and delete entries. Until the last old replica stops, the guarantees are today's.
@@ -300,11 +299,11 @@ Option H puts the order where it already exists. The database serializes the wri
 
 ## Invariants
 
-- **Every update of a session row increments its version, in the guarded write itself.** A write that skips it leaves its change at the version of the copy before it. The KV then refuses to cache the change, or keeps an older copy at the same version.
-- **A cached copy's version is the version of the contents it holds.** The two are read from the row together. A copy that pairs new contents with an old version, or the reverse, makes the KV keep the wrong one.
-- **While the capability is in use, only `Evict` deletes a session's cache entry, and `Discard` follows it with a gone value after the commit.** Ending a session writes a newer value. A delete forgets the version, and an older copy written after it wins, so a new delete anywhere else reopens the race. After `Evict`'s delete, an older copy can win only until `Discard` writes the gone value.
-- **An entry that ends a session outlives every older copy that could still be valid.** If it expires first, an older copy written later finds the key empty and goes in.
-- **`expires_at` only moves forward between versions under one lookup hash.** The TTLs of a revoked row and of the gone value under a pending token depend on it. A future write that shortens a session's life must give those entries a TTL of their own.
+- Every update of a session row increments its version, in the guarded write itself. A write that skips it leaves its change at the version of the copy before it. The KV then refuses to cache the change, or keeps an older copy at the same version.
+- A cached copy's version is the version of the contents it holds. The two are read from the row together. A copy that pairs new contents with an old version, or the reverse, makes the KV keep the wrong one.
+- While the capability is in use, only `Evict` deletes a session's cache entry, and `Discard` follows it with a gone value after the commit. Ending a session writes a newer value. A delete forgets the version, and an older copy written after it wins, so a new delete anywhere else reopens the race. After `Evict`'s delete, an older copy can win only until `Discard` writes the gone value.
+- An entry that ends a session outlives every older copy that could still be valid. If it expires first, an older copy written later finds the key empty and goes in.
+- `expires_at` only moves forward between versions under one lookup hash. The TTLs of a revoked row and of the gone value under a pending token depend on it. A future write that shortens a session's life must give those entries a TTL of their own.
 
 ## Revisit when
 

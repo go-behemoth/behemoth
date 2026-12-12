@@ -2,7 +2,6 @@
 
 - **Status:** Accepted
 - **Date:** 2026-10-24
-- **Deciders:** MastewalB
 - **Affects:** `crypto` (`PasswordHasher`, `Argon2idHasher`, `Config`), `errs` (a new category), `httpapi` (its status and log level), `telemetry` (two metrics), the email/password plugin, and applications that implement `PasswordHasher` themselves
 
 ## Context and problem
@@ -74,11 +73,11 @@ The same, with a semaphore of `MaxConcurrent` slots, one per hash.
 
 ## Decision
 
-We chose Option E, weighted by memory. The setting stays a count, `MaxConcurrent`, of hashes made with the hasher's own params. A verify of a stored hash made with more memory takes more than one slot's share, capped at the whole room. `MaxConcurrent` defaults to `GOMAXPROCS` at construction, and `MaxWait` to two seconds.
+Chosen - Option E, weighted by memory. The setting stays a count, `MaxConcurrent`, of hashes made with the hasher's own params. A verify of a stored hash made with more memory takes more than one slot's share, capped at the whole room. `MaxConcurrent` defaults to `GOMAXPROCS` at construction, and `MaxWait` to two seconds.
 
 ## Rationale
 
-Only Options C, D and E bound the number in flight, which driver 1 needs, and Option C fails driver 2 as soon as a second plugin hashes. Option D protects nothing that is shared: each replica runs out of its own memory. Option E covers every caller of the hasher in one place, costs one `TryAcquire` on a call that finds room, and its setting is two plain values.
+Only Options C, D, and E bound the number in flight, which driver 1 needs, and Option C fails driver 2 as soon as a second plugin hashes. Option D protects nothing that is shared: each replica runs out of its own memory. Option E covers every caller of the hasher in one place, costs one `TryAcquire` on a call that finds room, and its setting is two plain values.
 
 Weighting by memory keeps driver 1 true while old hashes remain, at the cost of the dependency. A count is what an operator reasons in: it maps to CPUs, and throughput gains little beyond them (41 hashes a second with 4 in flight, 68 with 24, on a 24-thread machine).
 
@@ -89,7 +88,7 @@ For driver 3, the decoy hash of an unknown email returns the hasher's error, as 
 ## Consequences
 
 - **Gains:** The memory held by hashes stays within `MaxConcurrent × Params.Memory` in each process. A burst queues, and what doesn't fit in `MaxWait` gets `503` with `Retry-After` before the process runs out of memory. Every caller of the hasher is traced under its own span.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - `PasswordHasher` takes a context, which breaks implementations outside this repository. `crypto.Config` has no field for another hasher, so only code that builds `Services` itself is affected.
   - A new category, `errs.CategoryUnavailable`, and a code, `server_busy`. A client sees a `503` it did not see before. The router logs it at Warn, and spans don't fail on it.
   - The bound sheds load, and is not fair. Requests from an attacker's many addresses can fill it, and real users then get `503`. The process stays up.

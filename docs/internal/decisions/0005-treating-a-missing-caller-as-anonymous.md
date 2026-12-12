@@ -1,8 +1,7 @@
 # 0005. Treat a call without a caller as anonymous
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-19
-- **Deciders:** MastewalB
 - **Affects:** `identity` (new), `core` (`Access`), `engine` (the audit event builder), `telemetry` (`NormalizeAuditEvent`), the admin operations (`emailpassword.SetPassword`, `username.SetUsername`, `phonenumber.SetPhoneNumber`, `phonenumber.AddNumber`), and every application that calls a flow from code
 
 ## Context and problem
@@ -15,7 +14,7 @@ Today the answer is implicit, and it favors trust:
 - The admin operations, such as `SetPassword(ctx, userID, password)`, check nothing. A caller from code vouches for the request itself.
 - Code that treats calls from code in the process differently tests `hctx.Request == nil`, as the audit event builder does.
 
-Code in the process holds the store, so it can do anything the store can. The question is not whether to trust it. The question is what happens when code that should have set a caller didn't.
+Code in the process holds the store, so it can do anything the store can, and this record doesn't question that trust. It decides what happens when code that should have set a caller didn't.
 
 ## Decision drivers
 
@@ -63,7 +62,7 @@ A missing caller is the system for a call from code in the process, and anonymou
 
 ## Decision
 
-We chose Option B.
+Chosen - Option B.
 
 ## Rationale
 
@@ -79,7 +78,7 @@ The rest of the design relies on the same property. The zero `Caller` and the ze
   - A forgotten caller fails closed in every flow and every hook.
   - An application's own transport is as safe as Behemoth's own, without its author knowing a rule.
   - The audit log names each job, such as `System("purge-sessions")`, instead of one anonymous system.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - Jobs, CLI commands, examples, and tests that run flows add a caller. Until they do, their audit events say anonymous.
   - Admin operations called from code without a system caller are refused. That changes applications that call `SetPassword`, `SetUsername`, `SetPhoneNumber`, or `AddNumber` today.
   - The audit actor of code in the process changes from the system to anonymous, or to the job's name, so a query that filters on the system actor type returns fewer rows.
@@ -87,10 +86,10 @@ The rest of the design relies on the same property. The zero `Caller` and the ze
 
 ## Invariants
 
-- **The zero `Caller` has no principal and holds no permission, and `CallerFrom` returns it for a context without a caller.** If the zero value grants anything, a forgotten caller grants it.
-- **Only the authenticator and `System` build a caller with a principal.** If other code can, every guarantee depends on that code getting it right.
-- **No flow or hook handler relaxes a check for a missing caller.** A check that relaxes for code in the process tests for a system principal. If it tests for a missing caller, Option A's failure comes back for that check.
-- **A transport never builds a system caller.** It builds its caller through the authenticator, which builds users, services, and anonymous callers. If a transport builds a system caller, a request from outside runs with the system's privileges.
+- The zero `Caller` has no principal and holds no permission, and `CallerFrom` returns it for a context without a caller. If the zero value grants anything, a forgotten caller grants it.
+- Only the authenticator and `System` build a caller with a principal. If other code can, every guarantee depends on that code getting it right.
+- No flow or hook handler relaxes a check for a missing caller. A check that relaxes for code in the process tests for a system principal. If it tests for a missing caller, Option A's failure comes back for that check.
+- A transport never builds a system caller. It builds its caller through the authenticator, which builds users, services, and anonymous callers. If a transport builds a system caller, a request from outside runs with the system's privileges.
 
 ## Revisit when
 

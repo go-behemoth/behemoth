@@ -1,8 +1,7 @@
 # 0007. Lay out the packages in layers, with the plugin contracts in `core`
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-19
-- **Deciders:** MastewalB
 - **Affects:** `types` (becomes `core`), `types/init` (becomes `engine`), `types/cryptotypes`, `types/hooks`, `types/schema`, `types/ratelimit`, `crypto`, `errors` (becomes `errs`), `transport` (becomes `auth`), `migration/core` (becomes `migration`), every plugin, the framework and storage adapters, the examples, and the tests
 
 ## Context and problem
@@ -19,8 +18,8 @@ Three package names need an import alias wherever Behemoth imports them:
 
 Two forces shape any layout:
 
-- **The plugin contracts form a hub.** `AuthContext` holds every service: the store, the managers, the dispatcher, the rate limiter, and the mailer. `HookContext` holds the `AuthContext` and the store's transaction. Hook rate-limit rules take a `HookContext`. Whatever package holds `AuthContext` refers to every service contract, and sits above `store`.
-- **The store sits below the contracts.** `HookContext.Tx` is a `*store.Store`, so in any layout the store can't import the package that holds `HookContext`. What the store needs from a contract either lives below the store, or is an interface the store declares itself.
+- The plugin contracts form a hub. `AuthContext` holds every service: the store, the managers, the dispatcher, the rate limiter, and the mailer. `HookContext` holds the `AuthContext` and the store's transaction. Hook rate-limit rules take a `HookContext`. Whatever package holds `AuthContext` refers to every service contract, and sits above `store`.
+- The store sits below the contracts. `HookContext.Tx` is a `*store.Store`, so in any layout the store can't import the package that holds `HookContext`. What the store needs from a contract either lives below the store, or is an interface the store declares itself.
 
 The caller plan adds a third: the caller's types must sit below `telemetry` ([`../plans/caller.md`](../plans/caller.md)).
 
@@ -79,15 +78,15 @@ The hub stays together in one package, `core`, above the store. What the store a
 
 ## Decision
 
-We chose Option E, with these names:
+Chosen - Option E, with these names:
 
-- **`types` becomes `core`.** In Behemoth, "core" already means Behemoth itself as opposed to a plugin, as in the owner `core` of hook points and rate-limit rules, and the core tables.
-- **`types/init` becomes `engine`.**
-- **`errors` becomes `errs`,** which needs no import alias. Its `Is` becomes `IsCategory`, because `errs.Is` next to `errors.Is` reads as the standard function.
-- **`transport` becomes `auth`,** because the caller plan uses "transport" for HTTP or another protocol.
-- **`migration/core` becomes `migration`,** so that two packages aren't both named `core`.
-- **`types/cryptotypes` merges into `crypto`, and `types/schema` becomes `schema`.**
-- **The caller's types go in `identity`.**
+- `types` becomes `core`. In Behemoth, "core" already means Behemoth itself as opposed to a plugin, as in the owner `core` of hook points and rate-limit rules, and the core tables.
+- `types/init` becomes `engine`.
+- `errors` becomes `errs`, which needs no import alias. Its `Is` becomes `IsCategory`, because `errs.Is` next to `errors.Is` reads as the standard function.
+- `transport` becomes `auth`, because the caller plan uses "transport" for HTTP or another protocol.
+- `migration/core` becomes `migration`, so that two packages aren't both named `core`.
+- `types/cryptotypes` merges into `crypto`, and `types/schema` becomes `schema`.
+- The caller's types go in `identity`.
 
 ## Rationale
 
@@ -103,7 +102,7 @@ The names follow driver 3. None of them needs an import alias in Behemoth's code
   - No aliases, no duplicated types, and no import aliases for Behemoth's own packages.
   - `crypto`, `schema`, and `identity` sit below the store, so the store uses them directly.
   - A test checks the layering from the end of part 1, and the HTTP rule from the end of part 2.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - Every import of a moved package changes, in this repository and in any application built on it. The move happens before a tagged release.
   - `core` holds the HTTP types and their implementations until part 2.
   - The docs change with each step: about 360 references to the old names, in 63 files.
@@ -111,10 +110,10 @@ The names follow driver 3. None of them needs an import alias in Behemoth's code
 
 ## Invariants
 
-- **A package imports only packages in earlier rows of the layout.** If one imports a later row, a contract has to move or be redeclared to break the cycle, which is how the aliases started.
-- **After part 2, `core` holds contracts and the helpers plugins call over them, and no implementation.** If an implementation moves in, its dependencies reach every plugin.
-- **A plugin imports no implementation package (`auth`, `dispatch`, `ratelimit`, `messaging`).** If one does, an application can't replace that implementation without breaking the plugin.
-- **A Behemoth package has a name that Behemoth's own code imports without an alias.** If one doesn't, the alias spreads to every importer, as `behemotherr` and `bmth` did.
+- A package imports only packages in earlier rows of the layout. If one imports a later row, a contract has to move or be redeclared to break the cycle, which is how the aliases started.
+- After part 2, `core` holds contracts and the helpers plugins call over them, and no implementation. If an implementation moves in, its dependencies reach every plugin.
+- A plugin imports no implementation package (`auth`, `dispatch`, `ratelimit`, `messaging`). If one does, an application can't replace that implementation without breaking the plugin.
+- A Behemoth package has a name that Behemoth's own code imports without an alias. If one doesn't, the alias spreads to every importer, as `behemotherr` and `bmth` did.
 
 ## Revisit when
 

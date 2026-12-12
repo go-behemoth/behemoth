@@ -1,8 +1,7 @@
 # 0004. Carry the caller of an operation in the context
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-10-19
-- **Deciders:** MastewalB
 - **Affects:** `core` (`HookContext`, `Access`, `Authenticator`), `identity` (new), `engine` (the dispatcher, the rate limiter, `Boot`), `auth` (`DefaultSessionManager`), `telemetry` (`NormalizeAuditEvent`), the router, every plugin's flows
 
 ## Context and problem
@@ -60,7 +59,7 @@ Flows, managers, and the store take the caller as a parameter.
 
 ## Decision
 
-We chose Option A.
+Chosen - Option A.
 
 ## Rationale
 
@@ -79,7 +78,7 @@ The context is Go's place for request-scoped data that crosses API boundaries. T
   - Flow signatures don't change for the caller.
   - A nested flow, the session manager, the data hooks, and the audit log see the same caller without a parameter.
   - Background work started with `context.WithoutCancel`, as the send queue does, keeps its caller.
-- **Costs and risks we accepted:**
+- **Costs and risks:**
   - A reader learns a flow's requirements from its first statement and its doc comment, not from its signature.
   - A fresh context loses the caller, and code review has to catch it.
   - A test sets a caller explicitly, with `System("test").For(userID)` or through the authenticator.
@@ -87,11 +86,11 @@ The context is Go's place for request-scoped data that crosses API boundaries. T
 
 ## Invariants
 
-- **The context is the only carrier.** No flow, manager, or hook handler takes a caller as a parameter or keeps one in a struct for later. If a second copy exists, the audit log and the flow can disagree about who acted.
-- **`HookContext` has no caller field.** `hctx.Caller()` reads `hctx.Ctx`. If a field is added, a handler can see a different caller from the one the dispatch's context holds.
-- **A transport sets the caller once per call, and replaces any caller it finds.** If it inherits one, a middleware in front of Behemoth can plant an identity.
-- **Work that belongs to an operation keeps the operation's context, or carries the caller over** with `WithCaller(fresh, CallerFrom(ctx))`. If it doesn't, the work runs as anonymous: self-service flows refuse it, the audit log doesn't attribute it, and per-address limits don't count it.
-- **What leaves the process carries the caller as data.** A context value doesn't cross a process boundary, so a hook callout that relies on the context loses the caller.
+- The context is the only carrier. No flow, manager, or hook handler takes a caller as a parameter or keeps one in a struct for later. If a second copy exists, the audit log and the flow can disagree about who acted.
+- `HookContext` has no caller field. `hctx.Caller()` reads `hctx.Ctx`. If a field is added, a handler can see a different caller from the one the dispatch's context holds.
+- A transport sets the caller once per call, and replaces any caller it finds. If it inherits one, a middleware in front of Behemoth can plant an identity.
+- Work that belongs to an operation keeps the operation's context, or carries the caller over with `WithCaller(fresh, CallerFrom(ctx))`. If it doesn't, the work runs as anonymous: self-service flows refuse it, the audit log doesn't attribute it, and per-address limits don't count it.
+- What leaves the process carries the caller as data. A context value doesn't cross a process boundary, so a hook callout that relies on the context loses the caller.
 
 ## Revisit when
 

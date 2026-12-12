@@ -1,6 +1,6 @@
 # Key sets and JWT verification
 
-A JWK set (RFC 7517) is how an issuer publishes the public keys its tokens are verified with. Behemoth publishes one for its session tokens, and reads the sets of OpenID Connect providers. This document covers the codec in `crypto` that reads and writes a set, the sources that fetch one, the key set that caches a source, and `VerifyJWT`, which checks a token against a key set. [ADR-0003](../decisions/0003-remote-jwt-verification-and-outbound-calls.md) is the decision behind the split (Proposed, 2026-10-14). The API guide is [`../../api/jwt-verification.md`](../../api/jwt-verification.md).
+A JWK set (RFC 7517) is how an issuer publishes the public keys its tokens are verified with. Behemoth publishes one for its session tokens, and reads the sets of OpenID Connect providers. This document covers the codec in `crypto` that reads and writes a set, the sources that fetch one, the key set that caches a source, and `VerifyJWT`, which checks a token against a key set. [ADR-0003](../decisions/0003-remote-jwt-verification-and-outbound-calls.md) is the decision behind the split (Accepted, 2026-10-14). The API guide is [`../../api/jwt-verification.md`](../../api/jwt-verification.md).
 
 ## Where it sits
 

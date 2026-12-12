@@ -1,6 +1,6 @@
 # Outbound calls
 
-Every outbound HTTP call behemoth makes goes through a client that `outbound.NewClient` builds. This document covers the rules that client applies, how `Boot` hands it to plugins, and what is not built. [ADR-0003](../decisions/0003-remote-jwt-verification-and-outbound-calls.md) is the decision behind it (Proposed, 2026-10-14), and [`../../api/outbound.md`](../../api/outbound.md) is the API guide.
+Every outbound HTTP call behemoth makes goes through a client that `outbound.NewClient` builds. This document covers the rules that client applies, how `Boot` hands it to plugins, and what is not built. [ADR-0003](../decisions/0003-remote-jwt-verification-and-outbound-calls.md) is the decision behind it (Accepted, 2026-10-14), and [`../../api/outbound.md`](../../api/outbound.md) is the API guide.
 
 ## Goals and non-goals
 

@@ -42,7 +42,6 @@ Copy this into a new file named `NNNN-short-title.md`.
 
 - **Status:** Proposed | Accepted | Superseded by NNNN
 - **Date:** YYYY-MM-DD
-- **Deciders:** names or roles
 - **Affects:** packages or components, for example `core/migration`
 
 ## Context and problem
@@ -71,7 +70,7 @@ Short description.
 
 ## Decision
 
-We chose Option X.   (Use "we" here; ADRs are the one place it reads naturally.)
+Chosen - Option X.   (Open with "Chosen - ". Don't write "we chose" or "we accepted".)
 
 ## Rationale
 
@@ -81,7 +80,7 @@ option by name and say why it lost.
 ## Consequences
 
 - **Gains:** ...
-- **Costs and risks we accepted:** ...
+- **Costs and risks:** ...
 - **Follow-up work:** issue links.
 
 ## Invariants (optional)
@@ -149,15 +148,15 @@ Keep this list current, newest last.
 |---|---|---|
 | [0001](0001-reporting-a-hook-refusal.md) | Report a hook chain's error through one helper, with one code | Accepted |
 | [0002](0002-deriving-external-jwt-keys.md) | Derive the signing keys of external JWTs from the master secret | Accepted |
-| [0003](0003-remote-jwt-verification-and-outbound-calls.md) | Verify remote JWTs in `crypto` over a key source, and call other services through one client | Proposed |
-| [0004](0004-carrying-the-caller-in-the-context.md) | Carry the caller of an operation in the context | Proposed |
-| [0005](0005-treating-a-missing-caller-as-anonymous.md) | Treat a call without a caller as anonymous | Proposed |
-| [0006](0006-requiring-declared-permissions.md) | Require a declared permission in every self-service flow and admin operation | Proposed |
-| [0007](0007-layering-the-packages.md) | Lay out the packages in layers, with the plugin contracts in `core` | Proposed |
-| [0008](0008-renewing-the-session-token-on-promotion.md) | Renew the session token when a pending session becomes active | Proposed |
+| [0003](0003-remote-jwt-verification-and-outbound-calls.md) | Verify remote JWTs in `crypto` over a key source, and call other services through one client | Accepted |
+| [0004](0004-carrying-the-caller-in-the-context.md) | Carry the caller of an operation in the context | Accepted |
+| [0005](0005-treating-a-missing-caller-as-anonymous.md) | Treat a call without a caller as anonymous | Accepted |
+| [0006](0006-requiring-declared-permissions.md) | Require a declared permission in every self-service flow and admin operation | Accepted |
+| [0007](0007-layering-the-packages.md) | Lay out the packages in layers, with the plugin contracts in `core` | Accepted |
+| [0008](0008-renewing-the-session-token-on-promotion.md) | Renew the session token when a pending session becomes active | Accepted |
 | [0009](0009-recording-the-factors-of-a-session.md) | Record on each session the factors that authenticated it | Accepted |
-| [0010](0010-bounding-concurrent-password-hashes.md) | Bound the password hashes that run at once in the hasher | Proposed |
+| [0010](0010-bounding-concurrent-password-hashes.md) | Bound the password hashes that run at once in the hasher | Accepted |
 | [0011](0011-ordering-session-cache-writes-by-row-version.md) | Order the session cache's writes by a version on the session row | Accepted |
 | [0012](0012-failing-closed-when-a-rate-limit-count-fails.md) | Fail closed when a rate-limit count fails or is slow | Accepted |
 | [0013](0013-building-plugins-from-a-configuration-file.md) | Build plugins from a configuration file through factories | Accepted |
-| [0014](0014-reporting-a-failed-session-cache-write.md) | Report a revoke whose session cache write fails, and cap how long a session stays cached | Proposed |
+| [0014](0014-reporting-a-failed-session-cache-write.md) | Report a revoke whose session cache write fails, and cap how long a session stays cached | Accepted |
