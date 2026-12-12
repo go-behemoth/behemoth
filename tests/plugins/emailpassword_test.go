@@ -970,6 +970,85 @@ func TestSignInIsRefusedWhenItsCountFails(t *testing.T) {
 	})
 }
 
+// downKV is a key-value storage whose every call fails, as Redis does
+// during an outage. It can't count, so the rate limits count in the
+// database.
+type downKV struct{}
+
+var errRedisDown = errors.New("redis down")
+
+func (downKV) Get(context.Context, string) (string, error)    { return "", errRedisDown }
+func (downKV) Set(context.Context, string, string, int) error { return errRedisDown }
+func (downKV) Delete(context.Context, string) error           { return errRedisDown }
+
+// A sign-out whose session cache write fails answers 503 server_busy with a
+// Retry-After of one second. With SessionConfig.CacheFailureMode set to
+// core.FailOpen, it answers 200. Either way the row is revoked, so the
+// next request with the token is refused: with the cache down, the session
+// check reads the row.
+func TestSignOutReportsASessionCacheItCouldNotWrite(t *testing.T) {
+	ctx := context.Background()
+	boot := func(t *testing.T, mode core.FailureMode) mountedRoutes {
+		t.Helper()
+		db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "ep-cache-down.db")+"?_foreign_keys=on")
+		require.NoError(t, err)
+		t.Cleanup(func() { db.Close() })
+		_, err = db.Exec(schema)
+		require.NoError(t, err)
+		mounted := mountedRoutes{}
+		app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{})
+		require.NoError(t, err)
+		_, err = testutils.Boot(t, ctx, app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+			Crypto: crypto.Config{
+				Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
+			},
+			Router:  httpapi.RouterConfig{Carrier: httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader}},
+			HTTP:    mounted,
+			KV:      downKV{},
+			Session: core.SessionConfig{CacheFailureMode: mode},
+		})
+		require.NoError(t, err)
+		return mounted
+	}
+	// send calls a mounted route, which runs the router's pipeline: the
+	// session check, the handler, and the error mapping.
+	send := func(t *testing.T, route httpapi.Route, body, token string) *httptest.ResponseRecorder {
+		t.Helper()
+		require.NotNil(t, route.Handler)
+		req := httptest.NewRequest(http.MethodPost, route.Path, strings.NewReader(body))
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		rctx := &httpapi.RequestContext{Request: req, Response: httpapi.NewResponseRecorder(), Values: behemoth.M{}}
+		require.NoError(t, route.Handler(rctx))
+		w := httptest.NewRecorder()
+		rctx.Response.Flush(w)
+		return w
+	}
+
+	for name, mode := range map[string]core.FailureMode{"the default": "", "fail open": core.FailOpen} {
+		t.Run(name, func(t *testing.T) {
+			mounted := boot(t, mode)
+			const creds = `{"email":"ada@example.com","password":"my-primus-stove"}`
+			require.Equal(t, http.StatusCreated, send(t, mounted["/api/auth/sign-up/email"], creds, "").Code)
+			w := send(t, mounted["/api/auth/sign-in/email"], creds, "")
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			token := w.Header().Get(httpapi.SessionTokenHeader)
+			require.NotEmpty(t, token)
+
+			w = send(t, mounted["/api/auth/sign-out"], "", token)
+			if mode == core.FailOpen {
+				assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			} else {
+				require.Equal(t, http.StatusServiceUnavailable, w.Code, w.Body.String())
+				assert.JSONEq(t, `{"error":"the server is busy, please try again later","code":"server_busy"}`, w.Body.String())
+				assert.Equal(t, "1", w.Header().Get("Retry-After"))
+			}
+			assert.Equal(t, http.StatusUnauthorized, send(t, mounted["/api/auth/sign-out"], "", token).Code, "the row ended the session")
+		})
+	}
+}
+
 // limitsPlugin declares a token kind and one hook rate-limit rule per firing
 // site that publishes a value to key on.
 type limitsPlugin struct{}

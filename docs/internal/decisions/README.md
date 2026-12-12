@@ -160,3 +160,4 @@ Keep this list current, newest last.
 | [0011](0011-ordering-session-cache-writes-by-row-version.md) | Order the session cache's writes by a version on the session row | Accepted |
 | [0012](0012-failing-closed-when-a-rate-limit-count-fails.md) | Fail closed when a rate-limit count fails or is slow | Accepted |
 | [0013](0013-building-plugins-from-a-configuration-file.md) | Build plugins from a configuration file through factories | Accepted |
+| [0014](0014-reporting-a-failed-session-cache-write.md) | Report a revoke whose session cache write fails, and cap how long a session stays cached | Proposed |

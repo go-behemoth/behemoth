@@ -275,7 +275,11 @@ func (sm *DefaultSessionManager) makeRoom(ctx context.Context, op, userID string
 	if err != nil || len(oldest) == 0 {
 		return err
 	}
-	return sm.revokeModel(ctx, oldest[0], "evicted_over_limit")
+	// A failed cache write is logged and not reported, whatever
+	// CacheFailureMode says: the session ends to keep the user under the
+	// limit, and reporting would refuse the sign-in. See ADR-0014.
+	_, err = sm.revokeModel(ctx, oldest[0], "evicted_over_limit")
+	return err
 }
 
 func (sm *DefaultSessionManager) Get(ctx context.Context, rawToken string) (*models.Session, error) {
@@ -538,27 +542,43 @@ func (sm *DefaultSessionManager) revoke(ctx context.Context, sessionID string, r
 	if err != nil {
 		return errs.WrapOp(op, "session", err)
 	}
-	err = sm.revokeModel(ctx, m, reason)
+	cacheErr, err := sm.revokeModel(ctx, m, reason)
 	if err != nil {
 		return errs.WrapOp(op, "session", err)
 	}
-	return nil
+	return sm.cacheFailure(op, cacheErr)
 }
 
 // RevokeAllForUser implements [core.SessionManager].
+//
+// It revokes every session of the user that is not revoked, except, and
+// writes the revoked copy again for each one that is revoked and has not
+// expired, as a repeated Revoke does. A failed cache write doesn't stop it:
+// during an outage of the cache every write fails, and stopping at the first
+// one would leave the user's other sessions active in the database. It
+// reports the failure once, after the last session.
 func (sm *DefaultSessionManager) RevokeAllForUser(ctx context.Context, userID any, reason string, except string) error {
 	const op = "SessionManager.RevokeAllForUser"
 
-	live, err := sm.st.ListLiveSessions(ctx, fmt.Sprint(userID), except, 0)
+	sessions, err := sm.st.ListSessionsForUser(ctx, fmt.Sprint(userID))
 	if err != nil {
 		return errs.WrapOp(op, "session", err)
 	}
-	for _, m := range live {
-		if err := sm.revokeModel(ctx, m, reason); err != nil {
+	now := sm.st.Now()
+	var failed error
+	for _, m := range slices.Backward(sessions) { // oldest first, as they were created
+		if m.ID == except || m.State == models.SessionRevoked && !now.Before(m.ExpiresAt) {
+			continue
+		}
+		cacheErr, err := sm.revokeModel(ctx, m, reason)
+		if err != nil {
 			return errs.WrapOp(op, "session", err)
 		}
+		if failed == nil {
+			failed = cacheErr
+		}
 	}
-	return nil
+	return sm.cacheFailure(op, failed)
 }
 
 // IsFresh implements [core.SessionManager].
@@ -607,12 +627,22 @@ func (sm *DefaultSessionManager) Discard(ctx context.Context, sessions []*models
 // SupportsRevocation implements [core.SessionManager].
 func (sm *DefaultSessionManager) SupportsRevocation() bool { return true }
 
-// revokeModel is the single internal path every revocation (explicit eviction,
-// bulk revoke-all) funnels through
-// a single-point that enforces the terminal-state rule and fires hooks/cache invalidation consistently.
-func (sm *DefaultSessionManager) revokeModel(ctx context.Context, m *models.Session, reason string) error {
+// revokeModel revokes m. Every revoke goes through it: Revoke,
+// RevokeAllForUser, and the eviction that makes room for a new session. It
+// fires auth.session.beforeRevoke, revokes the row, writes the revoked copy
+// to the session cache, and fires auth.session.afterRevoke.
+//
+// A session that is already revoked, or that another call revokes while
+// this one runs, fires no point: revokeModel only writes its revoked copy to
+// the cache again. A revoke whose cache write failed is then completed by
+// calling it again. See ADR-0014.
+//
+// The cache write's error comes back apart from err, logged already, so that
+// each caller decides whether to report it (cacheFailure). err is a failure
+// of the row's update or of a hook.
+func (sm *DefaultSessionManager) revokeModel(ctx context.Context, m *models.Session, reason string) (cacheErr, err error) {
 	if m.State == models.SessionRevoked {
-		return nil // already revoked
+		return sm.cacheRevoked(ctx, m), nil
 	}
 	ctx = core.BeginOperation(ctx) // beforeRevoke and afterRevoke share Values
 
@@ -620,24 +650,38 @@ func (sm *DefaultSessionManager) revokeModel(ctx context.Context, m *models.Sess
 	// it can't point it at another session or change the reason.
 	if _, err := sm.disp.RunBefore(hookContext(ctx, sm.auth, hooks.HookSessionBeforeRevoke, core.BeforeHookPhase), hooks.HookSessionBeforeRevoke,
 		behemoth.M{hooks.HookValueSessionID: m.ID, hooks.HookValueReason: reason}); err != nil {
-		return err
+		return nil, err
 	}
 
 	revoked, wrote, err := sm.writeRevoked(ctx, m, reason)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	*m = *revoked
+
+	// The row comes first: during an outage of the whole cache, every
+	// replica reads the row. The cache's active copy is then replaced, so
+	// that no replica keeps accepting the session until the copy expires.
+	cacheErr = sm.cacheRevoked(ctx, m)
 	if !wrote {
-		return nil // another call revoked the session first, and reports it
+		return cacheErr, nil // another call revoked the session first, and fires the point
 	}
+	return cacheErr, sm.disp.RunAfter(hookContext(ctx, sm.auth, hooks.HookSessionAfterRevoke, core.AfterHookPhase), hooks.HookSessionAfterRevoke, m)
+}
 
-	// Active invalidation without relying on the KV entry's TTL to lapse
-	// naturally, which would leave a revoked session validatable from cache
-	// for up to its remaining TTL.
-	sm.cacheRevoked(ctx, m)
-
-	return sm.disp.RunAfter(hookContext(ctx, sm.auth, hooks.HookSessionAfterRevoke, core.AfterHookPhase), hooks.HookSessionAfterRevoke, m)
+// cacheFailure is what a revoke reports for cacheErr, the error of its cache
+// write. It is nil when the write succeeded, and under FailOpen, where the
+// failure is only logged. Otherwise it is an unavailable error of code
+// errs.CodeServerBusy: the row is revoked, but another replica may still
+// read the active copy from the cache. Any mode other than FailOpen reports,
+// so that a value Validate missed can't turn the report off.
+func (sm *DefaultSessionManager) cacheFailure(op string, cacheErr error) error {
+	if cacheErr == nil || sm.cfg.CacheFailureMode == core.FailOpen {
+		return nil
+	}
+	busy := errs.NewServerBusy(op, time.Second)
+	busy.Original = cacheErr
+	return busy
 }
 
 // writeRevoked writes m's revoke, guarded on the version m was read at. A
@@ -709,57 +753,71 @@ func (sm *DefaultSessionManager) cacheGet(ctx context.Context, lookupHash string
 	return "", false
 }
 
-// cacheSet writes m to the session cache under its token, to live until m
-// expires. With a VersionedCache the write is refused when the cache holds
-// the same or a later version of the session, so a copy read before another
-// write never replaces that write's copy. Without one the write replaces
-// whatever is there, and lives for UnversionedCacheTTL at most, which bounds
-// how long a stale copy can stay. See ADR-0011.
-func (sm *DefaultSessionManager) cacheSet(ctx context.Context, m *models.Session) {
+// cacheSet writes m to the session cache under its token. With a
+// VersionedCache the write is refused when the cache holds the same or a
+// later version of the session, so a copy read before another write never
+// replaces that write's copy (ADR-0011). A copy of an active or pending
+// session lives until m expires or for VersionedCacheTTL, whichever is
+// sooner, which bounds how long a copy that a failed revoke left behind can
+// validate the session (ADR-0014). A revoked copy lives until m expires.
+// Without a VersionedCache the write replaces whatever is there, and lives
+// for UnversionedCacheTTL at most.
+//
+// A failed write is logged, and its error returned for the callers that
+// report it. A copy that doesn't reach the cache costs a database read, so
+// most callers ignore it.
+func (sm *DefaultSessionManager) cacheSet(ctx context.Context, m *models.Session) error {
 	if sm.kv == nil {
-		return
+		return nil
 	}
 	data, err := json.Marshal(m)
 	if err != nil {
-		return
+		return nil
 	}
 	ttl := m.ExpiresAt.Sub(sm.st.Now())
 	if sm.vc != nil {
-		sm.cacheWrite(ctx, m.LookupHash, string(data), m.Version, ttl)
-		return
+		if m.State != models.SessionRevoked {
+			ttl = min(ttl, sm.cfg.VersionedCacheTTL)
+		}
+		return sm.cacheWrite(ctx, m.LookupHash, string(data), m.Version, ttl)
 	}
 	seconds := int(min(ttl, sm.cfg.UnversionedCacheTTL).Seconds())
 	if seconds <= 0 {
-		return
+		return nil
 	}
 	if err := sm.kv.Set(ctx, cacheKey(m.LookupHash), string(data), seconds); err != nil {
-		sm.tel.Logger.Warn(ctx, "session cache write failed", telemetry.ErrorFields(err)) // logged, never propagated
+		sm.tel.Logger.Warn(ctx, "session cache write failed", telemetry.ErrorFields(err))
+		return err
 	}
+	return nil
 }
 
 // cacheWrite writes value under lookupHash with version, through the
 // VersionedCache, to live for ttl. A ttl under a millisecond writes nothing:
-// what it would replace expires as soon.
-func (sm *DefaultSessionManager) cacheWrite(ctx context.Context, lookupHash, value string, version int64, ttl time.Duration) {
+// what it would replace expires as soon. A failed write is logged, and its
+// error returned.
+func (sm *DefaultSessionManager) cacheWrite(ctx context.Context, lookupHash, value string, version int64, ttl time.Duration) error {
 	if ttl < time.Millisecond {
-		return
+		return nil
 	}
 	if _, err := sm.vc.SetIfNewer(ctx, cacheKey(lookupHash), value, version, ttl); err != nil {
-		sm.tel.Logger.Warn(ctx, "session cache write failed", telemetry.ErrorFields(err)) // logged, never propagated
+		sm.tel.Logger.Warn(ctx, "session cache write failed", telemetry.ErrorFields(err))
+		return err
 	}
+	return nil
 }
 
-// cacheRevoked ends m, a session just revoked, in the session cache. With a
-// VersionedCache the revoked copy takes the active one's place: a copy read
-// before the revoke has an older version and can't replace it, and the
-// revoked copy expires with the session, after every older copy. Without
-// one the entry is deleted.
-func (sm *DefaultSessionManager) cacheRevoked(ctx context.Context, m *models.Session) {
+// cacheRevoked ends m, a revoked session, in the session cache, and returns
+// the error of the write, which is logged already. With a VersionedCache the
+// revoked copy takes the active one's place: a copy read before the revoke
+// has an older version and can't replace it, and the revoked copy expires
+// with the session, after every older copy. Without one the entry is
+// deleted.
+func (sm *DefaultSessionManager) cacheRevoked(ctx context.Context, m *models.Session) error {
 	if sm.vc != nil {
-		sm.cacheSet(ctx, m)
-		return
+		return sm.cacheSet(ctx, m)
 	}
-	sm.cacheDelete(ctx, m.LookupHash)
+	return sm.cacheDelete(ctx, m.LookupHash)
 }
 
 // cacheGone ends the entry under lookupHash for a session that no longer
@@ -774,13 +832,17 @@ func (sm *DefaultSessionManager) cacheGone(ctx context.Context, lookupHash strin
 	sm.cacheDelete(ctx, lookupHash)
 }
 
-func (sm *DefaultSessionManager) cacheDelete(ctx context.Context, lookupHash string) {
+// cacheDelete deletes the entry under lookupHash. A failed delete is logged,
+// and its error returned.
+func (sm *DefaultSessionManager) cacheDelete(ctx context.Context, lookupHash string) error {
 	if sm.kv == nil {
-		return
+		return nil
 	}
 	if err := sm.kv.Delete(ctx, cacheKey(lookupHash)); err != nil {
 		sm.tel.Logger.Warn(ctx, "session cache invalidation failed", telemetry.ErrorFields(err))
+		return err
 	}
+	return nil
 }
 
 // hookContext builds the context the session and token managers dispatch

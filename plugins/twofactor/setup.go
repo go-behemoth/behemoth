@@ -315,7 +315,10 @@ type ConfirmResult struct {
 // returns them, the only time they are shown, and ends the user's other
 // sessions with the reason SessionRevokedEnabled: they were opened without a
 // second factor. The session that confirms stays. If ending them fails, the
-// error is returned and the method stays on.
+// error is returned, the method stays on, and the recovery codes are not
+// returned: RegenerateRecoveryCodes makes a new set. Under the default
+// SessionConfig.CacheFailureMode, that includes a revoke whose session cache
+// write failed after the rows were revoked.
 //
 // The caller needs PermissionManage and a fresh session. A wrong, expired,
 // or used code, and one with no setup in progress, get one error with

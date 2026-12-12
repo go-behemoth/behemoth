@@ -24,6 +24,9 @@ const (
 	// DefaultUnversionedCacheTTL is how long a session stays in a session
 	// cache that can't order its writes.
 	DefaultUnversionedCacheTTL = time.Minute
+	// DefaultVersionedCacheTTL is how long a copy of an active or pending
+	// session stays in a session cache that orders its writes.
+	DefaultVersionedCacheTTL = 5 * time.Minute
 )
 
 // SessionConfig configures the session manager. The zero value works: a
@@ -68,11 +71,35 @@ type SessionConfig struct {
 	// it doesn't implement VersionedCache. A revoke that races a cache
 	// write can leave the session valid from such a cache for this long.
 	// Default DefaultUnversionedCacheTTL, one minute. With a storage that
-	// implements VersionedCache, such as the Redis adapter, a session stays
-	// cached for its whole life, and the setting is not used.
+	// implements VersionedCache, such as the Redis adapter,
+	// VersionedCacheTTL applies instead.
 	UnversionedCacheTTL time.Duration
-	SecondaryStorage    behemoth.KeyValueStorage // nil = DB-only, no cache layer
-	CaptureIPAndAgent   bool
+	// VersionedCacheTTL is how long a copy of an active or pending session
+	// stays in the session cache when the key-value storage orders its
+	// writes: it implements VersionedCache, as the Redis adapter does. A
+	// session in use is read from the database once per VersionedCacheTTL,
+	// and a revoke whose cache write failed leaves the session valid from
+	// the cache for this long at most. Default DefaultVersionedCacheTTL, 5
+	// minutes. A revoked copy and the gone value of a deleted session keep
+	// their own lifetimes, so that they outlive every older copy. See
+	// ADR-0014.
+	VersionedCacheTTL time.Duration
+	// CacheFailureMode decides what Revoke and RevokeAllForUser report when
+	// they have revoked a session's row but can't write the session cache.
+	// Another replica may then still read the active copy from the cache.
+	//
+	//   - FailClosed, the default, returns an unavailable error of code
+	//     errs.CodeServerBusy, a 503 over HTTP. Calling the revoke again
+	//     writes the cache again, so a retry completes it.
+	//   - FailOpen logs the failure and returns nil. The active copy can
+	//     validate the session for up to VersionedCacheTTL, or
+	//     UnversionedCacheTTL, and Boot warns on every start.
+	//
+	// Either way the row is revoked: a lookup that reads the database
+	// refuses the session. Validate refuses any other value. See ADR-0014.
+	CacheFailureMode  FailureMode
+	SecondaryStorage  behemoth.KeyValueStorage // nil = DB-only, no cache layer
+	CaptureIPAndAgent bool
 }
 
 // WithDefaults returns c with every field left at zero set to its default.
@@ -91,21 +118,32 @@ func (c SessionConfig) WithDefaults() SessionConfig {
 	if c.UnversionedCacheTTL == 0 {
 		c.UnversionedCacheTTL = DefaultUnversionedCacheTTL
 	}
+	if c.VersionedCacheTTL == 0 {
+		c.VersionedCacheTTL = DefaultVersionedCacheTTL
+	}
+	if c.CacheFailureMode == "" {
+		c.CacheFailureMode = FailClosed
+	}
 	return c
 }
 
-// Validate reports a setting no default can repair: a negative duration.
-// Boot calls it. A zero field is not an error; it takes its default.
+// Validate reports a setting no default can repair: a negative duration,
+// or a CacheFailureMode other than FailClosed and FailOpen. Boot calls it. A
+// zero field is not an error; it takes its default.
 func (c SessionConfig) Validate() error {
 	for name, d := range map[string]time.Duration{
 		"ExpiresIn": c.ExpiresIn, "PendingExpiresIn": c.PendingExpiresIn, "UpdateAge": c.UpdateAge, "FreshAge": c.FreshAge,
-		"UnversionedCacheTTL": c.UnversionedCacheTTL,
+		"UnversionedCacheTTL": c.UnversionedCacheTTL, "VersionedCacheTTL": c.VersionedCacheTTL,
 	} {
 		if d < 0 {
 			return fmt.Errorf("SessionConfig.%s is negative: %s", name, d)
 		}
 	}
-	return nil
+	switch c.CacheFailureMode {
+	case "", FailClosed, FailOpen:
+		return nil
+	}
+	return fmt.Errorf("SessionConfig.CacheFailureMode is %q; use %q or %q", c.CacheFailureMode, FailClosed, FailOpen)
 }
 
 // var DefaultJWTConfig = JWTConfig{

@@ -59,8 +59,24 @@ type SessionManager interface {
 	// httpapi.TokenCarrier.Extend.
 	Touch(ctx context.Context, session *models.Session) (*models.Session, error)
 
+	// Revoke ends the session with sessionID for reason. It revokes the
+	// row, between auth.session.beforeRevoke and afterRevoke, and then
+	// writes the revoked copy to the session cache. When that write fails,
+	// SessionConfig.CacheFailureMode decides what Revoke returns. Under
+	// FailClosed, the default, it is an unavailable error of code
+	// errs.CodeServerBusy, although the row is revoked. Under FailOpen it
+	// is nil.
+	//
+	// A session that is already revoked fires no point. Revoke only writes
+	// its revoked copy to the cache again, so calling Revoke again
+	// completes one that reported a failed cache write.
 	Revoke(ctx context.Context, sessionID string, reason string) error
 
+	// RevokeAllForUser revokes each session of userID, except the one with
+	// the ID except, as Revoke does. For each of the user's revoked
+	// sessions that has not expired, it writes the revoked copy to the
+	// cache again. A failed cache write doesn't stop it. It reports the
+	// failure once, at the end, as Revoke would.
 	RevokeAllForUser(ctx context.Context, userID any, reason string, except string) error
 
 	// IsFresh reports whether session's credentials were checked recently:

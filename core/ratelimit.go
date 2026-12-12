@@ -75,19 +75,24 @@ const (
 	ActionLockout RateLimitAction = "lockout"
 )
 
-// FailureMode is what a rule does with a request when the request's count
-// fails, or takes longer than the rule's timeout. The empty value means
-// FailClosed.
+// FailureMode is what an operation does when a storage it depends on fails.
+// A rate-limit rule applies it to a request whose count fails, or takes
+// longer than the rule's timeout (RateLimitConfig, RuleConfig). A session
+// revoke applies it to the session cache write that follows the row's
+// update (SessionConfig.CacheFailureMode). The empty value means FailClosed.
 type FailureMode string
 
 const (
-	// FailClosed refuses the request with an unavailable error of code
-	// errs.CodeServerBusy, a 503 over HTTP. It is not a rejection, so the
-	// flow's failed point does not fire. It is the default.
+	// FailClosed reports the failure with an unavailable error of code
+	// errs.CodeServerBusy, a 503 over HTTP. A rule refuses the request. A
+	// revoke has revoked the row and reports that the cache may still hold
+	// the active copy. The error is not a rejection, so the flow's failed
+	// point does not fire. It is the default.
 	FailClosed FailureMode = "fail_closed"
-	// FailOpen logs a warning and lets the request through without a
-	// count. An outage of the counter storage turns the rule off while it
-	// lasts.
+	// FailOpen logs a warning and goes on. A rule lets the request through
+	// without a count, so an outage of the counter storage turns the rule
+	// off while it lasts. A revoke returns nil, and the active copy in the
+	// cache can validate the session until its lifetime there runs out.
 	FailOpen FailureMode = "fail_open"
 )
 

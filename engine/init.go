@@ -246,8 +246,11 @@ type BootConfig struct {
 	// RateLimit.Timeout is unset, and one that names the rules that are off
 	// or fail open.
 	RateLimit core.RateLimitConfig
-	Session   core.SessionConfig
-	Token     core.TokenConfig
+	// Session sets the sessions' lifetimes, limits, and cache. Boot fails on
+	// a value it doesn't know. It logs a warning at each start while KV is
+	// set and Session.CacheFailureMode is core.FailOpen.
+	Session core.SessionConfig
+	Token   core.TokenConfig
 
 	// AllowUnenforcedForeignKeys lets Boot start on a database that does not
 	// enforce the foreign keys its tables declare, which SQLite does not
@@ -693,6 +696,17 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, r
 	}
 	if weakened := weakenedRateLimits(cfg.RateLimit); len(weakened) > 0 {
 		log.Warn(ctx, "rate limits are off or fail open; a request bound by a rule is not counted while the rule is off, and goes through when its count fails or times out", weakened)
+	}
+	// Without a key-value storage there is no session cache to fail, so
+	// the mode changes nothing. See ADR-0014.
+	if cfg.KV != nil && cfg.Session.CacheFailureMode == core.FailOpen {
+		session := cfg.Session.WithDefaults()
+		ttl := session.UnversionedCacheTTL
+		if _, ok := cfg.KV.(core.VersionedCache); ok {
+			ttl = session.VersionedCacheTTL
+		}
+		log.Warn(ctx, "SessionConfig.CacheFailureMode is fail_open; a revoke whose session cache write fails succeeds, and the cached copy keeps the session valid until it expires",
+			behemoth.M{"cache_ttl": ttl.String()})
 	}
 }
 

@@ -171,6 +171,7 @@ The flow keeps an account's old address in the core `reserved_values` table whil
 | confirm, revert | the address belongs to another account by now, or is kept for another account that changed away from it | `409` | `email_taken` |
 | all | too many requests | `429` with `Retry-After` | `rate_limited` |
 | all | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
+| revert | the change is undone and the sessions are revoked, but the session cache couldn't be written. The link is used up. See [When the session cache is down](sessions.md#when-the-session-cache-is-down). | `503` with `Retry-After` | `server_busy` |
 
 The change flow behaves as follows:
 

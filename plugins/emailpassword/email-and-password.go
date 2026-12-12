@@ -891,8 +891,9 @@ func (p *Plugin) handleSignOut(rctx *httpapi.RequestContext) error {
 	}
 	// The session is the caller's own and it has ended, so the client gives
 	// its token up: with a cookie delivery the response removes the cookie.
-	// A refused sign-out returned above and leaves the token in place, since
-	// its session is still live.
+	// A sign-out that returned an error above leaves the token in place, so
+	// that the client can try again. After a 503, the row has ended the
+	// session, but a cached copy may still accept the token.
 	rctx.TokenCarrier.Clear(rctx)
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "signed_out"})
 }

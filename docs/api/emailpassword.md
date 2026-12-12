@@ -117,6 +117,7 @@ An error response is JSON with an `error` message and, for most errors, a `code`
 | any | too many requests. Sign-in and sign-up each allow 10 attempts a minute per client address (`engine.RuleSignInAddress`, `engine.RuleSignUpAddress`) | `429` with a `Retry-After` header: the seconds left until the limit resets | `{"error": "too many requests, please try again later", "code": "rate_limited"}` |
 | `POST /sign-up/email`, `POST /sign-in/email` | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with a `Retry-After` header of one second | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
 | `POST /sign-up/email`, `POST /sign-in/email` | too many passwords are being hashed at once; see [Bound the password hashes that run at once](#bound-the-password-hashes-that-run-at-once) | `503` with a `Retry-After` header | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
+| `POST /sign-out` | the session is revoked, but the session cache couldn't be written; see [When the session cache is down](sessions.md#when-the-session-cache-is-down) | `503` with a `Retry-After` header of one second | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
 | any | Behemoth failed (the database is down, for example) | `500` | a generic message; the error's own text is logged, not sent |
 
 Sign-in gives the same answer for an unknown email and a wrong password, so the response does not show which addresses have an account. Sign-up does show it: a `409` says the address is registered. Two sign-ups for the same new address at the same moment get one account, and the other gets the same `409` with `email_taken`.
@@ -336,6 +337,7 @@ With reset on, `Options.Validate` returns a configuration error, without a datab
 | confirm | the link is unknown, expired, already used, or replaced by a newer one | `401` | `invalid_reset_token` |
 | confirm | too many attempts from this client address | `429` | `rate_limited` |
 | confirm | too many passwords are being hashed at once. The link stays usable. | `503` with `Retry-After` | `server_busy` |
+| confirm | the password is set and the sessions are revoked, but the session cache couldn't be written. The link is used up. See [When the session cache is down](sessions.md#when-the-session-cache-is-down). | `503` with `Retry-After` | `server_busy` |
 
 The request route gives one answer for an unknown email, a known one, and a send that failed, so the response does not show which addresses have an account. Confirm gives one answer for every link it refuses.
 
@@ -346,12 +348,12 @@ A reset has these effects:
 - **It sets the password under the same rules as sign-up.** `MinPasswordLength`, `MaxPasswordLength`, and `ValidatePassword` apply. The password is checked before the token, so a refused password does not cost the user the link.
 - **The link works once.** It is used up at the moment the password is written. If that write fails (a database error, a data hook's veto), the link is spent and the user asks for a new one.
 - **A new link replaces the old one.** A user has one live reset link.
-- **It ends every session of the user.** They are revoked with the reason `password_reset` (`emailpassword.SessionRevokedPasswordReset`).
+- **It ends every session of the user.** They are revoked with the reason `password_reset` (`emailpassword.SessionRevokedPasswordReset`). If that fails, the reset returns the error, and the password stays set.
 - **It does not sign the user in.** The user signs in with the new password, so a second factor still applies.
 - **It gives a password to a user who had none.** A user created by a magic link or a provider can ask for a reset link, and using it creates their credential account.
 - **It marks the email as verified.** The link was sent to the address, so using it shows the user controls it. Set `LeaveEmailUnverified` if verified should only mean that your own verification passed.
 - **It is tied to the address it was sent to.** If the user's email changes before the link is used, the link is refused.
-- **It tells the user.** A `core.MailPasswordChanged` message goes to the account's address in the background. If it can't be queued or sent, that is logged and the reset still stands.
+- **It tells the user.** A `core.MailPasswordChanged` message goes to the account's address in the background, also when the sessions could not be ended. If it can't be queued or sent, that is logged and the reset still stands.
 - **Asking for a link changes nothing.** The old password and the sessions keep working until the link is used.
 
 ### Call the flows from code

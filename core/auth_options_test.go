@@ -12,7 +12,7 @@ func TestSessionConfigDefaults(t *testing.T) {
 	got := SessionConfig{}.WithDefaults()
 	want := SessionConfig{
 		ExpiresIn: 7 * 24 * time.Hour, PendingExpiresIn: 10 * time.Minute, FreshAge: 15 * time.Minute,
-		UnversionedCacheTTL: time.Minute,
+		UnversionedCacheTTL: time.Minute, VersionedCacheTTL: 5 * time.Minute, CacheFailureMode: FailClosed,
 		// UpdateAge stays zero: rolling expiration is off unless asked for.
 	}
 	if got != want {
@@ -22,6 +22,7 @@ func TestSessionConfigDefaults(t *testing.T) {
 	set := SessionConfig{
 		ExpiresIn: time.Hour, PendingExpiresIn: time.Minute, UpdateAge: time.Second,
 		FreshAge: 2 * time.Minute, MaxConcurrent: 3, CaptureIPAndAgent: true, UnversionedCacheTTL: 5 * time.Second,
+		VersionedCacheTTL: 30 * time.Second, CacheFailureMode: FailOpen,
 	}
 	if got := set.WithDefaults(); got != set {
 		t.Errorf("WithDefaults changed a config that was set: %+v", got)
@@ -33,6 +34,11 @@ func TestSessionConfigValidate(t *testing.T) {
 	if err := (SessionConfig{}).Validate(); err != nil {
 		t.Errorf("a zero config: %v", err)
 	}
+	for _, mode := range []FailureMode{FailClosed, FailOpen} {
+		if err := (SessionConfig{CacheFailureMode: mode}).Validate(); err != nil {
+			t.Errorf("%s: %v", mode, err)
+		}
+	}
 	for name, tc := range map[string]struct {
 		cfg  SessionConfig
 		want string
@@ -42,6 +48,8 @@ func TestSessionConfigValidate(t *testing.T) {
 		"a negative update age":       {SessionConfig{UpdateAge: -time.Hour}, "UpdateAge"},
 		"a negative fresh age":        {SessionConfig{FreshAge: -time.Hour}, "FreshAge"},
 		"a negative cache lifetime":   {SessionConfig{UnversionedCacheTTL: -time.Hour}, "UnversionedCacheTTL"},
+		"a negative versioned cap":    {SessionConfig{VersionedCacheTTL: -time.Hour}, "VersionedCacheTTL"},
+		"an unknown failure mode":     {SessionConfig{CacheFailureMode: "fail_soft"}, `CacheFailureMode is "fail_soft"`},
 	} {
 		err := tc.cfg.Validate()
 		if err == nil || !strings.Contains(err.Error(), tc.want) {

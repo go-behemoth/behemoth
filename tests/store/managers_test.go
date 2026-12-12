@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -592,6 +593,10 @@ func TestSessionCacheOnRedis(t *testing.T) {
 	_, version, err := kv.GetVersioned(ctx, key)
 	require.NoError(t, err, "the new session is cached")
 	assert.Zero(t, version)
+	ttl, err := client.PTTL(ctx, key).Result()
+	require.NoError(t, err)
+	assert.LessOrEqual(t, ttl, core.DefaultVersionedCacheTTL, "a live session's copy lives for the cap at most (ADR-0014)")
+	assert.Greater(t, ttl, core.DefaultVersionedCacheTTL-time.Minute)
 
 	require.NoError(t, client.Del(ctx, key).Err()) // evicted, so the next Get misses
 	kv.beforeSet = func() { require.NoError(t, sm.Revoke(ctx, sess.ID, "user_logout")) }
@@ -1773,27 +1778,42 @@ func TestSessionManagerReportsFailures(t *testing.T) {
 	})
 }
 
-// A session cache that fails costs only speed: each operation still
-// succeeds against the database, and each failed write is logged.
+// A cache that fails every call, reads included, fails open for lookups:
+// each one reads the database, where the revoke has landed. The revoke logs
+// the failed write, and under FailClosed, the default, reports it as
+// server_busy, with the cache's error as its cause: from this replica, an
+// outage of the whole cache looks the same as one replica cut off from it.
+// Under FailOpen the revoke returns nil. A mode Boot would refuse reports as
+// FailClosed does, so a value that got past Validate can't turn the report
+// off. See ADR-0014.
 func TestSessionCacheFailuresAreLogged(t *testing.T) {
 	ctx := context.Background()
-	for name, kv := range map[string]behemoth.KeyValueStorage{
-		"versioned": brokenKV{},
-		"plain":     plainKV{brokenKV{}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			tel, rec := telemetrytest.New()
-			sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), kv, testCrypto(t), core.SessionConfig{ExpiresIn: time.Hour},
-				&passDispatcher{}, tel, managersAuth)
-			sess, raw, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
-			require.NoError(t, err)
-			_, err = sm.Get(ctx, raw)
-			require.NoError(t, err)
-			require.NoError(t, sm.Revoke(ctx, sess.ID, "test"))
-			_, err = sm.Get(ctx, raw)
-			assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "the database decides: %v", err)
-			assert.NotEmpty(t, rec.Logger.At(slog.LevelWarn))
-		})
+	for mode, closed := range map[core.FailureMode]bool{"": true, core.FailClosed: true, core.FailOpen: false, "fail_soft": true} {
+		for name, kv := range map[string]behemoth.KeyValueStorage{
+			"versioned": brokenKV{},
+			"plain":     plainKV{brokenKV{}},
+		} {
+			t.Run(fmt.Sprintf("%q/%s", mode, name), func(t *testing.T) {
+				tel, rec := telemetrytest.New()
+				sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), kv, testCrypto(t),
+					core.SessionConfig{ExpiresIn: time.Hour, CacheFailureMode: mode}, &passDispatcher{}, tel, managersAuth)
+				sess, raw, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+				require.NoError(t, err)
+				_, err = sm.Get(ctx, raw)
+				require.NoError(t, err)
+				err = sm.Revoke(ctx, sess.ID, "test")
+				if closed {
+					assert.True(t, errs.IsCode(err, errs.CodeServerBusy), "the failed write is reported: %v", err)
+					assert.ErrorIs(t, err, errUnreachable, "with the cache's error as its cause")
+					assert.False(t, errs.IsRejection(err), "an outage is not the caller's fault")
+				} else {
+					assert.NoError(t, err, "FailOpen only logs")
+				}
+				_, err = sm.Get(ctx, raw)
+				assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "the database decides: %v", err)
+				assert.NotEmpty(t, rec.Logger.At(slog.LevelWarn))
+			})
+		}
 	}
 }
 
@@ -1810,6 +1830,314 @@ func (brokenKV) SetIfNewer(context.Context, string, string, int64, time.Duration
 }
 func (brokenKV) GetVersioned(context.Context, string) (string, int64, error) {
 	return "", 0, errUnreachable
+}
+
+// A revoke by a replica that can't reach the session cache revokes the row
+// all the same, and under FailClosed, the default, reports the write it
+// couldn't make as server_busy. The healthy replica cached the session while
+// it was in use, so it still reads the active copy. A second revoke, from
+// the healthy replica, writes the revoked copy, and the session is refused
+// there too. See ADR-0014.
+func TestSessionRevokedWhileTheCacheIsUnreachableIsRefused(t *testing.T) {
+	ctx := context.Background()
+	for _, versioned := range []bool{true, false} {
+		for _, op := range revokeOps() {
+			t.Run(cacheKind(versioned)+"/"+op.name, func(t *testing.T) {
+				healthy, cutOff, mem := cacheReplicas(t, versioned, core.SessionConfig{ExpiresIn: time.Hour})
+				sess, raw := cachedSession(t, healthy, mem)
+
+				err := op.revoke(ctx, cutOff, sess)
+				assert.True(t, errs.IsCode(err, errs.CodeServerBusy), "the revoke reports the cache write it couldn't make: %v", err)
+				require.Equal(t, map[string]models.SessionState{sess.ID: models.SessionRevoked},
+					sessionStates(t, healthy, "u1"), "the row is revoked all the same")
+				_, err = healthy.Get(ctx, raw)
+				require.NoError(t, err, "the healthy replica still reads the active copy, which the report is about")
+
+				require.NoError(t, op.revoke(ctx, healthy, sess))
+				_, err = healthy.Get(ctx, raw)
+				assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked),
+					"a second revoke, from the healthy replica, ends the session: %v", err)
+			})
+		}
+	}
+}
+
+// Under FailOpen, a revoke whose cache write fails returns nil, and the
+// active copy it leaves validates the session from the cache until the copy
+// expires: VersionedCacheTTL after it was written with a VersionedCache,
+// UnversionedCacheTTL without one. A second revoke, from a replica that
+// reaches the cache, still ends the session at once. See ADR-0014.
+func TestSessionRevokeUnderFailOpenLeavesTheCopyForTheCap(t *testing.T) {
+	ctx := context.Background()
+	for versioned, ttl := range map[bool]time.Duration{true: core.DefaultVersionedCacheTTL, false: core.DefaultUnversionedCacheTTL} {
+		for _, op := range revokeOps() {
+			t.Run(cacheKind(versioned)+"/"+op.name, func(t *testing.T) {
+				healthy, cutOff, mem := cacheReplicas(t, versioned, core.SessionConfig{ExpiresIn: time.Hour, CacheFailureMode: core.FailOpen})
+				sess, raw := cachedSession(t, healthy, mem)
+
+				require.NoError(t, op.revoke(ctx, cutOff, sess), "FailOpen only logs")
+				require.Equal(t, map[string]models.SessionState{sess.ID: models.SessionRevoked}, sessionStates(t, healthy, "u1"))
+				_, err := healthy.Get(ctx, raw)
+				require.NoError(t, err, "the active copy still validates the session")
+				assert.Equal(t, ttl, mem.ttl(sess.LookupHash), "until the cap runs out")
+
+				require.NoError(t, op.revoke(ctx, healthy, sess))
+				_, err = healthy.Get(ctx, raw)
+				assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "%v", err)
+			})
+		}
+	}
+}
+
+// revokeOp is one of the two revokes a caller asks for.
+type revokeOp struct {
+	name   string
+	revoke func(context.Context, core.SessionManager, *models.Session) error
+}
+
+// revokeOps returns Revoke, which ends one session, and RevokeAllForUser,
+// which ends every session of its user.
+func revokeOps() []revokeOp {
+	return []revokeOp{
+		{"Revoke", func(ctx context.Context, sm core.SessionManager, s *models.Session) error {
+			return sm.Revoke(ctx, s.ID, "user_logout")
+		}},
+		{"RevokeAllForUser", func(ctx context.Context, sm core.SessionManager, s *models.Session) error {
+			return sm.RevokeAllForUser(ctx, s.UserID, "user_logout", "")
+		}},
+	}
+}
+
+// cacheKind names a cache that orders its writes, or one that doesn't.
+func cacheKind(versioned bool) string {
+	if versioned {
+		return "versioned"
+	}
+	return "plain"
+}
+
+// cacheReplicas returns two session managers over one database, as two
+// replicas of one application, both with cfg. healthy reaches mem, the cache
+// the two share. A network fault separates cutOff from the cache, so every
+// call it makes to the cache fails. versioned picks a cache that orders its
+// writes, as Redis does, or a plain one.
+func cacheReplicas(t *testing.T, versioned bool, cfg core.SessionConfig) (healthy, cutOff core.SessionManager, mem *memoryKV) {
+	t.Helper()
+	mem = &memoryKV{}
+	var reachable, unreachable behemoth.KeyValueStorage = mem, brokenKV{}
+	if !versioned {
+		reachable, unreachable = plainKV{mem}, plainKV{brokenKV{}}
+	}
+	db := sessionsTokensDB(t)
+	healthy = auth.NewSessionManager(store.New(db), reachable, testCrypto(t), cfg, &passDispatcher{}, nil, managersAuth)
+	cutOff = auth.NewSessionManager(store.New(db), unreachable, testCrypto(t), cfg, &passDispatcher{}, nil, managersAuth)
+	return healthy, cutOff, mem
+}
+
+// cachedSession creates an active session of u1 through sm and reads it
+// once, as a request does, so that mem, sm's cache, holds its active copy.
+func cachedSession(t *testing.T, sm core.SessionManager, mem *memoryKV) (*models.Session, string) {
+	t.Helper()
+	ctx := context.Background()
+	sess, raw, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+	require.NoError(t, err)
+	_, err = sm.Get(ctx, raw)
+	require.NoError(t, err)
+	require.NotNil(t, mem.session(sess.LookupHash), "the session is cached")
+	return sess, raw
+}
+
+// During an outage of the whole cache, RevokeAllForUser revokes every
+// session of the user but the one it keeps, and then reports the failed
+// writes, once. Each lookup reads the database then, so the revokes take
+// effect at once. Stopping at the first failed write would have left the
+// other sessions active. See ADR-0014.
+func TestSessionRevokeAllRevokesEveryRowWhileTheCacheIsDown(t *testing.T) {
+	ctx := context.Background()
+	d := &passDispatcher{}
+	sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), brokenKV{}, testCrypto(t),
+		core.SessionConfig{ExpiresIn: time.Hour}, d, nil, managersAuth)
+	var sessions []*models.Session
+	var raws []string
+	for range 3 {
+		sess, raw, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+		require.NoError(t, err)
+		sessions, raws = append(sessions, sess), append(raws, raw)
+	}
+
+	err := sm.RevokeAllForUser(ctx, "u1", "password_reset", sessions[0].ID)
+	assert.True(t, errs.IsCode(err, errs.CodeServerBusy), "%v", err)
+	assert.Equal(t, map[string]models.SessionState{
+		sessions[0].ID: models.SessionActive, sessions[1].ID: models.SessionRevoked, sessions[2].ID: models.SessionRevoked,
+	}, sessionStates(t, sm, "u1"))
+	assert.Equal(t, 2, d.fired(hooks.HookSessionAfterRevoke))
+	_, err = sm.Get(ctx, raws[0])
+	assert.NoError(t, err, "the session it keeps")
+	for _, raw := range raws[1:] {
+		_, err = sm.Get(ctx, raw)
+		assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "%v", err)
+	}
+
+	err = sm.RevokeAllForUser(ctx, "u1", "password_reset", sessions[0].ID)
+	assert.True(t, errs.IsCode(err, errs.CodeServerBusy), "a retry writes the revoked copies again, and fails again: %v", err)
+	assert.Equal(t, 2, d.fired(hooks.HookSessionAfterRevoke), "a revoke of a revoked session fires no point")
+}
+
+// RevokeAllForUser writes the revoked copy again for the user's revoked
+// sessions that have not expired, as a repeated Revoke does, and leaves the
+// expired ones alone: their copies are refused as expired anyway.
+func TestSessionRevokeAllWritesTheRevokedCopiesAgain(t *testing.T) {
+	ctx := context.Background()
+	mem := &memoryKV{}
+	sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), mem, testCrypto(t),
+		core.SessionConfig{ExpiresIn: time.Hour, PendingExpiresIn: 50 * time.Millisecond}, &passDispatcher{}, nil, managersAuth)
+	revoked, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+	require.NoError(t, err)
+	expired, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionPending})
+	require.NoError(t, err)
+	require.NoError(t, sm.Revoke(ctx, revoked.ID, "user_logout"))
+	require.NoError(t, sm.Revoke(ctx, expired.ID, "user_logout"))
+	time.Sleep(60 * time.Millisecond) // the pending session expires
+	mem.clear()
+
+	require.NoError(t, sm.RevokeAllForUser(ctx, "u1", "password_reset", ""))
+	copied := mem.session(revoked.LookupHash)
+	require.NotNil(t, copied, "the revoked copy is written again")
+	assert.Equal(t, models.SessionRevoked, copied.State)
+	assert.Nil(t, mem.session(expired.LookupHash), "an expired session is left alone")
+}
+
+// A revoke that loses to a concurrent one still writes the revoked copy,
+// since the revoke that won may have failed to write it, and reports its own
+// write when that fails. Only the winner fires auth.session.afterRevoke.
+func TestSessionRevokeThatLosesReportsItsCacheWrite(t *testing.T) {
+	ctx := context.Background()
+	d := &interceptDispatcher{}
+	sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), brokenKV{}, testCrypto(t),
+		core.SessionConfig{ExpiresIn: time.Hour}, d, nil, managersAuth)
+	sess, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+	require.NoError(t, err)
+
+	var won error
+	d.once = map[core.HookPoint]func(){hooks.HookSessionBeforeRevoke: func() {
+		won = sm.Revoke(ctx, sess.ID, "first")
+	}}
+	lost := sm.Revoke(ctx, sess.ID, "second")
+	assert.True(t, errs.IsCode(won, errs.CodeServerBusy), "the revoke that won: %v", won)
+	assert.True(t, errs.IsCode(lost, errs.CodeServerBusy), "the revoke that lost: %v", lost)
+	assert.Equal(t, 1, d.fired(hooks.HookSessionAfterRevoke))
+}
+
+// revokeOrder is a dispatcher that records the session of each
+// auth.session.afterRevoke point, in the order they fire.
+type revokeOrder struct {
+	passDispatcher
+	ids []string
+}
+
+func (d *revokeOrder) RunAfter(h *core.HookContext, point core.HookPoint, payload any) error {
+	if point == hooks.HookSessionAfterRevoke {
+		d.ids = append(d.ids, payload.(*models.Session).ID)
+	}
+	return d.passDispatcher.RunAfter(h, point, payload)
+}
+
+// RevokeAllForUser revokes a user's sessions oldest first, so its
+// auth.session.afterRevoke points fire in the order the sessions were
+// created.
+func TestSessionRevokeAllRevokesTheOldestFirst(t *testing.T) {
+	ctx := context.Background()
+	d := &revokeOrder{}
+	sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), nil, testCrypto(t),
+		core.SessionConfig{ExpiresIn: time.Hour}, d, nil, managersAuth)
+	var created []string
+	for range 3 {
+		sess, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+		require.NoError(t, err)
+		created = append(created, sess.ID)
+		time.Sleep(5 * time.Millisecond) // created_at orders them
+	}
+	require.NoError(t, sm.RevokeAllForUser(ctx, "u1", "password_reset", ""))
+	assert.Equal(t, created, d.ids)
+}
+
+// RevokeAllForUser leaves out a revoked session that has expired: no copy of
+// it can still accept its token. With the cache down, a user whose sessions
+// have all ended that way is signed out everywhere without an error.
+func TestSessionRevokeAllSkipsExpiredSessionsWhileTheCacheIsDown(t *testing.T) {
+	for _, versioned := range []bool{true, false} {
+		t.Run(cacheKind(versioned), func(t *testing.T) {
+			ctx := context.Background()
+			var kv behemoth.KeyValueStorage = brokenKV{}
+			if !versioned {
+				kv = plainKV{brokenKV{}}
+			}
+			sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), kv, testCrypto(t),
+				core.SessionConfig{ExpiresIn: time.Hour, PendingExpiresIn: 50 * time.Millisecond}, &passDispatcher{}, nil, managersAuth)
+			expired, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionPending})
+			require.NoError(t, err)
+			err = sm.Revoke(ctx, expired.ID, "user_logout")
+			require.True(t, errs.IsCode(err, errs.CodeServerBusy), "the cache is down: %v", err)
+			time.Sleep(60 * time.Millisecond) // the session expires
+
+			assert.NoError(t, sm.RevokeAllForUser(ctx, "u1", "password_reset", ""), "no cache write was needed")
+		})
+	}
+}
+
+// The revoke that makes room for a new session logs a failed cache write and
+// doesn't report it, whatever CacheFailureMode says. The session ends to keep
+// its user under the limit, and reporting would refuse the sign-in.
+func TestSessionLimitEvictionOnlyLogsAFailedCacheWrite(t *testing.T) {
+	ctx := context.Background()
+	tel, rec := telemetrytest.New()
+	sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), brokenKV{}, testCrypto(t),
+		core.SessionConfig{ExpiresIn: time.Hour, MaxConcurrent: 1, EvictOldestOnLimit: true}, &passDispatcher{}, tel, managersAuth)
+	first, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+	require.NoError(t, err)
+	rec.Logger.Reset()
+
+	second, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+	require.NoError(t, err, "the sign-in goes on")
+	assert.Equal(t, map[string]models.SessionState{first.ID: models.SessionRevoked, second.ID: models.SessionActive}, sessionStates(t, sm, "u1"))
+	assert.NotEmpty(t, rec.Logger.At(slog.LevelWarn), "the failed write is logged")
+}
+
+// A copy of an active or pending session in a VersionedCache lives for
+// VersionedCacheTTL at most, and less when the session ends sooner. The cap
+// bounds how long a copy that a failed revoke leaves behind validates the
+// session. A revoked copy lives until the session would have ended, so that
+// it outlives every older copy (ADR-0011). See ADR-0014.
+func TestSessionCacheCapsTheCopiesOfLiveSessions(t *testing.T) {
+	ctx := context.Background()
+	mem := &memoryKV{}
+	sm := auth.NewSessionManager(store.New(sessionsTokensDB(t)), mem, testCrypto(t),
+		core.SessionConfig{ExpiresIn: time.Hour, PendingExpiresIn: 2 * time.Minute}, &passDispatcher{}, nil, managersAuth)
+	active, raw, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+	require.NoError(t, err)
+	assert.Equal(t, core.DefaultVersionedCacheTTL, mem.ttl(active.LookupHash), "the default cap")
+	mem.clear()
+	_, err = sm.Get(ctx, raw)
+	require.NoError(t, err)
+	assert.Equal(t, core.DefaultVersionedCacheTTL, mem.ttl(active.LookupHash), "a cache miss writes the copy it read under the cap too")
+
+	pending, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionPending})
+	require.NoError(t, err)
+	assert.Greater(t, mem.ttl(pending.LookupHash), time.Minute)
+	assert.LessOrEqual(t, mem.ttl(pending.LookupHash), 2*time.Minute, "a session that ends sooner is cached until it ends")
+	promoted, _, err := sm.Promote(ctx, pending.ID, core.FactorTOTP)
+	require.NoError(t, err)
+	assert.Equal(t, core.DefaultVersionedCacheTTL, mem.ttl(promoted.LookupHash), "the promoted session's copy")
+
+	require.NoError(t, sm.Revoke(ctx, active.ID, "user_logout"))
+	assert.Greater(t, mem.ttl(active.LookupHash), 59*time.Minute, "a revoked copy lives until the session would have ended")
+
+	chosen := &memoryKV{}
+	capped := auth.NewSessionManager(store.New(sessionsTokensDB(t)), chosen, testCrypto(t),
+		core.SessionConfig{ExpiresIn: time.Hour, VersionedCacheTTL: 30 * time.Second}, &passDispatcher{}, nil, managersAuth)
+	sess, _, err := capped.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
+	require.NoError(t, err)
+	assert.Equal(t, 30*time.Second, chosen.ttl(sess.LookupHash), "the cap the application chose")
 }
 
 // A session is fresh for FreshAge after it was created or promoted.

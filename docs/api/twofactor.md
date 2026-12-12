@@ -79,7 +79,7 @@ A method is on once the user proves they hold it, in two calls:
 The setup follows these rules:
 
 - **The first method brings the recovery codes.** `Confirm` returns them in `RecoveryCodes`, the only time they are shown: only keyed hashes are stored. Each is ten characters, such as `7K3QX-M9P2D`. `RegenerateRecoveryCodes` replaces the set.
-- **The first method ends the user's other sessions**, with the revoke reason `two_factor_enabled` (`twofactor.SessionRevokedEnabled`): they were opened without a second factor. The session that confirms stays.
+- **The first method ends the user's other sessions**, with the revoke reason `two_factor_enabled` (`twofactor.SessionRevokedEnabled`): they were opened without a second factor. The session that confirms stays. If ending them fails, `Confirm` returns the error, the method stays on, and the recovery codes are not shown. Get a new set with `RegenerateRecoveryCodes`. During an outage of the session cache, the error is a `503` with `server_busy`. See [When the session cache is down](sessions.md#when-the-session-cache-is-down).
 - **A method keeps the destination it was confirmed with.** Codes go to that address or number, whatever the account's email or phone number becomes. Set the method up again to change it.
 - **A new TOTP setup keeps the old secret working** until the new one is confirmed.
 - **The TOTP secret is stored sealed,** like an OAuth token: the store encrypts it with your secrets, for its user. A secret copied into another user's row does not work there.
@@ -173,6 +173,7 @@ The flows behave as follows:
 | `phone_number_invalid_input` | `400` | a number that is not in E.164 form |
 | `rate_limited` | `429` | more attempts than a rule under [Rate limits](#rate-limits) allows |
 | `server_busy` | `503` | the storage of a rate limit failed or was too slow to count the attempt; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) |
+| `server_busy` | `503` | `Confirm` of the first method turned it on and revoked the other sessions, but couldn't write the session cache; see [Turn a method on](#turn-a-method-on) |
 
 ## Hooks
 

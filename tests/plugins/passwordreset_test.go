@@ -75,14 +75,15 @@ const (
 // and the connection parameters of the database.
 func bootResetWith(t *testing.T, opts emailpassword.ResetOptions, tokens core.TokenConfig, dbParams string, hookFn func(reg core.HookRegistry) error) (*resetApp, *models.User) {
 	t.Helper()
-	return bootResetPlugin(t, emailpassword.Options{Reset: opts}, tokens, dbParams, nil, hookFn)
+	return bootResetPlugin(t, emailpassword.Options{Reset: opts}, tokens, dbParams, nil, nil, hookFn)
 }
 
 // bootResetPlugin is bootResetWith for a plugin with options of its own,
-// such as password rules, and a wrapper for the database, which a test uses
-// to make a call fail. A nil wrapDB leaves the database as it is. Its Reset
+// such as password rules, a wrapper for the database, which a test uses to
+// make a call fail, and the key-value storage of BootConfig.KV. A nil wrapDB
+// leaves the database as it is, and a nil kv boots without one. Its Reset
 // options get the default link URL.
-func bootResetPlugin(t *testing.T, pluginOpts emailpassword.Options, tokens core.TokenConfig, dbParams string, wrapDB func(behemoth.Database) behemoth.Database, hookFn func(reg core.HookRegistry) error) (*resetApp, *models.User) {
+func bootResetPlugin(t *testing.T, pluginOpts emailpassword.Options, tokens core.TokenConfig, dbParams string, wrapDB func(behemoth.Database) behemoth.Database, kv behemoth.KeyValueStorage, hookFn func(reg core.HookRegistry) error) (*resetApp, *models.User) {
 	t.Helper()
 	ctx := context.Background()
 	opts := pluginOpts.Reset
@@ -117,6 +118,7 @@ func bootResetPlugin(t *testing.T, pluginOpts emailpassword.Options, tokens core
 		Token:     tokens,
 		Telemetry: tel,
 		HTTP:      app.mounted,
+		KV:        kv,
 		Hooks:     hookFn,
 	})
 	require.NoError(t, err)
@@ -1287,7 +1289,7 @@ func TestPasswordResetAppliesThePasswordRules(t *testing.T) {
 				return nil
 			},
 			Reset: reset,
-		}, core.TokenConfig{}, resetDBParams, nil, nil)
+		}, core.TokenConfig{}, resetDBParams, nil, nil, nil)
 		seen = nil // Ada's sign-up went through it
 		refused := map[string]string{
 			"one under the minimum":                       strings.Repeat("x", 9),
@@ -1404,7 +1406,7 @@ func TestPasswordResetLinkThatCouldNotBeSentOrRevoked(t *testing.T) {
 	var revokeFails atomic.Bool
 	var failures []core.FailureReason
 	app, user := bootResetPlugin(t, emailpassword.Options{Reset: emailpassword.ResetOptions{WaitForSend: true}}, core.TokenConfig{}, resetDBParams,
-		func(db behemoth.Database) behemoth.Database { return failingRevokes{Database: db, on: &revokeFails} },
+		func(db behemoth.Database) behemoth.Database { return failingRevokes{Database: db, on: &revokeFails} }, nil,
 		func(reg core.HookRegistry) error {
 			return reg.OnFailed(emailpassword.HookResetRequestFailed, func(_ *core.HookContext, reason core.FailureReason) error {
 				failures = append(failures, reason)
@@ -1445,6 +1447,32 @@ func TestPasswordResetLinkThatCouldNotBeSentOrRevoked(t *testing.T) {
 		assert.ErrorIs(t, reason.Cause, errSMTP, "request %d", i)
 		assert.Equal(t, user.ID, reason.SubjectID, "request %d", i)
 	}
+}
+
+// A reset whose session cache write fails reports it under the default
+// SessionConfig.CacheFailureMode, after it has done everything else. The
+// password is set, the link is used up, the sessions are revoked in the
+// database, and the user is told their password changed.
+func TestPasswordResetWhileTheSessionCacheIsDown(t *testing.T) {
+	ctx := context.Background()
+	app, _ := bootResetPlugin(t, emailpassword.Options{Reset: emailpassword.ResetOptions{WaitForSend: true}}, core.TokenConfig{}, resetDBParams, nil, downKV{}, nil)
+	signedIn, err := app.signIn(resetOldPassword)
+	require.NoError(t, err)
+	link := app.link(t)
+
+	_, err = app.plugin.ResetPassword(ctx, link.Token, resetNewPassword)
+	assert.True(t, errs.IsCode(err, errs.CodeServerBusy), "the caller is told the revoke is not finished: %v", err)
+	assert.ErrorIs(t, err, errRedisDown)
+
+	ended, err := app.ac.Store.FindSessionByID(ctx, signedIn.Session.ID)
+	require.NoError(t, err)
+	assert.Equal(t, emailpassword.SessionRevokedPasswordReset, ended.RevokedReason, "the row ended the session")
+	require.Eventually(t, func() bool { return app.outbox.last(t).Kind == core.MailPasswordChanged }, 5*time.Second, time.Millisecond,
+		"the user is told, since the password changed")
+	_, err = app.signIn(resetNewPassword)
+	require.NoError(t, err, "the new password signs in")
+	_, err = app.plugin.ResetPassword(ctx, link.Token, "yet another password")
+	assert.True(t, invalidResetToken(err), "the link was used up: %v", err)
 }
 
 // The notice that tells a user their password changed is a courtesy. When it

@@ -624,25 +624,29 @@ func storePasswordHash(ctx context.Context, tx *store.Store, userID, hash string
 //
 // All existing sessions are revoked so anyone using the old password or
 // an existing session must sign in again. If revocation fails, the password
-// is still changed and the caller receives an error.
+// is still changed and the caller receives an error. Under
+// SessionConfig.CacheFailureMode's default, that includes a revoke whose
+// session cache write failed, after the rows were revoked.
 //
 // The user is then notified in the background in case the change was
-// unauthorized. Notification failures do not undo the password change or
+// unauthorized, also when the revocation failed, since the password changed
+// either way. Notification failures do not undo the password change or
 // affect the response. Failed queue attempts are logged. No notice is sent
 // when the mailer is unavailable or the user has no email address.
 func (p *Plugin) afterPasswordChange(ctx context.Context, user *models.User) error {
 	ac := p.authContext
+	var revokeErr error
 	if err := ac.SessionManager.RevokeAllForUser(ctx, user.ID, SessionRevokedPasswordReset, ""); err != nil {
-		return fmt.Errorf("emailpassword: the password was set, but ending the user's sessions failed: %w", err)
+		revokeErr = fmt.Errorf("emailpassword: the password was set, but ending the user's sessions failed: %w", err)
 	}
 	if ac.Mailer == nil || !ac.Mailer.Configured() || user.Email == "" {
-		return nil
+		return revokeErr
 	}
 	notice := core.MailMessage{Kind: core.MailPasswordChanged, To: store.NormalizeEmail(user.Email), User: user}
 	if err := ac.Mailer.SendAsync(ctx, notice); err != nil {
 		p.log.Warn(ctx, "the password changed notice was not queued", telemetry.ErrorFields(err))
 	}
-	return nil
+	return revokeErr
 }
 
 // ValidatePassword checks a new password against the plugin's configured

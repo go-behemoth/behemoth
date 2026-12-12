@@ -28,6 +28,8 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 | `EvictOldestOnLimit` | false | At the limit, end the user's oldest active session to make room. A sign-in that waits for a second factor makes room once the second factor passes. When false, a sign-in at the limit is refused with `401` and the code `session_limit_reached`, before its second factor when it needs one. |
 | `CaptureIPAndAgent` | false | Record the client's IP address and user agent on the session. |
 | `UnversionedCacheTTL` | 1 minute | How long a session stays in the session cache when the key-value storage can't order the cache's writes. See [The session cache](#the-session-cache). |
+| `VersionedCacheTTL` | 5 minutes | How long a session that is not revoked stays in the session cache when the key-value storage orders the cache's writes, as the Redis adapter does. See [The session cache](#the-session-cache). |
+| `CacheFailureMode` | `core.FailClosed` | What a revoke does when it can't write the session cache. `core.FailClosed` returns an error, which a route answers with `503`. `core.FailOpen` succeeds, and `Boot` logs a warning at each start while it is set. See [When the session cache is down](#when-the-session-cache-is-down). |
 
 `BootConfig.Router.Carrier`, a `httpapi.TokenCarrierConfig`:
 
@@ -39,7 +41,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 | `CookieSameSite` | `httpapi.SameSiteLax` | The cookie's `SameSite` attribute: `httpapi.SameSiteLax`, `httpapi.SameSiteStrict`, or `httpapi.SameSiteNone`. |
 | `CookieInsecure` | false | Leaves `Secure` off the cookie, for development over plain HTTP, `localhost` included. Needs an `http` `RouterConfig.BaseURL`. `Boot` logs a warning while it is set. See [Cookie attributes](#cookie-attributes). |
 
-A negative duration, a `Delivery` that is not one of the four values, and a cookie setting that can't work are configuration errors from `Boot`. See [Cookie attributes](#cookie-attributes) for the cookie settings `Boot` refuses.
+A negative duration, a `Delivery` or `CacheFailureMode` that is not one of its values, and a cookie setting that can't work are configuration errors from `Boot`. See [Cookie attributes](#cookie-attributes) for the cookie settings `Boot` refuses.
 
 ### The session cache
 
@@ -47,12 +49,35 @@ With a key-value storage in `BootConfig.KV`, the session manager keeps a copy of
 
 Two requests can write copies of one session at nearly the same time. One of them may be a request that read the session just before another request revoked it. Its copy is older, and must not replace the revoked one. Behemoth orders the copies by the session's `version` column, which every update of the session raises by one:
 
-- **A storage that implements `core.VersionedCache` keeps the latest copy.** It writes a copy only when the copy's version is later than the one it holds, whatever order the copies arrive in. A revoked session stays revoked in the cache, and a session stays in the cache for its whole life. The Redis adapter implements `core.VersionedCache`.
+- **A storage that implements `core.VersionedCache` keeps the latest copy.** It writes a copy only when the copy's version is later than the one it holds, whatever order the copies arrive in. A revoked session stays revoked in the cache until it would have expired. A session that is not revoked stays in the cache for `VersionedCacheTTL` at most. After that, the next request reads it from the database and caches it again. The Redis adapter implements `core.VersionedCache`.
 - **A storage that implements only `behemoth.KeyValueStorage` keeps the last copy written.** The session manager then keeps each copy for `UnversionedCacheTTL` at most. A revoke that races a request's cache write can leave the session valid from the cache for that long.
 
 If you bring your own key-value storage, implement `core.VersionedCache` on it. `SetIfNewer` must compare the versions and write the value as one atomic step, as the Redis adapter does with a Lua script. A comparison followed by a separate write leaves the race open.
 
 The `version` column is new. Generate and apply a migration before you deploy a version of Behemoth that has it. The sessions that exist get version 0. On MongoDB, a session stored without the field reads as version 0 as well, and needs no migration.
+
+### When the session cache is down
+
+When the key-value storage fails, the session manager uses the database. A request's token is checked against the session row, and a sign-in or an extension goes through. Each failed write to the cache is logged as a warning.
+
+A revoke updates the row first. It then writes the revoked copy to the cache, or deletes the copy with a storage that has no versions. When that write fails, the cache can still hold the active copy. A replica that reads the copy accepts the token until the copy expires. `CacheFailureMode` says what the revoke does then:
+
+- **`core.FailClosed`**, the default, returns an unavailable error with the code `server_busy`. A route answers `503` with `{"error": "the server is busy, please try again later", "code": "server_busy"}` and a `Retry-After` header of one second. By then the row is revoked, and the `auth.session.afterRevoke` point has fired.
+- **`core.FailOpen`** logs a warning and succeeds. The active copy can keep the session valid for `VersionedCacheTTL`, or for `UnversionedCacheTTL` with a storage that has no versions.
+
+A failure of the database is an error in both modes.
+
+A second revoke of a revoked session writes the revoked copy again, so a retry finishes the revoke once the cache is back. `SessionManager.RevokeAllForUser` does the same for each revoked session of the user that has not expired. It revokes all the sessions first, and reports a failed write once, at the end.
+
+Under `core.FailClosed`, these routes answer `503` while the cache is down, although they made their change and revoked the rows:
+
+- `POST /sign-out` of the `emailpassword` plugin. See [Sign out](#sign-out).
+- `POST /password-reset/confirm` of the `emailpassword` plugin. The password is set, the link is used up, and the user is told their password changed. See [Email and password](emailpassword.md#what-a-reset-does).
+- `POST /two-factor/confirm` with the user's first method. The method is on. See [Two-factor authentication](twofactor.md#turn-a-method-on).
+- `POST /email/change/revert` of the `emailverification` plugin. The address is back. See [Email verification](emailverification.md#what-the-revert-link-does).
+- A route of your own that calls `Revoke` or `RevokeAllForUser`. See [Write a route that ends the session](#write-a-route-that-ends-the-session).
+
+Choose `core.FailOpen` when sign-out has to answer `200` during an outage, and a revoked session may stay valid for a few minutes. A lower `VersionedCacheTTL` shortens that time, and sends more requests to the database.
 
 ## Token delivery
 
@@ -223,7 +248,7 @@ curl -i -X POST localhost:8080/api/auth/sign-out --cookie 'session_token=r8_x6fa
 # {"status":"signed_out"}
 ```
 
-The cookie is removed when the sign-out went through. If a hook handler refuses the sign-out, the session is still live and the cookie stays.
+The cookie is removed when the sign-out went through. If a hook handler refuses the sign-out, the session is still live and the cookie stays. The cookie also stays when the sign-out answers `503` because the session cache couldn't be written, so that the client can try again. See [When the session cache is down](#when-the-session-cache-is-down).
 
 A session can also end without a sign-out from that browser: it was revoked from another device, ended with all the user's sessions, or expired. The browser still holds the cookie. The next request it sends to a route behind `httpapi.RequireSession` is refused with `401`, and that response removes the cookie. See [Protect your own routes](#protect-your-own-routes).
 
@@ -412,5 +437,5 @@ func signOutEverywhere(rctx *httpapi.RequestContext) error {
 }
 ```
 
-Call it only after the session has ended. A response that removes the cookie of a session that is still live leaves that session without a client. Do not call it when the session you ended is someone else's, as in an administrator's route: the cookie on the response is the caller's.
+Call it only after the session has ended. A response that removes the cookie of a session that is still live leaves that session without a client. Under `core.FailClosed`, a revoke that couldn't write the session cache returns an error although the rows are revoked. Return it as the example does, so that the client keeps its token and can try again. Do not call it when the session you ended is someone else's, as in an administrator's route: the cookie on the response is the caller's.
 
