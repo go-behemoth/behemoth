@@ -86,8 +86,9 @@ Tags are never moved or deleted after they are pushed.
   - `File` and `Variable` each hold one secret, as version 1, such as an OAuth client secret.
   - `Decode`, for `config.With`, reads a key such as an OAuth provider's `client_secret` from a configuration file. `{file: <path>}` gives a `File`, and `{env: <variable>}` a `Variable`. With `config.With(secretsource.Decode)` passed to `engine.BuildPlugins`, a file can configure Google and GitHub. See [The OAuth client secret](docs/api/configuration-files.md#the-oauth-client-secret).
 
-  `Dir` and `File` refuse a file that other users can read. An error of a source names the file or the variable, and never holds any part of a secret. `Decode` refuses a string, which could be the secret itself written into the file, and its errors show no value from the file.
+  `Dir` and `File` refuse a file that other users can read. An error of a source names the file or the variable, and never holds any part of a secret. `Decode` refuses a string, which could be the secret itself written into the file. It also refuses a relative path under `file`, and a name under `env` that starts with a digit or holds a character other than an ASCII letter, a digit, or an underscore, which catches most secrets written there by mistake. Its errors show no value from the file.
 - `behemoth secret generate`, which prints a new master secret: 32 random bytes as 64 hex characters, for a version's file of `secretsource.Dir` or an entry of `secretsource.Env`. The launcher runs it in any directory, without the Go toolchain or your setup. `cli.Run` and `cli.Main` run it without calling the application's two functions, which may be nil. See [`secret generate`](docs/api/cli.md#secret-generate).
+- The [Secrets](docs/api/secrets.md) page shows how to choose a source for the master secret, mount it on Kubernetes or Docker Compose, and rotate it, and why every version stays in the source.
 - `SessionConfig.VersionedCacheTTL`, five minutes by default (`core.DefaultVersionedCacheTTL`): how long a session that is not revoked stays in a session cache whose storage implements `core.VersionedCache`, such as the Redis adapter.
 
 ### Changed

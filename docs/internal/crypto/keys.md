@@ -85,11 +85,13 @@ Each source reads at each `Load`, and returns what it read. The key manager chec
 
 `Dir` reads `current` before the versions. Every change in a rotation adds a version, or moves `current` to a version the directory already holds, so an update that lands between the reads only adds versions. `Dir` skips the names that start with a dot, such as Kubernetes' `..data`, and refuses any other name that is neither a version nor `current`.
 
-`Decode` is the function a composition root passes to `config.With` for a key that holds a `crypto.SecretSource`, such as an OAuth provider's `client_secret`. It takes a map with exactly one key: `{file: <path>}` gives a `File`, and `{env: <variable>}` a `Variable`. Nothing is read until the source's first `Load`, which the OAuth plugin makes at `Init`, so a missing file fails there. A string is refused, since it could be the secret itself written into the file. The errors show no value from the file, and no key but `file` and `env`, because YAML reads `{<secret>}` as a map whose key is the secret. No key of a configuration file names the master secret's source yet.
+`Decode` is the function a composition root passes to `config.With` for a key that holds a `crypto.SecretSource`, such as an OAuth provider's `client_secret`. It takes a map with exactly one key: `{file: <path>}` gives a `File`, and `{env: <variable>}` a `Variable`. The path has to be absolute, and the name made of ASCII letters, digits and underscores, not starting with a digit; *`Decode` checks the form of a path and a name* below says why. Nothing is read until the source's first `Load`, which the OAuth plugin makes at `Init`, so a missing file fails there. A string is refused, since it could be the secret itself written into the file. The errors show no value from the file, and no key but `file` and `env`, because YAML reads `{<secret>}` as a map whose key is the secret. No key of a configuration file names the master secret's source yet.
 
 `behemoth secret generate` prints a new master secret: 32 bytes from `crypto/rand`, as 64 hex characters and a newline. That line is a file's content for `Dir` and `File`, which remove the newline, or the secret of an entry in `Env`. The secret has 32 bytes, the floor, so an application that raises `MinSecretBytes` needs a longer one, made another way. Package `internal/secretcmd` holds the command, and [`../migrations/cli.md`](../migrations/cli.md) describes how `cli` and the launcher run it.
 
 When the first load fails, the key manager's error ends with the source's error, which names what an operator has to fix.
+
+[`docs/api/secrets.md`](../../api/secrets.md) is the guide for applications: choosing a source, mounting a directory on Kubernetes or Docker Compose, and rotating step by step. Until a version can be retired safely, it asks to keep every version.
 
 ## Invariants
 
@@ -111,6 +113,7 @@ The tests pin each of them with known answers computed outside the code under te
 - **A changed secret is caught only by a process that is running.** Nothing records what a version's secret was, so a replica that starts after the change loads the new secret, and disagrees with the replicas that refused it. Their Error line is the sign. A fingerprint of each version, stored and checked at startup, would catch it.
 - **A refused update or a failed load is logged at every poll** until the source is fixed. A refused or invalid update is an Error line, and a polling watcher's failed load a Warn line.
 - **A version removed while the source still lists it comes back** at the next update, which counts as a rotation.
+- **`Decode` can't tell a name from a secret made of letters, digits and underscores** that starts with a letter, such as a GitHub client secret, in hex, whose first character is a letter. Written under `env`, such a secret passes, and the first load's error shows it as the name of a variable that is not set.
 
 ## Design decisions
 
@@ -140,6 +143,20 @@ The tests pin each of them with known answers computed outside the code under te
 **Decision:** Let `MinSecretBytes` only raise the floor, for every version. An application that lowered it has to remove its shorter versions before it upgrades, and what was hashed, signed, or sealed under them stops verifying or opening. Only an application that set `MinSecretBytes` under 32 can hold such a version, since the default was always 32. The RFC 5869 test builds its key manager without the constructor's checks (`crypto/export_test.go`).
 
 **Revisit if:** an application needs to keep a shorter version while it moves off it.
+
+### `Decode` checks the form of a path and a name
+
+**Context:** `Decode` refused a secret written straight under `client_secret`, and its errors showed no value. A secret written one level down, as `{env: <secret>}` or `{file: <secret>}`, passed, since any string could be a name or a path. The source's first load then failed, at the OAuth plugin's `Init`, and its error named the variable or the file, which was the secret. `Boot` returned that error, and an application logs it.
+
+**Options considered:**
+
+- *Refuse an `env` value that isn't a portable name of a variable* (`[A-Za-z_][A-Za-z0-9_]*`), with an error that doesn't show it. A secret with a `-`, a `.` or a `/`, such as Google's `GOCSPX-…`, is caught, and so is one that starts with a digit. A secret of letters, digits and underscores that starts with a letter is not. Kubernetes accepts names with `-` and `.`, which this refuses.
+- *Refuse a `file` value that isn't an absolute path.* A secret rarely starts with `/`, so nearly every pasted secret is caught. Mounted secrets have absolute paths. A relative path also depends on the process's working directory, though a development setup may use one.
+- *Leave the checks out,* and say in the API guide that the value under `env` or `file` is where the secret is, and that a failed load's error names it.
+
+**Decision:** Both checks. A path on Windows may also start with a slash or a backslash, on the current drive, so that a path such as `/run/secrets/google` is accepted on every platform. The API guide states both rules and the secrets that still pass as a name.
+
+**Revisit if:** a deployment needs a variable whose name has a `-` or a `.`, or a relative path.
 
 ## Tests
 
@@ -197,8 +214,9 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestEnvRefuses` | same | missing names, unset or empty variables, an empty entry, an entry without a version, version zero or with a leading zero, an empty secret, a version twice, a secret in the current variable, and a current version not held: configuration errors that name the variable and hold no part of a secret |
 | `TestVariableReadsOneSecret`, `TestVariableRefuses` | same | the value as version 1, from `Lookup` or the environment; no name, unset, and empty are refused |
 | `TestFileReadsOneSecret`, `TestFileRefuses` | `secretsource/file_test.go` | the content as version 1, without one trailing newline; no path, a missing file, an empty file, a directory, and a file others can read are refused |
-| `TestDecodeBuildsTheSource` | `secretsource/decode_test.go` | `{file: <path>}` gives a `File` and `{env: <variable>}` a `Variable`, in each kind of map that YAML, TOML and JSON libraries return |
-| `TestDecodeRefuses` | same | a string, a number, a boolean, a list, null, an empty map, both keys, any other key, and a value under `file` or `env` that is not a string or is empty; each message is exact, so it shows no value from the file, and a map with another key gives the same error whatever order the map lists its keys in |
+| `TestDecodeBuildsTheSource` | `secretsource/decode_test.go` | `{file: <path>}` gives a `File` and `{env: <variable>}` a `Variable`, in each kind of map that YAML, TOML and JSON libraries return; an absolute path of the platform the test runs on, and a name in lower case, are accepted |
+| `TestDecodeRefuses` | same | a string, a number, a boolean, a list, null, an empty map, both keys, any other key, a value under `file` or `env` that is not a string or is empty, a relative path, and a secret under `file` or `env`; each message is exact, so it shows no value from the file, and a map with another key gives the same error whatever order the map lists its keys in |
+| `TestDecodeChecksTheName` | same | a name with the first and the last character of each range it allows is accepted; one with a character just outside a range, a space, a NUL, or a letter outside ASCII, first or last, is refused, and so is one that starts with `0` or `9` |
 | `TestDecodeNamesTheKey` | same | through `config.Decode`, the error names the key that holds the refused value, such as `providers[1].client_secret` |
 | `TestBuildPluginsReadsTheClientSecrets` | `tests/engine/client_secret_test.go` | Google built from a file with its client secret in a file, and GitHub with its secret in a variable; each token request carries what its source holds at that moment, so a new secret in the file needs no restart |
 | `TestBootRefusesAMissingClientSecret` | same | `BuildPlugins` reads no secret, and a missing file stops `Boot` with a configuration error that names the field and the file |

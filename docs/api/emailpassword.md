@@ -71,7 +71,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-`SECRET_SOURCE` is your `crypto.SecretSource`, such as a `crypto.StaticSecretSource`.
+`SECRET_SOURCE` is your `crypto.SecretSource`, such as a `secretsource.Dir`; see [Secrets](secrets.md).
 
 The bound works as follows:
 

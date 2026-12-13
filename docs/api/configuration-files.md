@@ -111,7 +111,7 @@ factories := []core.PluginFactory{
 
 `oauth.ProviderConfig.ClientSecret` has the key `client_secret`, and holds a `crypto.SecretSource`. A file sets it when your program passes `config.With(secretsource.Decode)` to `BuildPlugins`. Without a `config.With` for `crypto.SecretSource`, a `client_secret` key fails, and the file can configure only OpenID Connect providers that are public clients.
 
-Under `client_secret`, the file says where the secret is: in a file, with the key `file`, or in an environment variable, with the key `env`.
+Under `client_secret`, the file says where the secret is: in a file, with the key `file` and the file's absolute path, or in an environment variable, with the key `env` and the variable's name. A name holds only ASCII letters, digits, and underscores, and doesn't start with a digit.
 
 ```yaml
 plugins:
@@ -137,19 +137,22 @@ import (
 plugins, err := engine.BuildPlugins(factories, file.Plugins, config.With(secretsource.Decode))
 ```
 
-The file and the variable hold the secret and nothing else. One newline at the end of the file is removed. The file's mode must not let other users read it: set `0400`, or `0440` with a group the process is in. Windows has no such mode, and the check is skipped there.
+The file and the variable hold the secret and nothing else. One newline at the end of the file is removed. The file's mode must not let other users read it: set `0400`, or `0440` with a group the process is in. Windows has no such mode, and the check is skipped there. [One secret: `File` and `Variable`](secrets.md#one-secret-file-and-variable) covers the two sources these keys give.
 
-The plugin reads the secret when it starts, and again for each request to the provider's token endpoint, so a new secret in the file takes effect without a restart. A missing file, a file that other users can read, and an unset variable stop `engine.Boot` with an error that names them:
+The plugin reads the secret when it starts, and again for each request to the provider's token or revocation endpoint, so a new secret in the file takes effect without a restart. A missing file, a file that other users can read, and an unset variable stop `engine.Boot` with an error that names them:
 
 ```text
 plugin "oauth" Init failed: oauth.Init: Options.Providers[1].ClientSecret: client secret: secretsource.Variable: GITHUB_CLIENT_SECRET is not set
 ```
 
-`BuildPlugins` refuses any other value under `client_secret`, such as the secret itself written in as a string. Its error doesn't show the value:
+`BuildPlugins` refuses any other value under `client_secret`: a string, such as the secret itself written into the file, a relative path under `file`, and a name with any other character under `env`. These checks catch most secrets written in the wrong place, and the errors don't show the value:
 
 ```text
 BuildPlugins: oauth.providers[0].client_secret: want {file: <path>} or {env: <variable>}, got a string
+BuildPlugins: oauth.providers[0].client_secret: want a variable's name under env, got a string with a character other than an ASCII letter, a digit or an underscore
 ```
+
+A secret made only of letters, digits, and underscores, starting with a letter, passes as a name. Written under `env`, it shows in the error of the plugin's first load, as the name of a variable that is not set.
 
 To read the secret from somewhere else, such as a secrets manager, pass a function of your own to `config.With`. It gets the key's value as your library read it, and returns a `crypto.SecretSource`. `BuildPlugins` reports its error with the key's path, so keep the value out of that error.
 

@@ -27,15 +27,15 @@ Pass the plugin to `Prepare`. It uses the core `users`, `accounts`, `sessions`, 
 
 ```go
 import (
-	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/plugins/oauth"
+	"github.com/go-behemoth/behemoth/secretsource"
 )
 
 plugin := oauth.New(oauth.Options{
 	Providers: []oauth.ProviderConfig{{
 		Kind:         oauth.KindGoogle,
 		ClientID:     "1234.apps.googleusercontent.com",
-		ClientSecret: crypto.StaticSecretSource{Secrets: map[int]string{1: GOOGLE_CLIENT_SECRET}, Current: 1},
+		ClientSecret: secretsource.Variable{Name: "GOOGLE_CLIENT_SECRET"},
 	}},
 	CallbackURL: "https://app.example.com/auth/callback",
 })
@@ -48,7 +48,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-Replace `GOOGLE_CLIENT_SECRET` with the client secret, read from where you keep secrets.
+`secretsource.Variable` reads the client secret from the environment variable `GOOGLE_CLIENT_SECRET`. To read it from a mounted file, use `secretsource.File`; see [One secret: `File` and `Variable`](secrets.md#one-secret-file-and-variable).
 
 Register the redirect URI of each provider at the provider. It is `CallbackURL`, then `/`, then the provider's id. `oauth.RedirectURI(callbackURL, id)` returns it:
 
@@ -109,7 +109,7 @@ The kinds differ as follows:
 | `KindGoogle` | `openid email profile` | the ID token, as for `KindOIDC`, with the issuer `https://accounts.google.com` |
 | `KindGitHub` | `read:user user:email` | GitHub's API. The subject is the user's numeric id, because a login can be renamed. The email is the primary address, and only when GitHub verified it. Without `user:email`, the identity has no email. |
 
-The plugin reads the client secret at `Boot`, and again for every code it redeems. To rotate a secret, make the new one current in the source. No restart is needed.
+The plugin reads the client secret at `Boot`, and again for each request to the provider's token or revocation endpoint. A new secret written into the file of a `secretsource.File` takes effect at the next request, with no restart. A new value of a `secretsource.Variable` takes a restart, since a process's environment doesn't change while it runs.
 
 ### What the built-in providers check
 
@@ -300,14 +300,12 @@ plugin := oauth.New(oauth.Options{
 	Providers: []oauth.ProviderConfig{{
 		Kind:         oauth.KindGoogle,
 		ClientID:     "1234.apps.googleusercontent.com",
-		ClientSecret: crypto.StaticSecretSource{Secrets: map[int]string{1: GOOGLE_CLIENT_SECRET}, Current: 1},
+		ClientSecret: secretsource.Variable{Name: "GOOGLE_CLIENT_SECRET"},
 	}},
 	CallbackURL:         "https://app.example.com/auth/callback",
 	LinkByVerifiedEmail: []string{"google"},
 })
 ```
-
-Replace `GOOGLE_CLIENT_SECRET` with the client secret, as in [Setup](#setup).
 
 The plugin links only when each of these holds:
 
@@ -358,7 +356,7 @@ plugin := oauth.New(oauth.Options{
 	Providers: []oauth.ProviderConfig{{
 		Kind:         oauth.KindGitHub,
 		ClientID:     "Iv1.8a61f9b3a7aba766",
-		ClientSecret: crypto.StaticSecretSource{Secrets: map[int]string{1: GITHUB_CLIENT_SECRET}, Current: 1},
+		ClientSecret: secretsource.Variable{Name: "GITHUB_CLIENT_SECRET"},
 		Scopes:       []string{"read:user", "user:email", "repo"},
 	}},
 	CallbackURL: "https://app.example.com/auth/callback",
@@ -366,7 +364,7 @@ plugin := oauth.New(oauth.Options{
 })
 ```
 
-Replace `GITHUB_CLIENT_SECRET` with the client secret. Then, on your server:
+On your server, get the user's access token with `AccessToken`:
 
 ```go
 token, err := plugin.AccessToken(ctx, oauth.AccessTokenRequest{Provider: "github"})

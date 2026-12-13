@@ -283,6 +283,8 @@ export BEHEMOTH_SECRET_CURRENT=1
 
 The key manager takes a master secret of at least 32 bytes. If your `crypto.Config` raises `KeyManager.MinSecretBytes` above 32, make a longer secret another way, such as `openssl rand -hex 64`.
 
+[Secrets](secrets.md) covers choosing a source for the secret, setting it up, and rotating it.
+
 ## How the launcher finds your code
 
 The launcher looks for a file named `behemoth.go` in the current directory and the directories below it. The package that file is in must export `Prepare` and `MigrationBackend`.

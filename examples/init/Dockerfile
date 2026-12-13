@@ -9,7 +9,7 @@
 #
 #   docker run --rm -p 8080:8080 \
 #     -e DATABASE_URL='postgres://user:pass@host.docker.internal:5432/behemoth?sslmode=disable' \
-#     -e BEHEMOTH_SECRET="$(openssl rand -hex 32)" \
+#     -e BEHEMOTH_SECRETS="1:$(behemoth secret generate)" -e BEHEMOTH_SECRET_CURRENT=1 \
 #     --add-host=host.docker.internal:host-gateway \
 #     behemoth-init                      # serve (default)
 #

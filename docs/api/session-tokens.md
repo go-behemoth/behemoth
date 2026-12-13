@@ -39,7 +39,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 
 `Boot` returns a configuration error for an external audience without an issuer, an empty audience, a negative lifetime, and a key set path that does not start with `/`.
 
-The signing keys are derived from your master secret (`crypto.Config.Secrets`), one per secret version. There is nothing to create or store. When you rotate the secret, keep the previous version in the source for at least the token lifetime: a token signed with a version that is gone no longer verifies.
+The signing keys are derived from your master secret (`crypto.Config.Secrets`), one per secret version. There is nothing to create or store. When you rotate the secret, keep every older version in the source: a token signed with a version that is gone no longer verifies, and [Keep every version](secrets.md#keep-every-version) lists what else such a version takes with it.
 
 ## Routes
 

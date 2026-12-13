@@ -191,5 +191,8 @@ Use these terms consistently. Add new entries as the vocabulary is settled.
 | plugin | extension, module | |
 | model | entity, struct (in prose) | A type that implements `Model` |
 | registry | catalog | Use "schema registry" on first mention |
+| master secret | root key, secret key | The secret that every key Behemoth uses is derived from. There is one per version |
+| version (of a master secret) | generation, revision | A positive number. The source names one version as current |
+| secret source | secret provider, secret backend | A `crypto.SecretSource`, such as `secretsource.Dir` |
 
 Add the project's confirmed public terms here. Move any term that is still internal-only to the internal glossary in `docs/internal/`.

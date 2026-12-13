@@ -2,6 +2,7 @@ package secretsource_test
 
 import (
 	"encoding/json"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -15,12 +16,17 @@ import (
 // TestDecodeBuildsTheSource checks the two forms Decode takes, in each kind
 // of map that YAML, TOML and JSON libraries return.
 func TestDecodeBuildsTheSource(t *testing.T) {
+	// absolute is an absolute path on every platform, with a drive letter
+	// on Windows.
+	absolute := filepath.Join(t.TempDir(), "google")
 	for name, tc := range map[string]struct {
 		value any
 		want  crypto.SecretSource
 	}{
-		"a file":     {map[string]any{"file": "/run/secrets/google"}, secretsource.File{Path: "/run/secrets/google"}},
-		"a variable": {map[string]any{"env": "GOOGLE_CLIENT_SECRET"}, secretsource.Variable{Name: "GOOGLE_CLIENT_SECRET"}},
+		"a file":                         {map[string]any{"file": "/run/secrets/google"}, secretsource.File{Path: "/run/secrets/google"}},
+		"a file on this platform's disk": {map[string]any{"file": absolute}, secretsource.File{Path: absolute}},
+		"a variable":                     {map[string]any{"env": "GOOGLE_CLIENT_SECRET"}, secretsource.Variable{Name: "GOOGLE_CLIENT_SECRET"}},
+		"a variable in lower case":       {map[string]any{"env": "google_client_secret"}, secretsource.Variable{Name: "google_client_secret"}},
 		// As yaml.v2 reads every map, and yaml.v3 a map with a key that
 		// isn't a string.
 		"a map whose keys are of an interface type": {map[any]any{"file": "/run/secrets/google"}, secretsource.File{Path: "/run/secrets/google"}},
@@ -61,8 +67,12 @@ func TestDecodeRefuses(t *testing.T) {
 		"a file that isn't a string":  {map[string]any{"file": 42}, "want a path under file, got a number"},
 		"a null file":                 {map[string]any{"file": nil}, "want a path under file, got null"},
 		"an empty file":               {map[string]any{"file": ""}, "want a path under file, got an empty string"},
+		"a relative file":             {map[string]any{"file": "secrets/google"}, "want an absolute path under file, got a relative one"},
+		"a file in the working dir":   {map[string]any{"file": "./google"}, "want an absolute path under file, got a relative one"},
+		"the secret under file":       {map[string]any{"file": pasted}, "want an absolute path under file, got a relative one"},
 		"an env that is a map":        {map[string]any{"env": map[string]any{"name": pasted}}, "want a variable's name under env, got a map"},
 		"an empty env":                {map[string]any{"env": ""}, "want a variable's name under env, got an empty string"},
+		"the secret under env":        {map[string]any{"env": "GOCSPX-" + pasted}, "want a variable's name under env, got a string with a character other than an ASCII letter, a digit or an underscore"},
 		"a null env beside a file":    {map[string]any{"file": "/run/secrets/google", "env": nil}, want + "both keys"},
 		"an env that is a whole list": {map[string]any{"env": []any{pasted}}, "want a variable's name under env, got a list"},
 	} {
@@ -71,6 +81,28 @@ func TestDecodeRefuses(t *testing.T) {
 			assert.Nil(t, got)
 			assert.EqualError(t, err, tc.want)
 		})
+	}
+}
+
+// TestDecodeChecksTheName checks the characters a variable's name may hold
+// at each end of each range, and those just outside them.
+func TestDecodeChecksTheName(t *testing.T) {
+	for _, name := range []string{"AZ_az_09", "_9", "Z", "z"} {
+		got, err := secretsource.Decode(map[string]any{"env": name})
+		if assert.NoError(t, err, name) {
+			assert.Equal(t, secretsource.Variable{Name: name}, got)
+		}
+	}
+	const want = "want a variable's name under env, got a string "
+	for _, c := range "@[`{/:-. =\x00é" {
+		for _, name := range []string{string(c) + "NAME", "NAME" + string(c)} {
+			_, err := secretsource.Decode(map[string]any{"env": name})
+			assert.EqualError(t, err, want+"with a character other than an ASCII letter, a digit or an underscore", "%q", name)
+		}
+	}
+	for _, name := range []string{"0X", "9X", "2FA_SECRET"} {
+		_, err := secretsource.Decode(map[string]any{"env": name})
+		assert.EqualError(t, err, want+"that starts with a digit", name)
 	}
 }
 

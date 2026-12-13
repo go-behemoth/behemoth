@@ -65,7 +65,7 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
    export BEHEMOTH_SECRET=$(openssl rand -hex 32)
    ```
 
-   `BEHEMOTH_SECRET` is the master secret that every key is derived from. Keep the same value between runs, or sessions stop working. If the server stops with `need >= 32`, the variable is not set in that terminal.
+   `BEHEMOTH_SECRET` is the master secret that every key is derived from. Keep the same value between runs, or sessions stop working. If the server stops with `BEHEMOTH_SECRET is not set`, export it in that terminal. [Secrets](./docs/api/secrets.md) covers reading the secret from a mounted file instead, and rotating it.
 
 2. Create a module:
 
@@ -150,6 +150,7 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
    	"github.com/go-behemoth/behemoth/engine"
    	"github.com/go-behemoth/behemoth/httpapi"
    	"github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
+   	"github.com/go-behemoth/behemoth/secretsource"
    	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
 
    	"example.com/myapp/auth"
@@ -176,11 +177,9 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
    	mux := http.NewServeMux()
    	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
    		Crypto: crypto.Config{
-   			// The master secret: 64 hex characters, from `openssl rand -hex 32`.
-   			Secrets: crypto.StaticSecretSource{
-   				Secrets: map[int]string{1: os.Getenv("BEHEMOTH_SECRET")},
-   				Current: 1,
-   			},
+   			// The master secret, read from BEHEMOTH_SECRET: 64 hex
+   			// characters, from `openssl rand -hex 32`.
+   			Secrets: secretsource.Variable{Name: "BEHEMOTH_SECRET"},
    		},
    		HTTP:    nethttp.New(mux),
    		Session: core.SessionConfig{ExpiresIn: 24 * time.Hour},
@@ -279,6 +278,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [OAuth](./docs/api/oauth.md) | Sign-in through an OAuth 2.0 or OpenID Connect provider: providers, the callback page, linking provider accounts, the provider's tokens, routes, and rate limits |
 | [Email verification](./docs/api/emailverification.md) | Confirming a user's address: when a link is sent, routes, requiring a verified email, and changing an address safely |
 | [Configuration files](./docs/api/configuration-files.md) | Building the plugins from a YAML, TOML, or JSON file: the factories, how values are read, the options only code can set, and the errors |
+| [Secrets](./docs/api/secrets.md) | The master secret every key comes from: choosing a source, mounting it on Kubernetes or Docker Compose, rotating it, and OAuth client secrets |
 | [Mail](./docs/api/mail.md) | The mail sender plugins use, and waiting or background sends |
 | [Router adapters](./docs/api/routers.md) | Mounting the routes on `net/http`, Gin, Echo, chi, or Fiber, and what is specific to each |
 | [Callers and permissions](./docs/api/callers.md) | Who a call runs for: reading the caller, naming your own code, authenticating another transport, and the permissions flows require |

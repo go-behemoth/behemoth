@@ -1,0 +1,241 @@
+# Secrets
+
+Behemoth derives every key it uses from a master secret: the keys that hash passwords and tokens, sign session tokens, and encrypt the values it stores. This page covers choosing where Behemoth reads the master secret from, setting that up on Kubernetes or Docker Compose, and rotating the secret.
+
+## Versions
+
+Each master secret has a version, a positive number such as `2`, and the source names one version as current. Behemoth hashes, signs, and encrypts new values with the current version, and keeps the other versions to check and open what they produced. A rotation adds a version and makes it current.
+
+A master secret is at least 32 random bytes, written in hex. `behemoth secret generate` prints one, as 64 hex characters; see [`secret generate`](cli.md#secret-generate). If your `crypto.Config` raises `KeyManager.MinSecretBytes`, make a secret of that many bytes another way, such as `openssl rand -hex 64` for 64.
+
+Behemoth gets the versions from `crypto.Config.Secrets`, a `crypto.SecretSource`.
+
+## Choose a source
+
+| Source | Reads | Rotation |
+| --- | --- | --- |
+| `secretsource.Dir` | a directory with one file per version, and a file named `current` | without a restart: it reads the directory again every 30 seconds by default |
+| `secretsource.Env` | an environment variable with the versions, and one with the current version | at a restart |
+| `secretsource.File`, `secretsource.Variable` | one file, or one environment variable, as version 1 | none. They suit a secret without versions, such as an OAuth client secret |
+| `crypto.StaticSecretSource` | the versions your program passes | at a restart |
+| a `crypto.SecretSource` of your own | anywhere, such as a secrets manager | at a restart, or without one when `crypto.NewPollingWatcher` wraps it |
+
+Use `Dir` wherever the platform can mount files, as Kubernetes and Docker can. The environment leaks more easily: child processes inherit it, and `docker inspect` and `/proc/<pid>/environ` show it.
+
+## Read a directory
+
+```go
+import (
+	"github.com/go-behemoth/behemoth/crypto"
+	"github.com/go-behemoth/behemoth/secretsource"
+)
+
+cryptoCfg := crypto.Config{
+	Secrets: secretsource.Dir{
+		Path:      "/run/secrets/behemoth",
+		Telemetry: tel, // logs a read that fails; nil logs nothing
+	},
+}
+```
+
+`tel` is the `*telemetry.Telemetry` you pass to `engine.Boot`. The directory holds:
+
+- one file per version, named by its number, such as `1`, with that version's secret
+- a file named `current`, with the current version's number
+
+One newline at the end of a file is removed. `Dir` skips names that start with a dot, and refuses any other name.
+
+A version's file must not let other users read it. `Dir` refuses a mode such as `0644`, with an error that asks for `0400`, or `0440` with a group the process is in. Windows has no such mode, and the check is skipped there. The process still has to read the file, as its owner or through its group. `current` holds no secret, and any mode the process can read works.
+
+To make the directory on your machine:
+
+```bash
+mkdir secrets
+(umask 077; behemoth secret generate > secrets/1)
+echo 1 > secrets/current
+```
+
+`engine.Boot` reads the directory, and stops with an error if it can't. While the process runs, `Dir` reads the directory again every `Interval`, 30 seconds by default, so a new version or a new `current` takes effect without a restart. A read that fails changes nothing: the process keeps the secrets it holds, logs the error at Warn through `Telemetry`, and tries again at the next interval.
+
+### Mount a Secret on Kubernetes
+
+Keep the master secret in a Secret of its own, with a key for each version and the key `current`:
+
+```bash
+(umask 077; behemoth secret generate > 1)
+kubectl create secret generic behemoth-secrets --from-file=1 --from-literal=current=1
+rm 1
+```
+
+Mount the Secret as a directory, in the pod's `spec`:
+
+```yaml
+securityContext:
+  runAsUser: 65532
+  fsGroup: 65532
+containers:
+  - name: app
+    image: registry.example.com/app
+    volumeMounts:
+      - name: behemoth-secrets
+        mountPath: /run/secrets/behemoth
+        readOnly: true
+volumes:
+  - name: behemoth-secrets
+    secret:
+      secretName: behemoth-secrets
+      defaultMode: 0440
+```
+
+- Kubernetes gives a Secret's files mode `0644` unless the volume sets `defaultMode`, and `Dir` refuses `0644`. YAML reads `0440` as octal. In JSON, write the decimal `288`.
+- The files belong to root. `fsGroup` gives them that group, adds read for the group to their mode, and adds the group to the container's processes, so a process that doesn't run as root can read them. A process that runs as root can use `defaultMode: 0400` without `fsGroup`.
+- Mount the whole Secret. Kubernetes doesn't update a file mounted with `subPath`, so a rotation would never arrive.
+- If the Secret holds other keys, list `current` and each version under `items`, so that the directory holds nothing else. Adding a version then changes `items` in the pod's spec, which replaces the pods.
+
+When the Secret changes, Kubernetes updates the files of a running pod within the kubelet's sync period, one minute by default, plus the delay of its cache.
+
+### Mount a directory with Docker Compose
+
+```yaml
+services:
+  app:
+    image: registry.example.com/app
+    user: "1000:1000"
+    volumes:
+      - ./secrets:/run/secrets/behemoth:ro
+```
+
+The files keep the owner and the mode they have on the host. Run the service as the user that owns them, with the numbers that `id -u` and `id -g` print for that user, or give the files mode `0440` and a group that the service's user is in, through `group_add`. A new file in `./secrets` appears in the running container, so a rotation needs no restart.
+
+Compose mounts its own secrets, under the top-level `secrets` key, with their file's owner and mode too. Outside Swarm mode, it ignores their `uid`, `gid`, and `mode`.
+
+## Read the environment
+
+```go
+cryptoCfg := crypto.Config{
+	Secrets: secretsource.Env{
+		Secrets: "BEHEMOTH_SECRETS",
+		Current: "BEHEMOTH_SECRET_CURRENT",
+	},
+}
+```
+
+```bash
+export BEHEMOTH_SECRETS="1:$(behemoth secret generate)"
+export BEHEMOTH_SECRET_CURRENT=1
+```
+
+The first variable holds the versions, each as its number and its secret: `1:<hex>,2:<hex>`. Spaces around an entry are ignored. A version's number has no sign and no leading zero, and a version can't appear twice. The second variable holds the current version's number. An error of `Env` names the variable, and the entry's version or its position, and never shows a value.
+
+A process's environment doesn't change while it runs, so `Env` is read once, at `Boot`, and a new version takes a restart. In a test, set `Lookup` to give each case its own variables.
+
+## One secret: `File` and `Variable`
+
+`File` reads one file, and `Variable` one environment variable, as version 1. They suit a secret without versions, such as an OAuth client secret:
+
+```go
+providers := []oauth.ProviderConfig{
+	{
+		Kind:         oauth.KindGoogle,
+		ClientID:     "1234567890-abc123def456.apps.googleusercontent.com",
+		ClientSecret: secretsource.File{Path: "/run/secrets/google-client-secret"},
+	},
+	{
+		Kind:         oauth.KindGitHub,
+		ClientID:     "Iv1.8a61f9b3a7aba766",
+		ClientSecret: secretsource.Variable{Name: "GITHUB_CLIENT_SECRET"},
+	},
+}
+```
+
+A file follows the rules of a version's file in a directory: one newline at the end is removed, and a mode that lets other users read it is refused.
+
+The OAuth plugin reads its client secret for each request to the provider's token or revocation endpoint, so a new secret written into the file takes effect at the next request. A new value of a variable takes a restart. A configuration file names the file or the variable under `client_secret`; see [The OAuth client secret](configuration-files.md#the-oauth-client-secret).
+
+A master secret in a `File` or a `Variable` can't be rotated, since it is always version 1 and a version's secret never changes. To rotate it later, move it to a directory or to `Env` as version 1, then add version 2.
+
+## Rotate the master secret
+
+A rotation takes two changes: the first adds the new version, and the second makes it current. Between the two, wait until every replica holds the new version. A replica that made a version current before the others held it would hand out sessions and tokens that they refuse.
+
+Each replica logs `secret rotation applied` at Info for each change it takes, with the current version in `newCurrent`.
+
+### Rotate on Kubernetes
+
+1. Add the new version to the Secret, and leave `current` as it is:
+
+   ```bash
+   (umask 077; printf '{"stringData":{"2":"%s"}}' "$(behemoth secret generate)" > patch.json)
+   kubectl patch secret behemoth-secrets --type=merge --patch-file=patch.json
+   rm patch.json
+   ```
+
+2. Wait until every replica has logged `secret rotation applied` with `newCurrent` 1. That takes up to the kubelet's sync period and its cache's delay, plus 30 seconds.
+3. Make the new version current:
+
+   ```bash
+   kubectl patch secret behemoth-secrets --type=merge -p '{"stringData":{"current":"2"}}'
+   ```
+
+4. Keep version 1 in the Secret.
+
+### Rotate in a directory
+
+With Docker Compose, or any directory you write yourself:
+
+1. Write the new version's file under a name that starts with a dot, which `Dir` skips, then rename it, so that the file appears whole:
+
+   ```bash
+   (umask 077; behemoth secret generate > secrets/.2) && mv secrets/.2 secrets/2
+   ```
+
+2. Wait until every replica has logged `secret rotation applied` with `newCurrent` 1, which takes up to 30 seconds.
+3. Make the new version current the same way:
+
+   ```bash
+   echo 2 > secrets/.current && mv secrets/.current secrets/current
+   ```
+
+4. Keep `secrets/1`.
+
+### Rotate in the environment
+
+With `Env`, each change is a restart of every replica. First add `2:<hex>` to `BEHEMOTH_SECRETS`. Once every replica runs with it, set `BEHEMOTH_SECRET_CURRENT` to `2`.
+
+A deployment with a single replica can make both changes without waiting between them. To undo a rotation, make the previous version current again, and keep the new one: what was produced under it still needs it.
+
+## Keep every version
+
+Keep every version in the source after a rotation. A process that starts without a version can't check or open what that version hashed, signed, or encrypted, and loses:
+
+- the two-factor enrollments made under it: those users can't pass the second step with their authenticator app or a recovery code
+- the OAuth provider tokens stored under it
+- the passwords hashed under it, of users who haven't signed in since the rotation
+- the sessions not used since the rotation, and the links, codes, and session tokens issued under it
+
+Removing a version's file or entry changes nothing in a running process. The version is gone at the next start.
+
+Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change loads the new secret, and can't check or open what the others produced under that version. Add a new version instead.
+
+## What the logs show
+
+- `behemoth booted` (Info), which `Boot` logs once, has a `secret_watch` field: `true` when `Boot` follows the source for changes, as with `Dir`, and `false` when a change takes a restart.
+- `secret rotation applied` (Info) for each change a process takes, with the current version in `newCurrent`. Each is also recorded as the audit event `crypto.secret.rotated`.
+- `secret source load failed; trying again at the next poll` (Warn) for a read of the directory that failed, with the error. It goes through the `Telemetry` of the `Dir`.
+- `rejected invalid secret rotation update` (Error) for a change that the process refused, with the reason, such as a version whose secret changed or a secret that is too short.
+
+[Telemetry](telemetry.md) covers the loggers and the audit events.
+
+## Errors
+
+When the first read fails, or the key manager refuses a secret, `engine.Boot` stops with the error. It names the file, the variable, or the version, and never shows a secret:
+
+```text
+KeyManager.Load: initial secret load failed: secretsource.Dir: /run/secrets/behemoth/2 has mode 0644, which lets other users read it: set 0400, or 0440 with a group the process is in
+KeyManager.Load: initial secret load failed: secretsource.Dir: /run/secrets/behemoth/1: permission denied
+KeyManager.Load: initial secret load failed: secretsource.Dir: /run/secrets/behemoth/current names version 2, which has no file in /run/secrets/behemoth
+KeyManager.Load: initial secret load failed: secretsource.Env: BEHEMOTH_SECRETS is not set
+KeyManager.Load: version 1 is 32 bytes, need >= 64
+```
+
+`permission denied` means the process can't read the file: compare the file's owner, group, and mode with the user and the groups the process runs as.

@@ -6,9 +6,9 @@ import (
 	"fmt"
 	"os"
 
-	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/identity"
 	"github.com/go-behemoth/behemoth/plugins/oauth"
+	"github.com/go-behemoth/behemoth/secretsource"
 )
 
 // pathOAuthCallback is the page the providers send the browser back to.
@@ -25,20 +25,25 @@ const pathOAuthCallback = "/auth/callback"
 //	OIDC_ISSUER, OIDC_CLIENT_ID, OIDC_CLIENT_SECRET      any OpenID Connect provider, such as a local
 //	                                                     Keycloak, under the id "oidc"; the secret is optional
 //
-// The client secrets come from the environment here, and from wherever the
-// application keeps secrets in production.
+// A client ID configures its provider. The plugin reads the provider's
+// client secret from its variable through secretsource.Variable, at Boot and
+// for each request to the token or revocation endpoint, so an unset secret
+// stops Boot with an error that names the variable.
 func oauthPlugin() (*oauth.Plugin, []string) {
 	var providers []oauth.ProviderConfig
-	if id, secret := os.Getenv("GITHUB_CLIENT_ID"), os.Getenv("GITHUB_CLIENT_SECRET"); id != "" && secret != "" {
-		providers = append(providers, oauth.ProviderConfig{Kind: oauth.KindGitHub, ClientID: id, ClientSecret: secretOf(secret)})
+	if id := os.Getenv("GITHUB_CLIENT_ID"); id != "" {
+		providers = append(providers, oauth.ProviderConfig{Kind: oauth.KindGitHub, ClientID: id,
+			ClientSecret: secretsource.Variable{Name: "GITHUB_CLIENT_SECRET"}})
 	}
-	if id, secret := os.Getenv("GOOGLE_CLIENT_ID"), os.Getenv("GOOGLE_CLIENT_SECRET"); id != "" && secret != "" {
-		providers = append(providers, oauth.ProviderConfig{Kind: oauth.KindGoogle, ClientID: id, ClientSecret: secretOf(secret)})
+	if id := os.Getenv("GOOGLE_CLIENT_ID"); id != "" {
+		providers = append(providers, oauth.ProviderConfig{Kind: oauth.KindGoogle, ClientID: id,
+			ClientSecret: secretsource.Variable{Name: "GOOGLE_CLIENT_SECRET"}})
 	}
 	if issuer := os.Getenv("OIDC_ISSUER"); issuer != "" {
 		cfg := oauth.ProviderConfig{Kind: oauth.KindOIDC, ID: "oidc", Issuer: issuer, ClientID: os.Getenv("OIDC_CLIENT_ID")}
-		if secret := os.Getenv("OIDC_CLIENT_SECRET"); secret != "" {
-			cfg.ClientSecret = secretOf(secret)
+		// Without a secret, the provider is a public client.
+		if os.Getenv("OIDC_CLIENT_SECRET") != "" {
+			cfg.ClientSecret = secretsource.Variable{Name: "OIDC_CLIENT_SECRET"}
 		}
 		providers = append(providers, cfg)
 	}
@@ -71,11 +76,6 @@ func providerIDs(providers []oauth.ProviderConfig) []string {
 		ids = append(ids, id)
 	}
 	return ids
-}
-
-// secretOf returns a secret source holding one secret.
-func secretOf(secret string) crypto.SecretSource {
-	return crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1}
 }
 
 // oauthToken prints what AccessToken returns for the user with email at

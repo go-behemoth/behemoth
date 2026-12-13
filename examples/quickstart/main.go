@@ -16,6 +16,7 @@ import (
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/httpapi"
 	"github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
+	"github.com/go-behemoth/behemoth/secretsource"
 	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
 
 	"github.com/go-behemoth/behemoth/examples/quickstart/auth"
@@ -42,11 +43,9 @@ func main() {
 	mux := http.NewServeMux()
 	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 		Crypto: crypto.Config{
-			// The master secret: 64 hex characters, from `openssl rand -hex 32`.
-			Secrets: crypto.StaticSecretSource{
-				Secrets: map[int]string{1: os.Getenv("BEHEMOTH_SECRET")},
-				Current: 1,
-			},
+			// The master secret, read from BEHEMOTH_SECRET: 64 hex
+			// characters, from `openssl rand -hex 32`.
+			Secrets: secretsource.Variable{Name: "BEHEMOTH_SECRET"},
 		},
 		HTTP:    nethttp.New(mux),
 		Session: core.SessionConfig{ExpiresIn: 24 * time.Hour},

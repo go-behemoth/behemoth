@@ -291,6 +291,21 @@ plugins:
 			want: "BuildPlugins: oauth.providers[0].client_secret: want {file: <path>} or {env: <variable>}, got a string",
 			path: "oauth.providers[0].client_secret",
 		},
+		"a client secret written under env": {
+			file: `
+plugins:
+  oauth:
+    callback_url: https://app.example.com/auth/oauth/callback
+    providers:
+      - kind: google
+        client_id: google-client
+        client_secret:
+          env: GOCSPX-written-into-the-file
+`,
+			opts: []config.Option{config.With(secretsource.Decode)},
+			want: "BuildPlugins: oauth.providers[0].client_secret: want a variable's name under env, got a string with a character other than an ASCII letter, a digit or an underscore",
+			path: "oauth.providers[0].client_secret",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			list := tc.factories

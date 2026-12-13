@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"log"
 	"net/http"
@@ -18,6 +17,7 @@ import (
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/httpapi"
 	ginadapter "github.com/go-behemoth/behemoth/plugins/adapters/gin"
+	"github.com/go-behemoth/behemoth/secretsource"
 	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"go.opentelemetry.io/contrib/instrumentation/github.com/gin-gonic/gin/otelgin"
@@ -112,13 +112,8 @@ func boot(ctx context.Context, driver httpapi.FrameworkDriver, tel *telemetry.Te
 	db := postgres.NewPostgresAdapter(sqlDB, app.Resolver).WithLogger(tel.Logger)
 
 	// 3. Runtime: hook chains, rate limiter, session/token managers, plugin Init.
-	cryptoCfg, err := cryptoConfig()
-	if err != nil {
-		sqlDB.Close()
-		return nil, appPlugins{}, nil, err
-	}
 	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
-		Crypto:    cryptoCfg,
+		Crypto:    cryptoConfig(),
 		HTTP:      driver,
 		Telemetry: tel,
 		// The one mail sender every plugin goes through (mail.go). The magic
@@ -150,22 +145,17 @@ func boot(ctx context.Context, driver httpapi.FrameworkDriver, tel *telemetry.Te
 	return inst, plugs, sqlDB, nil
 }
 
-// cryptoConfig reads the master secret (hex, >= 32 bytes) from
-// BEHEMOTH_SECRET. Without one it generates a throwaway secret, which is
-// fine locally but invalidates every session and token on restart.
-func cryptoConfig() (crypto.Config, error) {
-	secret := os.Getenv("BEHEMOTH_SECRET")
-	if secret == "" {
-		b, err := crypto.NewRandomizer().SecureRandomBytes(32)
-		if err != nil {
-			return crypto.Config{}, err
-		}
-		secret = hex.EncodeToString(b)
-		log.Print("BEHEMOTH_SECRET not set: using a random secret, sessions won't survive a restart")
-	}
-
+// cryptoConfig reads the master secrets from two variables:
+// BEHEMOTH_SECRETS holds the versions, as "1:<hex>,2:<hex>", and
+// BEHEMOTH_SECRET_CURRENT the current version's number. `behemoth secret
+// generate` prints a new secret. Boot stops with an error that names the
+// variable when either one is unset.
+func cryptoConfig() crypto.Config {
 	return crypto.Config{
-		Secrets:  crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1},
+		Secrets: secretsource.Env{
+			Secrets: "BEHEMOTH_SECRETS",
+			Current: "BEHEMOTH_SECRET_CURRENT",
+		},
 		Password: nil, // crypto.DefaultParams
-	}, nil
+	}
 }
