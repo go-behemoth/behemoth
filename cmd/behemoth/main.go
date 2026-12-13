@@ -4,10 +4,10 @@
 //	behemoth generate           # show the next migration
 //	behemoth generate -confirm  # write it to the migrations folder
 //
-// The commands live in the cli package and need the application's own Go
-// code: its plugins and its schema. This program holds none of it. It finds
-// the package with the application's setup, builds a main that hands that
-// setup to cli.Main, and runs the result:
+// The migration commands live in the cli package and need the application's
+// own Go code: its plugins and its schema. This program holds none of it.
+// It finds the package with the application's setup, builds a main that
+// hands that setup to cli.Main, and runs the result:
 //
 //	func main() { cli.Main(app.Prepare, app.MigrationBackend) }
 //
@@ -23,6 +23,17 @@
 // the behemoth version in the application's go.mod, not of the version this
 // launcher was installed from. It links no database driver.
 //
+// secret generate is the exception. It prints a new master secret and needs
+// no application, so the launcher runs it itself, in any directory and
+// without the go command:
+//
+//	behemoth secret generate
+//
+// It runs from the launcher's own version of behemoth. Its code is in
+// internal/secretcmd, which the cli package also runs. That package imports
+// only the standard library, so the launcher still links nothing else of
+// behemoth.
+//
 // An application can skip the launcher by writing that main itself, which
 // is also how the commands run where there is no Go toolchain.
 //
@@ -31,6 +42,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -48,6 +60,8 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+
+	"github.com/go-behemoth/behemoth/internal/secretcmd"
 )
 
 const (
@@ -81,7 +95,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	flags.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: behemoth [-app dir] <command> [flags]\n\n"+
 			"Runs behemoth's command line against the application in the current directory.\n"+
-			"\"behemoth help\" lists the commands.\n\nFlags:\n")
+			"\"behemoth help\" lists the commands. \"behemoth secret generate\" needs no\n"+
+			"application, and works in any directory.\n\nFlags:\n")
 		flags.PrintDefaults()
 	}
 	// Parse stops at the first argument that is not a flag: the command.
@@ -90,6 +105,12 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 0
 		}
 		return exitUsage
+	}
+
+	// secret generate needs no application, so the launcher answers it
+	// before it looks for the go command and the application's setup.
+	if rest := flags.Args(); len(rest) > 0 && rest[0] == "secret" {
+		return secretcmd.Run(rest[1:], rand.Reader, stdout, stderr)
 	}
 
 	fail := func(err error) int {

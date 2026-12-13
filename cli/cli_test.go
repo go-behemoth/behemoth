@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -194,14 +195,17 @@ func TestUsage(t *testing.T) {
 		inStdout string
 		inStderr string
 	}{
-		"no command":      {nil, ExitUsage, "", "Usage: behemoth <command>"},
-		"help":            {[]string{"help"}, ExitOK, "Usage: behemoth <command>", ""},
-		"-h":              {[]string{"-h"}, ExitOK, "generate", ""},
-		"unknown command": {[]string{"deploy"}, ExitUsage, "", `unknown command "deploy"`},
-		"unknown flag":    {[]string{"generate", "-force"}, ExitUsage, "", "flag provided but not defined"},
-		"stray argument":  {[]string{"generate", "now"}, ExitUsage, "", `unexpected argument "now"`},
-		"command help":    {[]string{"generate", "-h"}, ExitOK, "", "Usage: behemoth generate [-confirm]"},
-		"migrate help":    {[]string{"migrate", "-h"}, ExitOK, "", "Usage: behemoth migrate [-confirm]"},
+		"no command":                 {nil, ExitUsage, "", "Usage: behemoth <command>"},
+		"help":                       {[]string{"help"}, ExitOK, "Usage: behemoth <command>", ""},
+		"-h":                         {[]string{"-h"}, ExitOK, "generate", ""},
+		"unknown command":            {[]string{"deploy"}, ExitUsage, "", `unknown command "deploy"`},
+		"unknown flag":               {[]string{"generate", "-force"}, ExitUsage, "", "flag provided but not defined"},
+		"stray argument":             {[]string{"generate", "now"}, ExitUsage, "", `unexpected argument "now"`},
+		"command help":               {[]string{"generate", "-h"}, ExitOK, "", "Usage: behemoth generate [-confirm]"},
+		"migrate help":               {[]string{"migrate", "-h"}, ExitOK, "", "Usage: behemoth migrate [-confirm]"},
+		"help lists secret generate": {[]string{"help"}, ExitOK, "secret generate  Print a new master secret", ""},
+		"secret alone":               {[]string{"secret"}, ExitUsage, "", "Usage: behemoth secret generate"},
+		"secret generate help":       {[]string{"secret", "generate", "-h"}, ExitOK, "", "Usage: behemoth secret generate"},
 	} {
 		f := newFixture(t)
 		code, stdout, stderr := f.run(tc.args...)
@@ -214,6 +218,40 @@ func TestUsage(t *testing.T) {
 		if f.opened != 0 {
 			t.Errorf("%s: the database was opened", name)
 		}
+	}
+}
+
+// secretLine is what secret generate prints: 32 bytes as 64 lowercase hex
+// characters, and a newline.
+var secretLine = regexp.MustCompile(`^[0-9a-f]{64}\n$`)
+
+// secret generate needs no application: Run answers it with nil functions,
+// and calls neither function it is given, so an application whose setup
+// fails still gets a secret. Each run prints a new secret.
+func TestSecretGenerateNeedsNoApplication(t *testing.T) {
+	var out, errOut bytes.Buffer
+	code := Run(context.Background(), []string{"secret", "generate"}, nil, &out, &errOut, nil, nil)
+	first := out.String()
+	if code != ExitOK || !secretLine.MatchString(first) || errOut.Len() != 0 {
+		t.Fatalf("nil functions: exit code = %d, stdout = %q, stderr = %q; want one line of 64 hex characters", code, first, errOut.String())
+	}
+
+	prepare := func() (*engine.PreparedApp, error) {
+		t.Error("secret generate called the PrepareFunc")
+		return nil, errors.New(`plugin "x" Declare failed`)
+	}
+	backend := func(context.Context, *engine.PreparedApp) (migration.Backend, error) {
+		t.Error("secret generate called the BackendFunc")
+		return migration.Backend{}, errors.New("connection refused")
+	}
+	out.Reset()
+	errOut.Reset()
+	code = Run(context.Background(), []string{"secret", "generate"}, nil, &out, &errOut, prepare, backend)
+	if code != ExitOK || !secretLine.MatchString(out.String()) || errOut.Len() != 0 {
+		t.Fatalf("functions that fail: exit code = %d, stdout = %q, stderr = %q; want one line of 64 hex characters", code, out.String(), errOut.String())
+	}
+	if out.String() == first {
+		t.Errorf("two runs printed the same secret, %q", first)
 	}
 }
 

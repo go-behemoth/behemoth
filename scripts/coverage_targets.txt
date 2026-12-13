@@ -8,9 +8,10 @@
 # lower one to make a change pass: add the tests instead.
 #
 # Packages that decide who is signed in, or that hold keys and secrets, have
-# 90%: the cryptography, the key and secret sources, the session and token managers,
-# the HTTP side, the caller, the outbound client, the plugins and the router
-# adapters. Every other package has 80%.
+# 90%: the cryptography, the key and secret sources, the command that makes a
+# master secret, the session and token managers, the HTTP side, the caller,
+# the outbound client, the plugins and the router adapters. Every other
+# package has 80%.
 
 # --- 90% ------------------------------------------------------------------------
 
@@ -18,6 +19,7 @@ auth                            90
 crypto                          90
 httpapi                         90
 identity                        90
+internal/secretcmd              90
 keysource                       90
 outbound                        90
 plugins/adapters/chi            90

@@ -2,8 +2,12 @@ package main
 
 import (
 	"bytes"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -165,12 +169,106 @@ func TestVirtualDirAvoidsAnExistingOne(t *testing.T) {
 
 func TestLauncherFlags(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := run([]string{"-h"}, nil, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "Usage: behemoth [-app dir]") {
+	if code := run([]string{"-h"}, nil, &stdout, &stderr); code != 0 || !strings.Contains(stderr.String(), "Usage: behemoth [-app dir]") ||
+		!strings.Contains(stderr.String(), `"behemoth secret generate" needs no`) {
 		t.Errorf("-h: exit code = %d, stderr = %q", code, stderr.String())
 	}
 	stderr.Reset()
 	if code := run([]string{"-nope", "generate"}, nil, &stdout, &stderr); code != exitUsage {
 		t.Errorf("unknown launcher flag: exit code = %d, want %d", code, exitUsage)
+	}
+}
+
+// secretLine is what secret generate prints: 32 bytes as 64 lowercase hex
+// characters, and a newline.
+var secretLine = regexp.MustCompile(`^[0-9a-f]{64}\n$`)
+
+// secret generate needs no application. The launcher answers it in a
+// directory without a behemoth.go and with no go command on PATH, where the
+// other commands fail, and -app names a directory it never reads. Each run
+// prints a new secret, and the arguments after "secret" reach the command.
+func TestLauncherAnswersSecretWithoutAnApplication(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("PATH", "")
+	t.Setenv(appEnv, "")
+
+	var stdout, stderr bytes.Buffer
+	if code := run([]string{"generate"}, nil, &stdout, &stderr); code != exitFailure || !strings.Contains(stderr.String(), "go command is not on PATH") {
+		t.Fatalf("generate: exit code = %d, stderr = %q; want the launcher to need the go command here", code, stderr.String())
+	}
+
+	var secrets []string
+	for _, args := range [][]string{{"secret", "generate"}, {"-app", "missing", "secret", "generate"}} {
+		stdout.Reset()
+		stderr.Reset()
+		code := run(args, nil, &stdout, &stderr)
+		if code != 0 || !secretLine.MatchString(stdout.String()) || stderr.Len() != 0 {
+			t.Fatalf("%v: exit code = %d, stdout = %q, stderr = %q; want one line of 64 hex characters", args, code, stdout.String(), stderr.String())
+		}
+		secrets = append(secrets, stdout.String())
+	}
+	if secrets[0] == secrets[1] {
+		t.Errorf("two runs printed the same secret, %q", secrets[0])
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := run([]string{"secret"}, nil, &stdout, &stderr); code != exitUsage || !strings.Contains(stderr.String(), "Usage: behemoth secret generate") {
+		t.Errorf("secret alone: exit code = %d, stderr = %q; want the usage of secret", code, stderr.String())
+	}
+}
+
+// go install builds the launcher on each developer's machine, with
+// everything it imports. The launcher imports only the standard library and
+// internal/secretcmd, which imports only the standard library, so the
+// install builds no other module and works with CGO_ENABLED=0. The path of a
+// standard package has no dot in its first element. The test reads the
+// imports of both packages' files, including those built only on another
+// platform, and refuses:
+//
+//   - a path with a dot in its first element, such as golang.org/x/term or
+//     another behemoth package
+//   - "C", which needs cgo
+//
+// The launcher's import of internal/secretcmd is the one exception. Test
+// files are left out, since the launcher's binary holds none of them.
+func TestLauncherNeedsOnlyTheStandardLibrary(t *testing.T) {
+	const secretcmd = "github.com/go-behemoth/behemoth/internal/secretcmd"
+	for dir, allowed := range map[string]string{
+		".":                        secretcmd, // the launcher
+		"../../internal/secretcmd": "",
+	} {
+		paths, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		read := 0
+		for _, path := range paths {
+			if strings.HasSuffix(path, "_test.go") {
+				continue
+			}
+			f, err := parser.ParseFile(token.NewFileSet(), path, nil, parser.ImportsOnly)
+			if err != nil {
+				t.Fatal(err)
+			}
+			read++
+			for _, spec := range f.Imports {
+				imported, err := strconv.Unquote(spec.Path.Value)
+				if err != nil {
+					t.Fatal(err)
+				}
+				first, _, _ := strings.Cut(imported, "/")
+				switch {
+				case imported == "C":
+					t.Errorf("%s imports C, which needs cgo", path)
+				case imported != allowed && strings.Contains(first, "."):
+					t.Errorf("%s imports %s, which is outside the standard library", path, imported)
+				}
+			}
+		}
+		if read == 0 {
+			t.Errorf("found no Go file other than tests in %s", dir)
+		}
 	}
 }
 
@@ -194,7 +292,7 @@ func TestLauncherRunsAnApplication(t *testing.T) {
 		t.Fatal(err)
 	}
 	goLine := "go 1.26"
-	for _, line := range strings.Split(string(gomod), "\n") {
+	for line := range strings.SplitSeq(string(gomod), "\n") {
 		if strings.HasPrefix(line, "go ") {
 			goLine = line
 		}

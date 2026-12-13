@@ -87,6 +87,7 @@ Tags are never moved or deleted after they are pushed.
   - `Decode`, for `config.With`, reads a key such as an OAuth provider's `client_secret` from a configuration file. `{file: <path>}` gives a `File`, and `{env: <variable>}` a `Variable`. With `config.With(secretsource.Decode)` passed to `engine.BuildPlugins`, a file can configure Google and GitHub. See [The OAuth client secret](docs/api/configuration-files.md#the-oauth-client-secret).
 
   `Dir` and `File` refuse a file that other users can read. An error of a source names the file or the variable, and never holds any part of a secret. `Decode` refuses a string, which could be the secret itself written into the file, and its errors show no value from the file.
+- `behemoth secret generate`, which prints a new master secret: 32 random bytes as 64 hex characters, for a version's file of `secretsource.Dir` or an entry of `secretsource.Env`. The launcher runs it in any directory, without the Go toolchain or your setup. `cli.Run` and `cli.Main` run it without calling the application's two functions, which may be nil. See [`secret generate`](docs/api/cli.md#secret-generate).
 - `SessionConfig.VersionedCacheTTL`, five minutes by default (`core.DefaultVersionedCacheTTL`): how long a session that is not revoked stays in a session cache whose storage implements `core.VersionedCache`, such as the Redis adapter.
 
 ### Changed

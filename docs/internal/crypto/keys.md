@@ -11,6 +11,7 @@ Every symmetric key Behemoth uses comes from one master secret per version, thro
 | `StaticSecretSource` | `crypto/secret_source.go` | a fixed set of secrets, without rotation |
 | `PollingWatcher` | `crypto/polling_watcher.go` | makes any source watchable by loading it every interval |
 | `Dir`, `Env`, `File`, `Variable`, `Decode` | `secretsource/` | read the secrets from mounted files and the environment, and `Decode` builds a `File` or a `Variable` from a key of a configuration file; see *Secret sources* |
+| `secretcmd.Run` | `internal/secretcmd/` | runs `behemoth secret generate`, which prints a new master secret; see *Secret sources* |
 | `Argon2idHasher` | `crypto/password_hasher.go` | password hashes, peppered with the `password_hash` key; see [`passwords.md`](passwords.md) |
 | `NewSecretHasher` | `crypto/secret_hasher.go` | the hash of a token, a session token, a one-time code, or a recovery code |
 | `HMACSigner` | `crypto/signer.go` | signs internal JWTs (`jwt_sign`). `Services.CookieSign` (`cookie_sign`) is built, and no flow uses it yet |
@@ -85,6 +86,8 @@ Each source reads at each `Load`, and returns what it read. The key manager chec
 `Dir` reads `current` before the versions. Every change in a rotation adds a version, or moves `current` to a version the directory already holds, so an update that lands between the reads only adds versions. `Dir` skips the names that start with a dot, such as Kubernetes' `..data`, and refuses any other name that is neither a version nor `current`.
 
 `Decode` is the function a composition root passes to `config.With` for a key that holds a `crypto.SecretSource`, such as an OAuth provider's `client_secret`. It takes a map with exactly one key: `{file: <path>}` gives a `File`, and `{env: <variable>}` a `Variable`. Nothing is read until the source's first `Load`, which the OAuth plugin makes at `Init`, so a missing file fails there. A string is refused, since it could be the secret itself written into the file. The errors show no value from the file, and no key but `file` and `env`, because YAML reads `{<secret>}` as a map whose key is the secret. No key of a configuration file names the master secret's source yet.
+
+`behemoth secret generate` prints a new master secret: 32 bytes from `crypto/rand`, as 64 hex characters and a newline. That line is a file's content for `Dir` and `File`, which remove the newline, or the secret of an entry in `Env`. The secret has 32 bytes, the floor, so an application that raises `MinSecretBytes` needs a longer one, made another way. Package `internal/secretcmd` holds the command, and [`../migrations/cli.md`](../migrations/cli.md) describes how `cli` and the launcher run it.
 
 When the first load fails, the key manager's error ends with the source's error, which names what an operator has to fix.
 
@@ -199,6 +202,9 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestDecodeNamesTheKey` | same | through `config.Decode`, the error names the key that holds the refused value, such as `providers[1].client_secret` |
 | `TestBuildPluginsReadsTheClientSecrets` | `tests/engine/client_secret_test.go` | Google built from a file with its client secret in a file, and GitHub with its secret in a variable; each token request carries what its source holds at that moment, so a new secret in the file needs no restart |
 | `TestBootRefusesAMissingClientSecret` | same | `BuildPlugins` reads no secret, and a missing file stops `Boot` with a configuration error that names the field and the file |
+| `TestGenerateEncodesItsRandomBytes` | `internal/secretcmd/secretcmd_test.go` | `behemoth secret generate` prints the first 32 bytes of its random source as 64 lowercase hex characters and a newline |
+| `TestGenerateReportsAFailure` | same | a random source that fails or gives fewer than 32 bytes, and a refused write, exit with 1; the error holds no part of the secret, and a failed read prints nothing |
+| `TestGenerateFeedsTheSources` | same | two secrets from the command load into the key manager through `Dir` and `File`, newline included, and through `Env` |
 | `TestHMACSHA256_RFC4231` | `crypto/vectors_test.go` | the signer's and the secret hasher's HMAC-SHA256 under RFC 4231's keys, test cases 1 to 4, 6, and 7 |
 | `TestKeyManagerDerivesWithHKDF_RFC5869` | same | the key manager's HKDF-SHA256 with RFC 5869's test case 3, the one without a salt. Its input key is 22 bytes, so the test builds the key manager without `NewDefaultKeyManager`'s checks |
 | `TestDerivedKeySetSigns_RFC8032` | same | the derived key set's Ed25519 public keys and signatures for RFC 8032's tests 1 to 3 and RFC 8037's appendix A.4 |

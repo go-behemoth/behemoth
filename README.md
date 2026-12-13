@@ -288,7 +288,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [Outbound calls](./docs/api/outbound.md) | The client Behemoth calls other services with: its settings, the rules every call follows, and using it in your code |
 | [Hooks](./docs/api/hooks.md) | Hook points, handlers, ordering, and failure behavior |
 | [Telemetry](./docs/api/telemetry.md) | Loggers, audit, metrics, tracing, and the OpenTelemetry adapter |
-| [Command line](./docs/api/cli.md) | `behemoth generate` and `behemoth migrate`: setup, the launcher, its questions, and the draft file |
+| [Command line](./docs/api/cli.md) | `behemoth generate` and `behemoth migrate`: setup, the launcher, its questions, and the draft file. `behemoth secret generate`, which prints a new master secret |
 | [Core tables](./docs/api/core-tables.md) | Writing Behemoth's tables from a plugin |
 | [Supported databases](./docs/api/supported-databases.md) | The releases of PostgreSQL, MySQL, SQL Server, MongoDB, Redis, and SQLite that Behemoth supports, and running the tests against another release |
 | [MongoDB](./docs/api/mongodb.md) | What the server needs, and creating the indexes a schema declares |

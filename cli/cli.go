@@ -1,9 +1,10 @@
 // Package cli is behemoth's command line as a library.
 //
-// The commands need an application's declarations, which exist only as Go
-// code in that application's build: its plugins' Declare methods and its own
-// schema function. A prebuilt binary cannot load them, so the application
-// links this package and hands it two functions:
+// The migration commands, generate and migrate, need an application's
+// declarations, which exist only as Go code in that application's build:
+// its plugins' Declare methods and its own schema function. A prebuilt
+// binary cannot load them, so the application links this package and hands
+// it two functions:
 //
 //	func main() { cli.Main(auth.Prepare, auth.MigrationBackend) }
 //
@@ -15,16 +16,21 @@
 // launcher in cmd/behemoth, which is what makes "behemoth generate" work in
 // an application's directory.
 //
-// The commands follow what a developer does. generate writes the next
-// migration and never changes the database, on either path. migrate applies
-// what generate wrote, on PathManaged, and refuses an application that
-// applies its migrations with its own tool.
+// The migration commands follow what a developer does. generate writes the
+// next migration and never changes the database, on either path. migrate
+// applies what generate wrote, on PathManaged, and refuses an application
+// that applies its migrations with its own tool.
 //
 // Some differences have more than one answer, such as a column that becomes
 // shorter. generate asks them in a terminal and saves each answer to the
 // draft file in the migrations folder. -answer ID=LABEL answers one on the
 // command line. Without a terminal, or with -no-input, a run with an open
 // question stops and lists it.
+//
+// secret generate prints a new master secret: 32 random bytes as 64 hex
+// characters. The sources of package secretsource read it from a version's
+// file, or from an entry in an environment variable. It needs no
+// application, so it calls neither of the two functions.
 //
 // Experimental: the command line is a first version. PostgreSQL and MySQL
 // have a ready-made setup (postgres.MigrationBackend, mysql.MigrationBackend);
@@ -37,6 +43,7 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -50,6 +57,7 @@ import (
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/identity"
+	"github.com/go-behemoth/behemoth/internal/secretcmd"
 	"github.com/go-behemoth/behemoth/migration"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
@@ -92,6 +100,9 @@ func Main(prepare PrepareFunc, backend BackendFunc) {
 // after the program name. Results go to stdout; errors, usage, warnings and
 // the questions generate asks go to stderr.
 //
+// secret generate calls neither prepare nor backend, so either may be nil
+// when args name it.
+//
 // stdin is where generate reads the answers to its questions. It asks only
 // when someone can answer there: stdin is not nil and, when it is an
 // *os.File, a terminal. A pipe, a regular file and os.DevNull, which a
@@ -107,6 +118,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "help", "-h", "-help", "--help":
 		usage(stdout)
 		return ExitOK
+	case "secret":
+		// Nothing has called the application's functions yet, so a secret
+		// is printed even when they are nil or would fail.
+		return secretcmd.Run(args[1:], rand.Reader, stdout, stderr)
 	}
 	// The commands are code in the process: they name themselves as the
 	// caller of what they run.
@@ -121,8 +136,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return ExitUsage
 }
 
-// command is one subcommand. Both have the same shape: a -confirm flag, the
-// application's two functions, one call into core.
+// command is one of the migration commands, generate and migrate. Both have
+// the same shape: a -confirm flag, the application's two functions, one call
+// into core. secret generate has none of these, and package secretcmd runs
+// it, for this package and for the launcher.
 type command struct {
 	name    string
 	summary string
@@ -165,9 +182,10 @@ func commands() []command {
 func usage(w io.Writer) {
 	fmt.Fprintf(w, "Usage: %s <command> [flags]\n\nCommands:\n", program)
 	for _, cmd := range commands() {
-		fmt.Fprintf(w, "  %-9s %s\n", cmd.name, cmd.summary)
+		fmt.Fprintf(w, "  %-16s %s\n", cmd.name, cmd.summary)
 	}
-	fmt.Fprintf(w, "\ngenerate never changes the database. migrate does, and is for applications\nwhose MigrationConfig.Path is %q.\n", migration.PathManaged)
+	fmt.Fprintf(w, "  %-16s %s\n", "secret generate", secretcmd.Summary)
+	fmt.Fprintf(w, "\ngenerate never changes the database. migrate does, and is for applications\nwhose MigrationConfig.Path is %q. secret generate needs neither the\napplication nor its database.\n", migration.PathManaged)
 }
 
 func (cmd command) exec(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, prepare PrepareFunc, backend BackendFunc) int {

@@ -13,11 +13,13 @@ When a difference has more than one answer, such as a column that becomes shorte
 
 The command reads your plugins, your schema, and your migration settings from your own code. You don't describe them a second time in a config file.
 
+`behemoth secret generate` prints a new master secret. It needs no setup and works in any directory. See [`secret generate`](#secret-generate).
+
 **Experimental:** the command line is a first version, with a ready-made setup for PostgreSQL and MySQL. See [Limits](#limits) for what it does not cover.
 
 ## Setup
 
-The command needs two things from your application: what it declares, and how to reach its database. You give it both as functions.
+`generate` and `migrate` need two things from your application: what it declares, and how to reach its database. You give them both as functions.
 
 ### 1. Put your setup in a package
 
@@ -259,6 +261,28 @@ If your database already holds some of the declared tables when you start, the f
 
 On the default path, `migrate` fails with an error that names the path. There you apply the files with your own tool.
 
+## `secret generate`
+
+`secret generate` prints a new master secret: 32 random bytes from Go's `crypto/rand`, as 64 hex characters on one line. It calls none of your code, so it needs none of the setup above:
+
+- The launcher runs it in any directory, without the Go toolchain.
+- A program of your own that calls `cli.Main` or `cli.Run` runs it without calling `Prepare` or `MigrationBackend`.
+
+Write the secret where your secret source reads it. `secretsource.Dir` reads each version from a file named by its number, such as `secrets/2`, and `secretsource.File` reads one file. Both remove the newline at the end. Outside Windows, they refuse a file that other users can read, so create the file under `umask 077`, which gives it mode `0600`:
+
+```bash
+(umask 077; behemoth secret generate > secrets/2)
+```
+
+`secretsource.Env` reads every version from one variable that you name, each secret after its number, and the current version from another:
+
+```bash
+export BEHEMOTH_SECRETS="1:$(behemoth secret generate)"
+export BEHEMOTH_SECRET_CURRENT=1
+```
+
+The key manager takes a master secret of at least 32 bytes. If your `crypto.Config` raises `KeyManager.MinSecretBytes` above 32, make a longer secret another way, such as `openssl rand -hex 64`.
+
 ## How the launcher finds your code
 
 The launcher looks for a file named `behemoth.go` in the current directory and the directories below it. The package that file is in must export `Prepare` and `MigrationBackend`.
@@ -285,6 +309,8 @@ Three things follow from that:
 - **It needs the Go toolchain.** `go` must be on your `PATH`, as it is where you develop.
 - **Your module decides the version.** The commands that run are those of the Behemoth version in your `go.mod`. Updating the launcher does not change them.
 - **Nothing is written into your source tree.** The launcher builds the program in a temporary directory, and the program can still import a package under `internal/`.
+
+`secret generate` is the exception to the first two. The launcher runs that command itself, with the Behemoth version you installed the launcher from. The command needs neither the Go toolchain nor your module.
 
 ## Without the launcher
 
@@ -323,8 +349,8 @@ The commands exit with one of these codes:
 
 | Code | Meaning |
 | --- | --- |
-| 0 | The command ran. It found changes or it found none. |
-| 1 | It failed: `Prepare` returned an error, the database could not be reached, a question has no answer and nobody could be asked, an `-answer` was refused, or the migration could not be built. |
+| 0 | The command ran. It found changes or it found none, or `secret generate` printed a secret. |
+| 1 | It failed: `Prepare` returned an error, the database could not be reached, a question has no answer and nobody could be asked, an `-answer` was refused, or the migration could not be built. `secret generate` fails when it can't read random bytes or write the secret. |
 | 2 | Unknown command, unknown flag, a malformed `-answer`, or an argument it did not expect. |
 
 The launcher returns the command's own exit code. It returns 1 itself when it cannot find or build your setup.
