@@ -71,7 +71,9 @@ func NewDefaultKeyManager(ctx context.Context, cfg KeyManagerConfig, source Secr
 	tel = telemetry.OrDefault(tel).Named("crypto")
 	raw, current, err := source.Load(ctx)
 	if err != nil {
-		return nil, errs.NewConfigurationError("KeyManager.Load", "initial secret load failed", err)
+		// The source's message names what failed, such as a file and its
+		// mode, and is what an operator needs to fix it.
+		return nil, errs.NewConfigurationError("KeyManager.Load", fmt.Sprintf("initial secret load failed: %v", err), err)
 	}
 
 	decoded, err := decodeAndValidate(raw, current, cfg)

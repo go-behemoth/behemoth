@@ -74,7 +74,7 @@ func TestKeyManagerWatchReturnsAtOnceOverAPlainSource(t *testing.T) {
 // restart.
 func TestKeyManagerWatchReturnsTheSourcesError(t *testing.T) {
 	tel, rec := telemetrytest.New()
-	src := crypto.NewPollingWatcher(newPollSource(map[int]string{1: secretV1}, 1), 0)
+	src := crypto.NewPollingWatcher(newPollSource(map[int]string{1: secretV1}, 1), 0, nil)
 	km, err := crypto.NewDefaultKeyManager(t.Context(), crypto.KeyManagerConfig{}, src, tel)
 	require.NoError(t, err)
 
@@ -111,7 +111,7 @@ func TestServicesWatchReturnsAtOnceWithAnotherKeyManager(t *testing.T) {
 // can be watched.
 func TestServicesWatchableOnlyOverAWatchableSource(t *testing.T) {
 	plain := crypto.StaticSecretSource{Secrets: map[int]string{1: secretV1}, Current: 1}
-	watched, err := crypto.New(t.Context(), crypto.Config{Secrets: crypto.NewPollingWatcher(plain, time.Hour)}, nil)
+	watched, err := crypto.New(t.Context(), crypto.Config{Secrets: crypto.NewPollingWatcher(plain, time.Hour, nil)}, nil)
 	require.NoError(t, err)
 	assert.True(t, watched.Watchable())
 

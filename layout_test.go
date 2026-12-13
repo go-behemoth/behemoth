@@ -23,7 +23,7 @@ var layoutRows = [][]string{
 	{"telemetry"},
 	{"schema", "outbound", "telemetry/*"},
 	{"models", "crypto"},
-	{"store", "migration", "keysource", "storage/adapters", "storage/adapters/*"},
+	{"store", "migration", "keysource", "secretsource", "storage/adapters", "storage/adapters/*"},
 	{"core"},
 	{"core/hooks"},
 	{"auth", "dispatch", "ratelimit", "messaging"},

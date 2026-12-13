@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"testing"
@@ -88,6 +89,23 @@ func TestNewDefaultKeyManager(t *testing.T) {
 		})
 	}
 }
+
+// A source whose first load fails stops the key manager, with an error that
+// holds the source's own message, since that message names what an operator
+// has to fix.
+func TestNewDefaultKeyManager_ReportsTheSourcesError(t *testing.T) {
+	cause := errors.New("/run/secrets/behemoth/1 has mode 0644")
+	km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{}, failingSource{cause}, tel)
+	assert.Nil(t, km)
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
+	assert.EqualError(t, err, "KeyManager.Load: initial secret load failed: /run/secrets/behemoth/1 has mode 0644")
+	assert.ErrorIs(t, err, cause)
+}
+
+// failingSource is a SecretSource whose every load returns err.
+type failingSource struct{ err error }
+
+func (s failingSource) Load(context.Context) (map[int]string, int, error) { return nil, 0, s.err }
 
 // A master secret has at least 32 bytes, in every version. MinSecretBytes
 // can raise that floor. An empty secret gets an error that says it is

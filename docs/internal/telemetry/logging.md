@@ -28,6 +28,7 @@ Each component takes a named logger once, at construction, so its lines carry a 
 | `DefaultSessionManager` | `session` | `NewSessionManager` | cache write and invalidation failures (Warn) |
 | `DefaultTokenManager` | `token` | `log()`, on use | undecodable key-value entry (Warn) |
 | `DefaultKeyManager` | `crypto` | `NewDefaultKeyManager` | rotation applied, rotation rejected, watch stopped |
+| `PollingWatcher` | `crypto` | `Watch`, from the telemetry given to `NewPollingWatcher` | secret source load failed (Warn) |
 | `DefaultMigrationRunner`, managed path | `migration` | `NewMigrationRunner`, `warn` | atomicity warning, script render and write failures |
 | email/password plugin | `emailpassword` | `Plugin.Init` | sign-in failed, sign-out failed (Error) |
 | SQL adapters | `storage.sqlite`, `storage.postgres`, `storage.mysql`, `storage.sqlserver` | `adapters.LogQueries` | sql statement (Debug) |

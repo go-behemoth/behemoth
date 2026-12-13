@@ -3,6 +3,7 @@ package crypto_test
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"maps"
 	"sync"
 	"testing"
@@ -88,9 +89,9 @@ func (u *updates) all() []update {
 }
 
 // pollingWatch returns the Watch of a polling watcher that loads src every
-// interval and reports to onUpdate, ready for startWatch.
-func pollingWatch(src crypto.SecretSource, interval time.Duration, onUpdate func(map[int]string, int)) func(context.Context) error {
-	w := crypto.NewPollingWatcher(src, interval)
+// interval, logs through tel, and reports to onUpdate, ready for startWatch.
+func pollingWatch(src crypto.SecretSource, interval time.Duration, tel *telemetry.Telemetry, onUpdate func(map[int]string, int)) func(context.Context) error {
+	w := crypto.NewPollingWatcher(src, interval, tel)
 	return func(ctx context.Context) error { return w.Watch(ctx, onUpdate) }
 }
 
@@ -99,7 +100,7 @@ func pollingWatch(src crypto.SecretSource, interval time.Duration, onUpdate func
 func TestPollingWatcherReportsEachLoad(t *testing.T) {
 	src := newPollSource(map[int]string{1: secretV1}, 1)
 	var got updates
-	watchUntilEnd(t, pollingWatch(src, pollInterval, got.record))
+	watchUntilEnd(t, pollingWatch(src, pollInterval, nil, got.record))
 
 	require.Eventually(t, func() bool { return len(got.all()) >= 3 }, 5*time.Second, pollInterval)
 	for _, u := range got.all() {
@@ -121,7 +122,7 @@ func TestPollingWatcherSkipsAFailedLoad(t *testing.T) {
 	src := newPollSource(nil, 0)
 	src.set(nil, 0, errors.New("vault sealed"))
 	var got updates
-	watchUntilEnd(t, pollingWatch(src, pollInterval, got.record))
+	watchUntilEnd(t, pollingWatch(src, pollInterval, nil, got.record))
 
 	src.waitForLoads(t, 3)
 	assert.Empty(t, got.all(), "a failed load reaches nobody")
@@ -131,13 +132,40 @@ func TestPollingWatcherSkipsAFailedLoad(t *testing.T) {
 	assert.Equal(t, update{map[int]string{1: secretV1}, 1}, got.all()[0])
 }
 
+// Each load that fails is logged at Warn, with its error and the interval,
+// so a source that stays unreachable leaves a line at every poll. A load that
+// works logs nothing.
+func TestPollingWatcherLogsEachFailedLoad(t *testing.T) {
+	src := newPollSource(nil, 0)
+	src.set(nil, 0, errors.New("vault sealed"))
+	tel, rec := telemetrytest.New()
+	var got updates
+	watchUntilEnd(t, pollingWatch(src, pollInterval, tel, got.record))
+
+	require.Eventually(t, func() bool { return len(rec.Logger.At(slog.LevelWarn)) >= 3 }, 5*time.Second, pollInterval)
+	for _, line := range rec.Logger.At(slog.LevelWarn) {
+		assert.Equal(t, "secret source load failed; trying again at the next poll", line.Message)
+		assert.Equal(t, "vault sealed", line.Fields[telemetry.FieldError])
+		assert.Equal(t, "crypto", line.Fields[telemetry.FieldComponent])
+		assert.Equal(t, pollInterval.String(), line.Fields["interval"])
+	}
+
+	// Loads run one after another, so every failed load has logged by the
+	// time the first good one is reported.
+	src.set(map[int]string{1: secretV1}, 1, nil)
+	require.Eventually(t, func() bool { return len(got.all()) > 0 }, 5*time.Second, pollInterval)
+	warned := len(rec.Logger.At(slog.LevelWarn))
+	src.waitForLoads(t, 3)
+	assert.Len(t, rec.Logger.At(slog.LevelWarn), warned, "a load that works logs nothing")
+}
+
 // Watch blocks while its context is live, and returns nil once it is done:
 // a context that ends is how a watch stops, not an error.
 func TestPollingWatcherReturnsWhenItsContextIsDone(t *testing.T) {
 	src := newPollSource(map[int]string{1: secretV1}, 1)
 	ctx, cancel := context.WithCancel(t.Context())
 	var got updates
-	run := startWatch(ctx, pollingWatch(src, pollInterval, got.record))
+	run := startWatch(ctx, pollingWatch(src, pollInterval, nil, got.record))
 
 	src.waitForLoads(t, 2)
 	require.False(t, isClosed(run.done), "Watch returned while its context was live")
@@ -162,17 +190,20 @@ func (s *hangingSource) Load(ctx context.Context) (map[int]string, int, error) {
 
 // Watch gives its context to each load, so a load that hangs ends with the
 // context, and Watch still returns nil soon after. The load that ended is
-// not reported.
+// not reported, and not logged: the end of the watch cut it short, and a
+// warning would come with every shutdown.
 func TestPollingWatcherEndsALoadInProgress(t *testing.T) {
 	src := &hangingSource{loading: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
+	tel, rec := telemetrytest.New()
 	var got updates
-	run := startWatch(ctx, pollingWatch(src, pollInterval, got.record))
+	run := startWatch(ctx, pollingWatch(src, pollInterval, tel, got.record))
 
 	waitClosed(t, src.loading, "no load started")
 	cancel()
 	assert.NoError(t, run.wait(t))
 	assert.Empty(t, got.all(), "a load that failed reaches nobody")
+	assert.Empty(t, rec.Logger.Entries(), "a load the watch's end cut short is no failure to log")
 }
 
 // An interval that is not positive is a configuration error: Watch returns
@@ -181,7 +212,7 @@ func TestPollingWatcherEndsALoadInProgress(t *testing.T) {
 func TestPollingWatcherRefusesAnIntervalThatIsNotPositive(t *testing.T) {
 	for _, interval := range []time.Duration{0, -time.Second} {
 		src := newPollSource(map[int]string{1: secretV1}, 1)
-		err := startWatch(t.Context(), pollingWatch(src, interval, func(map[int]string, int) {})).wait(t)
+		err := startWatch(t.Context(), pollingWatch(src, interval, nil, func(map[int]string, int) {})).wait(t)
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "interval %s: %v", interval, err)
 		assert.Zero(t, src.loadCount(), "interval %s: nothing polls", interval)
 	}
@@ -194,7 +225,7 @@ func TestPollingWatcherRefusesAnIntervalThatIsNotPositive(t *testing.T) {
 func TestKeyManagerRotatesThroughAPollingWatcher(t *testing.T) {
 	src := newPollSource(map[int]string{1: secretV1}, 1)
 	tel, rec := telemetrytest.New()
-	km, err := crypto.NewDefaultKeyManager(t.Context(), crypto.KeyManagerConfig{}, crypto.NewPollingWatcher(src, pollInterval), tel)
+	km, err := crypto.NewDefaultKeyManager(t.Context(), crypto.KeyManagerConfig{}, crypto.NewPollingWatcher(src, pollInterval, tel), tel)
 	require.NoError(t, err)
 	watchUntilEnd(t, km.Watch)
 	old, err := km.GetByVersion(crypto.KeyPurposeTokenHash, 1)

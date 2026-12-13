@@ -109,38 +109,49 @@ factories := []core.PluginFactory{
 
 ### The OAuth client secret
 
-`oauth.ProviderConfig.ClientSecret` has the key `client_secret`, and holds a `crypto.SecretSource`. A file sets it only when your program passes `config.With` to `BuildPlugins`, with a function that turns the file's value into a source. Without one, a `client_secret` key fails, and the file can configure only OpenID Connect providers that are public clients.
+`oauth.ProviderConfig.ClientSecret` has the key `client_secret`, and holds a `crypto.SecretSource`. A file sets it when your program passes `config.With(secretsource.Decode)` to `BuildPlugins`. Without a `config.With` for `crypto.SecretSource`, a `client_secret` key fails, and the file can configure only OpenID Connect providers that are public clients.
 
-In this file, `client_secret` names an environment variable that holds the secret:
+Under `client_secret`, the file says where the secret is: in a file, with the key `file`, or in an environment variable, with the key `env`.
 
 ```yaml
 plugins:
   oauth:
     callback_url: https://app.example.com/auth/callback
     providers:
+      - kind: google
+        client_id: 1234567890-abc123def456.apps.googleusercontent.com
+        client_secret:
+          file: /run/secrets/google-client-secret
       - kind: github
         client_id: Iv1.8a61f9b3a7aba766
-        client_secret: GITHUB_CLIENT_SECRET
+        client_secret:
+          env: GITHUB_CLIENT_SECRET
 ```
-
-The function reads the variable:
 
 ```go
-readSecret := config.With(func(value any) (crypto.SecretSource, error) {
-	name, ok := value.(string)
-	if !ok {
-		return nil, fmt.Errorf("want the name of an environment variable, got %T", value)
-	}
-	secret := os.Getenv(name)
-	if secret == "" {
-		return nil, fmt.Errorf("the environment variable %s is empty", name)
-	}
-	return crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1}, nil
-})
-plugins, err := engine.BuildPlugins(factories, file.Plugins, readSecret)
+import (
+	"github.com/go-behemoth/behemoth/config"
+	"github.com/go-behemoth/behemoth/secretsource"
+)
+
+plugins, err := engine.BuildPlugins(factories, file.Plugins, config.With(secretsource.Decode))
 ```
 
-`BuildPlugins` reports the function's error with the key's path, such as `oauth.providers[0].client_secret: the environment variable GITHUB_CLIENT_SECRET is empty`. Keep the secret's value out of that error.
+The file and the variable hold the secret and nothing else. One newline at the end of the file is removed. The file's mode must not let other users read it: set `0400`, or `0440` with a group the process is in. Windows has no such mode, and the check is skipped there.
+
+The plugin reads the secret when it starts, and again for each request to the provider's token endpoint, so a new secret in the file takes effect without a restart. A missing file, a file that other users can read, and an unset variable stop `engine.Boot` with an error that names them:
+
+```text
+plugin "oauth" Init failed: oauth.Init: Options.Providers[1].ClientSecret: client secret: secretsource.Variable: GITHUB_CLIENT_SECRET is not set
+```
+
+`BuildPlugins` refuses any other value under `client_secret`, such as the secret itself written in as a string. Its error doesn't show the value:
+
+```text
+BuildPlugins: oauth.providers[0].client_secret: want {file: <path>} or {env: <variable>}, got a string
+```
+
+To read the secret from somewhere else, such as a secrets manager, pass a function of your own to `config.With`. It gets the key's value as your library read it, and returns a `crypto.SecretSource`. `BuildPlugins` reports its error with the key's path, so keep the value out of that error.
 
 ## Plugins that need another plugin
 

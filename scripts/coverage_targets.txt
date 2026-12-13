@@ -8,7 +8,7 @@
 # lower one to make a change pass: add the tests instead.
 #
 # Packages that decide who is signed in, or that hold keys and secrets, have
-# 90%: the cryptography, the key sources, the session and token managers,
+# 90%: the cryptography, the key and secret sources, the session and token managers,
 # the HTTP side, the caller, the outbound client, the plugins and the router
 # adapters. Every other package has 80%.
 
@@ -33,6 +33,7 @@ plugins/phonenumber             90
 plugins/twofactor               90
 plugins/twofactor/totp          90
 plugins/username                90
+secretsource                    90
 
 # --- 80% ------------------------------------------------------------------------
 

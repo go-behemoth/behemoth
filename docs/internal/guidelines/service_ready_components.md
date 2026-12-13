@@ -14,6 +14,7 @@ The code it refers to lives in:
 - `plugins/*`: each plugin's `Options`, `Options.Validate`, `New`, `Factory`, and `Init`
 - `core/mail.go`: `MailSender`, `MailMessage`
 - `crypto/`: `SecretSource`, `WatchableSecretSource`, `PollingWatcher`
+- `secretsource/`: `Dir`, `Env`, `File`, and `Variable`, the sources that read mounted files and the environment, and `Decode`, which builds a `File` or a `Variable` from a key of a configuration file
 - `messaging/`: `DefaultMailer` and `DefaultSMS`, whose shared send queue (`sendqueue.go`) runs background workers
 - `store/rate_limits.go`, `store/audit.go`: the purges
 
@@ -131,7 +132,7 @@ A bound on the process's own resources is the exception, and belongs in memory. 
 
 ### Core reads no environment, file, or flag
 
-Settings arrive as values. `Boot` and the plugins read no environment variable. The composition root does: the application's `main` today, the service's `main` later. The migration code reads the migration folder, whose path it was given.
+Settings arrive as values. `Boot` and the plugins read no environment variable. The composition root does: the application's `main` today, the service's `main` later. The migration code reads the migration folder, whose path it was given, and the sources of `secretsource` read the files and variables they were given.
 
 A component that reads `os.Getenv` itself has a setting that the file does not show and a test can't set per case.
 
@@ -158,7 +159,7 @@ The framework and storage adapters are modules of their own, and the root `go.mo
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
 - `emailpassword.Options.ValidatePassword` and `ValidateEmail` are functions, and their common uses have no data form yet. "A configuration file can't turn on a breached-password check" and "A configuration file can't limit sign-up to some email domains".
-- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions. The application's `MailSender` is the only way to send, and it writes the message. `StaticSecretSource` is the only secret source. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "Outside the plugins, an application configures behemoth with Go values only".
+- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions. The application's `MailSender` is the only way to send, and it writes the message. `crypto.Config.Secrets` is a Go value. The sources of `secretsource` read mounted files and the environment, and an OAuth provider's `client_secret` names one through `secretsource.Decode`, but no key of a configuration file names the master secret's source yet. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "Outside the plugins, an application configures behemoth with Go values only".
 - The mail and SMS queues are in memory and do not retry. `Instance.Close` sends what is queued at shutdown, but the messages queued in a replica that is killed are lost. "The background mail queue is in memory and does not retry".
 - No call reports whether the database and the key-value store answer. No entry.
 

@@ -65,7 +65,7 @@ The table lists the packages in the order they may import each other. A package 
 | 4 | `telemetry` | the root package, `errs`, `identity` |
 | 5 | `schema`, `outbound`, `telemetry/telemetrytest`, `telemetry/adapters/otel` | earlier rows |
 | 6 | `models`, `crypto` | earlier rows |
-| 7 | `store`, `migration`, `keysource`, `storage/adapters` and the storage adapter modules | earlier rows. The storage adapter modules also import `storage/adapters`, and the SQL ones `migration`. |
+| 7 | `store`, `migration`, `keysource`, `secretsource`, `storage/adapters` and the storage adapter modules | earlier rows. The storage adapter modules also import `storage/adapters`, and the SQL ones `migration`. |
 | 8 | `core` | earlier rows |
 | 9 | `core/hooks` | `core` and earlier rows |
 | 10 | `auth`, `dispatch`, `ratelimit`, `messaging` | rows 1 to 9 |
@@ -87,6 +87,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `schema` | the schema contracts, the registry, the field types, and the public view | `types/schema`, `types/public_view.go` |
 | `crypto` | the crypto contracts and their implementations | `types/cryptotypes`, `crypto` |
 | `migration` | the migration engine | `migration/core` |
+| `secretsource` | the secret sources that read mounted files and the environment: `Dir`, `Env`, `File`, and `Variable`, and `Decode`, which builds a `File` or a `Variable` from a key of a configuration file. See [ADR-0015](../decisions/0015-reading-secrets-from-files-or-the-environment.md). | new |
 | `core` | the plugin contracts, and the helpers plugins call over them. Until part 2, also the HTTP types and their implementations. | `types` |
 | `core/hooks` | the hook point constants and the `HookValue` keys | `types/hooks` |
 | `auth` | the session, token, and code managers, session tokens, and the token catalog. Later also the authenticator and `Access`. | `transport`, `types/init` |

@@ -10,6 +10,7 @@ Every symmetric key Behemoth uses comes from one master secret per version, thro
 | `DefaultKeyManager`, `NewDefaultKeyManager` | `crypto/key_manager.go` | holds the master secrets by version, and derives a key per purpose and version |
 | `StaticSecretSource` | `crypto/secret_source.go` | a fixed set of secrets, without rotation |
 | `PollingWatcher` | `crypto/polling_watcher.go` | makes any source watchable by loading it every interval |
+| `Dir`, `Env`, `File`, `Variable`, `Decode` | `secretsource/` | read the secrets from mounted files and the environment, and `Decode` builds a `File` or a `Variable` from a key of a configuration file; see *Secret sources* |
 | `Argon2idHasher` | `crypto/password_hasher.go` | password hashes, peppered with the `password_hash` key; see [`passwords.md`](passwords.md) |
 | `NewSecretHasher` | `crypto/secret_hasher.go` | the hash of a token, a session token, a one-time code, or a recovery code |
 | `HMACSigner` | `crypto/signer.go` | signs internal JWTs (`jwt_sign`). `Services.CookieSign` (`cookie_sign`) is built, and no flow uses it yet |
@@ -61,7 +62,31 @@ An update never removes a version: what was signed or sealed under an old versio
 
 A watch calls `onUpdate` one call at a time, and never after it returns. `applyUpdate` sets the current version to the one the update names, so two calls that overlap could apply an older state after a newer one. It also records an audit event, by default a row in `audit_log`, so a call after the watch returned could come after the application closed its database.
 
-`PollingWatcher.Watch` loads its source every interval until its context is done, then returns nil. It starts no goroutine, so once it returns nothing loads anymore. A load that fails is skipped. An interval that is not positive is a configuration error, returned at once.
+`PollingWatcher.Watch` loads its source every interval until its context is done, then returns nil. It starts no goroutine, so once it returns nothing loads anymore. A load that fails is logged at Warn, with its error and the interval, through the telemetry given to `NewPollingWatcher`, and tried again at the next interval. A load that fails after the context is done ends the watch without a line. The end of the watch has most likely cut that load short, and a warning would come with every shutdown. An interval that is not positive is a configuration error, returned at once.
+
+## Secret sources
+
+`crypto` reads no file and no environment variable. It has two sources: `StaticSecretSource`, a fixed map the application fills, and `PollingWatcher`, which makes another source watchable. Package `secretsource` holds the sources that read what a platform mounts or sets, as [ADR-0015](../decisions/0015-reading-secrets-from-files-or-the-environment.md) decides:
+
+| Source | Reads | Watchable |
+| --- | --- | --- |
+| `Dir` | a directory with one file per version, named by its number, and `current`, which holds the current version's number | yes: its `Watch` loads it every `Interval`, 30 seconds by default, through a `PollingWatcher` |
+| `Env` | two variables the caller names: the versions, as `1:<hex>,2:<hex>`, and the current version's number | no: the environment doesn't change while the process runs |
+| `File` | one file, as version 1 | no |
+| `Variable` | one variable, as version 1 | no |
+
+Each source reads at each `Load`, and returns what it read. The key manager checks a master secret's encoding and length, so those rules stay in one place. The sources share these rules:
+
+- A wrong setting, a missing file or variable, and an empty value are configuration errors. An error names the file or the variable, and the version or the entry's position. It never holds any part of a secret: `Dir` doesn't quote `current`, and `Env` doesn't quote an entry it can't read, since a secret may have been written there by mistake.
+- One trailing `\n` or `\r\n` is removed from a file's content.
+- `Dir` and `File` refuse a file whose mode lets other users read it, checked on the file a link leads to. Windows has no such mode, and the check is skipped there.
+- A version is a positive integer in plain decimal, with no sign and no leading zero.
+
+`Dir` reads `current` before the versions. Every change in a rotation adds a version, or moves `current` to a version the directory already holds, so an update that lands between the reads only adds versions. `Dir` skips the names that start with a dot, such as Kubernetes' `..data`, and refuses any other name that is neither a version nor `current`.
+
+`Decode` is the function a composition root passes to `config.With` for a key that holds a `crypto.SecretSource`, such as an OAuth provider's `client_secret`. It takes a map with exactly one key: `{file: <path>}` gives a `File`, and `{env: <variable>}` a `Variable`. Nothing is read until the source's first `Load`, which the OAuth plugin makes at `Init`, so a missing file fails there. A string is refused, since it could be the secret itself written into the file. The errors show no value from the file, and no key but `file` and `env`, because YAML reads `{<secret>}` as a map whose key is the secret. No key of a configuration file names the master secret's source yet.
+
+When the first load fails, the key manager's error ends with the source's error, which names what an operator has to fix.
 
 ## Invariants
 
@@ -81,8 +106,7 @@ The tests pin each of them with known answers computed outside the code under te
 
 - **A sealed value is bound to its owner, not to its age.** A value copied into another user's row does not open, but an older value of the same user, written back, does. A password hash is not sealed, and can still be copied between rows.
 - **A changed secret is caught only by a process that is running.** Nothing records what a version's secret was, so a replica that starts after the change loads the new secret, and disagrees with the replicas that refused it. Their Error line is the sign. A fingerprint of each version, stored and checked at startup, would catch it.
-- **A refused update is logged at every poll** until the source is fixed, as an invalid one is.
-- **A polling watcher does not log a failed load.** A source that stays unreachable leaves the key manager on its current secrets without a line.
+- **A refused update or a failed load is logged at every poll** until the source is fixed. A refused or invalid update is an Error line, and a polling watcher's failed load a Warn line.
 - **A version removed while the source still lists it comes back** at the next update, which counts as a rotation.
 
 ## Design decisions
@@ -139,8 +163,9 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestRandomizerReadFailure` | same | a failed or short read of `crypto/rand` |
 | `TestPollingWatcherReportsEachLoad` | `crypto/polling_watcher_test.go` | each load is reported, a change within an interval |
 | `TestPollingWatcherSkipsAFailedLoad` | same | a failed load is not reported, the next good one is |
+| `TestPollingWatcherLogsEachFailedLoad` | same | each failed load is a Warn line with its error, the interval, and the `crypto` component; a load that works logs nothing |
 | `TestPollingWatcherReturnsWhenItsContextIsDone` | same | `Watch` blocks while its context is live, and returns nil once it is done |
-| `TestPollingWatcherEndsALoadInProgress` | same | a load that hangs ends with the context, `Watch` still returns nil, and the load is not reported |
+| `TestPollingWatcherEndsALoadInProgress` | same | a load that hangs ends with the context, `Watch` still returns nil, and the load is neither reported nor logged |
 | `TestPollingWatcherRefusesAnIntervalThatIsNotPositive` | same | a configuration error, returned at once, and nothing polls |
 | `TestKeyManagerRotatesThroughAPollingWatcher` | same | a rotation is picked up and audited once, polls that find nothing new are not |
 | `TestKeyManagerWatchRunsTheSourcesWatch` | `crypto/watch_test.go` | the constructor starts no watch; `Watch` blocks while the source's watch runs, and returns nil after it once the context is done |
@@ -155,8 +180,25 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestDefaultKeyManager_UpdateThatChangesNothing` | same | an update that changes nothing is neither logged nor audited |
 | `TestDefaultKeyManager_RefusesANewSecretForAHeldVersion` | same | an update that changes a held version's secret is refused whole, with an Error line that does not carry the secret, also when it adds a version or moves the current one |
 | `TestNewDefaultKeyManager_SecretFloor` | same | a secret under the floor is refused, at 32 by default and at a raised floor; an empty secret is refused as empty; a floor under 32, negative included, is a configuration error, and the source is not loaded |
+| `TestNewDefaultKeyManager_ReportsTheSourcesError` | same | a first load that fails is a configuration error that ends with the source's error, and wraps it |
 | `TestDefaultKeyManager_RefusesAShortSecretInAnUpdate` | same | an update with a version under the floor, the default one or a raised one, or with an empty version, is refused whole, with an Error line that gives the reason |
 | `TestSealKnownAnswer`, `TestSealIsBoundToItsOwnerAndPurpose` | `tests/store/seal_test.go` | the sealed form of a known value and binding, which pins the encoding; another owner or purpose is refused; a binding without both fields is an error |
+| `TestDirReadsEachVersionAndTheCurrentOne` | `secretsource/dir_test.go` | each version under its number and the current one; one trailing newline removed, and only one; dot names skipped; a file its group can read is read |
+| `TestDirRefuses` | same | a wrong setting, a missing directory or `current`, a secret in `current`, a current version without a file, no version, a name that is not a version, a directory, an empty file, and a file others can read: configuration errors that name the file and hold no part of a secret |
+| `TestDirReadsCurrentFirst` | same | an update that lands after the first read of a load adds versions, and the load keeps the current version it read |
+| `TestDirReadsAKubernetesMount` | same | a mount laid out as the kubelet does it is read through its links, and the mode checked is the one of the file a link leads to |
+| `TestDirRotatesWithoutARestart` | same | the rotation test of ADR-0015: over such a mount, a staged version and then a new current one are picked up; the key manager signs with the new secret and still verifies what the old one signed |
+| `TestDirWatchLogsAFailedLoad` | same | a failed load of `Watch` is a Warn line through the `Dir`'s telemetry, with the file in the error; the first load that works is reported |
+| `TestDirWatchUsesTheDefaultInterval` | same | a zero `Interval` means 30 seconds, not an error |
+| `TestEnvReadsTheVersionsAndTheCurrentOne`, `TestEnvReadsTheEnvironmentByDefault` | `secretsource/env_test.go` | the entries, with spaces around them, and the current version; `os.LookupEnv` without `Lookup` |
+| `TestEnvRefuses` | same | missing names, unset or empty variables, an empty entry, an entry without a version, version zero or with a leading zero, an empty secret, a version twice, a secret in the current variable, and a current version not held: configuration errors that name the variable and hold no part of a secret |
+| `TestVariableReadsOneSecret`, `TestVariableRefuses` | same | the value as version 1, from `Lookup` or the environment; no name, unset, and empty are refused |
+| `TestFileReadsOneSecret`, `TestFileRefuses` | `secretsource/file_test.go` | the content as version 1, without one trailing newline; no path, a missing file, an empty file, a directory, and a file others can read are refused |
+| `TestDecodeBuildsTheSource` | `secretsource/decode_test.go` | `{file: <path>}` gives a `File` and `{env: <variable>}` a `Variable`, in each kind of map that YAML, TOML and JSON libraries return |
+| `TestDecodeRefuses` | same | a string, a number, a boolean, a list, null, an empty map, both keys, any other key, and a value under `file` or `env` that is not a string or is empty; each message is exact, so it shows no value from the file, and a map with another key gives the same error whatever order the map lists its keys in |
+| `TestDecodeNamesTheKey` | same | through `config.Decode`, the error names the key that holds the refused value, such as `providers[1].client_secret` |
+| `TestBuildPluginsReadsTheClientSecrets` | `tests/engine/client_secret_test.go` | Google built from a file with its client secret in a file, and GitHub with its secret in a variable; each token request carries what its source holds at that moment, so a new secret in the file needs no restart |
+| `TestBootRefusesAMissingClientSecret` | same | `BuildPlugins` reads no secret, and a missing file stops `Boot` with a configuration error that names the field and the file |
 | `TestHMACSHA256_RFC4231` | `crypto/vectors_test.go` | the signer's and the secret hasher's HMAC-SHA256 under RFC 4231's keys, test cases 1 to 4, 6, and 7 |
 | `TestKeyManagerDerivesWithHKDF_RFC5869` | same | the key manager's HKDF-SHA256 with RFC 5869's test case 3, the one without a salt. Its input key is 22 bytes, so the test builds the key manager without `NewDefaultKeyManager`'s checks |
 | `TestDerivedKeySetSigns_RFC8032` | same | the derived key set's Ed25519 public keys and signatures for RFC 8032's tests 1 to 3 and RFC 8037's appendix A.4 |

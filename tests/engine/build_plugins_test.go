@@ -31,6 +31,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/phonenumber"
 	"github.com/go-behemoth/behemoth/plugins/twofactor"
 	"github.com/go-behemoth/behemoth/plugins/username"
+	"github.com/go-behemoth/behemoth/secretsource"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
@@ -77,6 +78,14 @@ func built[P core.Plugin](t *testing.T, plugins []core.Plugin) P {
 // instance closes when the test ends.
 func bootBuilt(t *testing.T, plugins []core.Plugin) *engine.PreparedApp {
 	t.Helper()
+	app, err := tryBootBuilt(t, plugins)
+	require.NoError(t, err)
+	return app
+}
+
+// tryBootBuilt is bootBuilt for a test of Boot's error, which it returns.
+func tryBootBuilt(t *testing.T, plugins []core.Plugin) (*engine.PreparedApp, error) {
+	t.Helper()
 	app, err := engine.Prepare(plugins, engine.PrepareConfig{})
 	require.NoError(t, err)
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "plugins.db")+"?_foreign_keys=on")
@@ -93,8 +102,7 @@ func bootBuilt(t *testing.T, plugins []core.Plugin) *engine.PreparedApp {
 		Mail: core.MailConfig{Sender: core.MailSenderFunc(func(context.Context, core.MailMessage) error { return nil })},
 		SMS:  core.SMSConfig{Sender: core.SMSSenderFunc(func(context.Context, core.SMSMessage) error { return nil })},
 	})
-	require.NoError(t, err)
-	return app
+	return app, err
 }
 
 // ruleLimit returns the limit of the rule named name on the hook point
@@ -227,9 +235,10 @@ plugins:
 	for name, tc := range map[string]struct {
 		factories []core.PluginFactory // factories() when nil
 		file      string
-		want      string // the error's message
-		prefix    bool   // want is only the start of the message
-		path      string // the path of the *config.Error the error holds, if any
+		opts      []config.Option // for BuildPlugins
+		want      string          // the error's message
+		prefix    bool            // want is only the start of the message
+		path      string          // the path of the *config.Error the error holds, if any
 	}{
 		"an unknown key": {
 			file: magicLink + "    colour: blue\n",
@@ -267,13 +276,28 @@ plugins:
 			file: "plugins:\n  username:\n    reserved: [admin]\n",
 			want: `BuildPlugins: username needs the plugin "emailpassword", and the file has no section for it`,
 		},
+		"a client secret written into the file": {
+			// The message is exact, so it holds no part of the secret.
+			file: `
+plugins:
+  oauth:
+    callback_url: https://app.example.com/auth/oauth/callback
+    providers:
+      - kind: google
+        client_id: google-client
+        client_secret: GOCSPX-written-into-the-file
+`,
+			opts: []config.Option{config.With(secretsource.Decode)},
+			want: "BuildPlugins: oauth.providers[0].client_secret: want {file: <path>} or {env: <variable>}, got a string",
+			path: "oauth.providers[0].client_secret",
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			list := tc.factories
 			if list == nil {
 				list = factories()
 			}
-			plugins, err := engine.BuildPlugins(list, sections(t, tc.file))
+			plugins, err := engine.BuildPlugins(list, sections(t, tc.file), tc.opts...)
 			assert.Nil(t, plugins)
 			require.Error(t, err)
 			assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "a configuration error: %v", err)
