@@ -92,6 +92,7 @@ Tags are never moved or deleted after they are pushed.
 - `SessionConfig.VersionedCacheTTL`, five minutes by default (`core.DefaultVersionedCacheTTL`): how long a session that is not revoked stays in a session cache whose storage implements `core.VersionedCache`, such as the Redis adapter.
 - A sign-in with `emailpassword` stores a new hash of the password when the stored one was made under another version of the master secret, or with weaker `crypto.Params` than the current ones. After a rotation, the hashes of users who sign in move to the new version. The password is the same, so no session ends and no notice is sent. If the new hash can't be stored, the sign-in still succeeds and logs a warning. See [Stored hashes move at sign-in](docs/api/emailpassword.md#stored-hashes-move-at-sign-in).
 - `Store.ReplacePasswordHash`, which replaces the password hash of an account while the account still holds the old one. It fires no data hooks and leaves `updated_at` as it is.
+- `Store.ResealColumn`, which moves the values of a sealed column from one version of the master secret to the current one, and `Store.Reseal`, which does it for the OAuth tokens of the accounts. They take `store.ResealOptions` and return a `store.ResealReport`: the values moved, those another write replaced during the run, those that didn't open, and those still under the version. Running one again, or in two processes at once, is safe. Nothing in Behemoth calls them yet: they are the first part of retiring a version.
 
 ### Changed
 

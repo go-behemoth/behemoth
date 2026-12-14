@@ -255,6 +255,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("UniqueKeys", func(t *testing.T) { uniqueKeysContract(t, st, db, resolver) })
 			t.Run("Purge", func(t *testing.T) { purgeContract(t, st, db, resolver) })
 			t.Run("MatchOperators", func(t *testing.T) { matchOperatorsContract(t, st, db) })
+			t.Run("Reseal", func(t *testing.T) { resealContract(t, db, resolver) })
 		})
 	}
 }

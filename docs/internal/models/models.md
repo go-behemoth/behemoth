@@ -162,7 +162,7 @@ An account's token is bound to the account and its column: the purpose is `accou
 
 `[Decision]` The key version travels inside the value instead of in a `key_version` column. An account has three secrets written at different times: an access token refreshed after a key rotation sits next to a refresh token sealed under the previous key. One version column would be wrong for one of them; three columns, or re-encrypting every token on every write, would be the alternative. The cost is that key version cannot be indexed. A re-encryption sweep after a rotation selects with a starts-with match on `v<old>:` (`clause.OpStartsWith`).
 
-`[Not built]` No such sweep exists. Old key versions must stay available to the `KeyManager` for as long as rows sealed under them exist.
+`Store.ResealColumn` is that sweep. See [Reseal](#reseal) below.
 
 `[Decision]` A sealed value is bound to its purpose and its owner, not to its table and column. The two-factor plugin moves a sealed TOTP secret from `pending_secret` to `secret` when the user confirms it, which a binding to the column would break. For accounts the purpose names the column, because their tokens never move. A binding to the row's primary key would also do for accounts, but not for the OAuth verifier, which is sealed before its token row exists. Before the binding, the `Encryptor` took no associated data, and a value copied between rows still opened. No release sealed anything without a binding, so nothing needs a migration.
 
@@ -174,6 +174,37 @@ Each store operation behaves as follows:
 - **`FindAccountByID`, `FindAccount`, `ListAccountsForUser`** open the tokens on a copy of the stored model and return the copy. The copy matters: the stored model may already have been handed to an after-hook, which must keep seeing the sealed form.
 - **`UpdateAccount`** takes token columns in plaintext in the changes map. It seals them before the before-update hook runs. A value of `""` or `nil` clears the column to `NULL`. A non-string value is a validation error. The caller's map is not modified.
 - **`DeleteAccount`** deletes by id.
+
+### Reseal
+
+`Store.ResealColumn` (`store/reseal.go`) moves the values of one column that are sealed under a key version to the current version. Their plaintext and binding stay the same. `Store.Reseal` runs it over the three token columns of `accounts`, which are the store's own sealed values. A plugin calls `ResealColumn` on its own table, with the binding it opens its values with. [ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md) has the design.
+
+A run goes like this:
+
+- It reads the rows whose column starts with `v<version>:`, in batches of `ResealOptions.BatchSize` (500 by default) ordered by primary key. Each batch starts after the last key of the one before, and the run stops after a short batch.
+- It opens each value with the binding the caller builds from the row, and seals it again. The write is an `UpdateOne` guarded by the primary key and the old sealed value. NotFound means another write replaced the value, such as an OAuth refresh. The value is counted in `Changed`, and the newer one stays.
+- The write goes to the database directly, as `ReplacePasswordHash` does: no data hook fires, and `updated_at` stays, since the value means the same thing.
+- A value that doesn't open (`invalid_sealed_value`, `invalid_payload`, or `short_cipher_length`) is listed in `Failed`, with its table, primary key, and column, and the run goes on. The next batch starts after it, so a batch of such values isn't read again.
+- Any other error ends the run, and returns the report so far. Such errors include a key version the encryptor doesn't hold, which would fail every value alike, a binding without both fields, a database error, and a context that ended.
+- It refuses the version the encryptor seals with. It learns that version from the first value it seals, before it writes that value.
+- At the end it counts the values left under the version, those in `Failed` included, in `Left`. With `DryRun` it only counts.
+
+Running it again, or in two processes at once, is safe. It reads only values that are still under the version, and each write needs the old value in the row. Of two runs that read the same value, one writes it and the other counts it in `Changed`.
+
+`[Not built]` Nothing calls the reseal yet. `Instance.Reseal`, `VersionUsage`, and `RetireVersion` come in steps 4 to 6 of the ADR's follow-up work. Until then, an old key version must stay available to the `KeyManager` for as long as rows sealed under it exist.
+
+`[Limit]` A value that doesn't open stays under its version, and under ADR-0016 it keeps that version from retiring. See `docs/ongoing.md`.
+
+`[Limit]` Only the error codes of `crypto.AESGCMEncryptor` mark a value that doesn't open. With an application's own `Encryptor` that returns other errors, the run ends at such a value.
+
+`resealContract` in `tests/store/reseal_contract_test.go` covers it on all 13 backends of `TestStoreContract`:
+
+- a full move in batches of 2, and a dry run
+- values that don't open, in batches of 1
+- a refresh during the sweep
+- a run that its context stopped, then run again
+- two runs at once
+- the refusals, and a key version the encryptor doesn't hold
 
 ### The encryptor is required for tokens
 
