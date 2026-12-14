@@ -118,6 +118,7 @@ Tags are never moved or deleted after they are pushed.
 - With a key-value storage that implements `core.VersionedCache`, such as the Redis adapter, a session that is not revoked stays in the session cache for `SessionConfig.VersionedCacheTTL` at most, instead of until it expires. A session in use is then read from the database about every five minutes.
 - A password reset and `emailpassword.SetPassword` send the password changed notice also when ending the user's sessions failed. The password is set either way.
 - `crypto.Argon2idHasher.NeedsRehash` reports a hash made under a newer version of the master secret than the current one, as it does an older one. After a rotation is rolled back, a sign-in moves such a hash back to the current version.
+- The match operators `clause.OpContains`, `OpStartsWith`, and `OpEndsWith` take their value literally on every database. On the SQL databases a `%` or `_` in the value was a wildcard, and a `[` on SQL Server started a set of characters. MongoDB read the value as a regular expression, so user input in it ran as one. `OpEndsWith` on MongoDB also matched a value followed by a newline at the end, and no longer does. Whether letter case counts still depends on the database.
 
 ### Removed
 

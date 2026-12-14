@@ -144,7 +144,7 @@ func TestBuildSQLiteWhereClause(t *testing.T) {
 					{Field: "name", Operator: clause.OpStartsWith, Value: "john"},
 				},
 			},
-			expectedSQL:  "(name LIKE $1)",
+			expectedSQL:  "(name LIKE $1 ESCAPE '!')",
 			expectedArgs: []any{"john%"},
 		},
 		{
@@ -154,7 +154,7 @@ func TestBuildSQLiteWhereClause(t *testing.T) {
 					{Field: "email", Operator: clause.OpEndsWith, Value: "@gmail.com"},
 				},
 			},
-			expectedSQL:  "(email LIKE $1)",
+			expectedSQL:  "(email LIKE $1 ESCAPE '!')",
 			expectedArgs: []any{"%@gmail.com"},
 		},
 		{
@@ -164,7 +164,7 @@ func TestBuildSQLiteWhereClause(t *testing.T) {
 					{Field: "description", Operator: clause.OpContains, Value: "test"},
 				},
 			},
-			expectedSQL:  "(description LIKE $1)",
+			expectedSQL:  "(description LIKE $1 ESCAPE '!')",
 			expectedArgs: []any{"%test%"},
 		},
 		{
@@ -286,7 +286,7 @@ func TestBuildSQLiteWhereClause(t *testing.T) {
 					{Field: "name", Operator: clause.OpContains, Value: "john"},
 				},
 			},
-			expectedSQL:  "((age >= $1) AND (tags IN ($2, $3)) AND (name LIKE $4))",
+			expectedSQL:  "((age >= $1) AND (tags IN ($2, $3)) AND (name LIKE $4 ESCAPE '!'))",
 			expectedArgs: []any{18, "premium", "vip", "%john%"},
 		},
 		{
@@ -370,15 +370,20 @@ func TestBuildSQLiteWhereClauseEdgeCases(t *testing.T) {
 		assert.Empty(t, args)
 	})
 
+	// The value of a match operator is escaped, so that each special
+	// character in it matches only itself: "!" (the escape character), "%",
+	// "_", and "[".
 	t.Run("special characters in LIKE patterns", func(t *testing.T) {
 		expr := &clause.Expression{
 			Conditions: []clause.Condition{
 				{Field: "name", Operator: clause.OpContains, Value: "%_test%"},
+				{Field: "name", Operator: clause.OpStartsWith, Value: "a!b[c]"},
+				{Field: "name", Operator: clause.OpEndsWith, Value: `\_`},
 			},
 		}
 		sql, args := adapters.BuildSQLWhereClause(expr, defaultPostgresClauseOptions)
-		assert.Equal(t, "(name LIKE $1)", sql)
-		assert.Equal(t, []any{"%%_test%%"}, args) // Note: SQLite will treat % and _ as special chars
+		assert.Equal(t, "((name LIKE $1 ESCAPE '!') AND (name LIKE $2 ESCAPE '!') AND (name LIKE $3 ESCAPE '!'))", sql)
+		assert.Equal(t, []any{"%!%!_test!%%", "a!!b![c]%", `%\!_`}, args)
 	})
 
 	t.Run("nil values in conditions", func(t *testing.T) {
@@ -438,7 +443,7 @@ func TestBuildSQLiteWhereClauseWithRealisticScenarios(t *testing.T) {
 			},
 		}
 		sql, args := adapters.BuildSQLWhereClause(expr, defaultPostgresClauseOptions)
-		expectedSQL := "(((full_name LIKE $1) OR (email LIKE $2) OR (username LIKE $3)) AND (deleted_at IS NULL) AND (status IN ($4, $5)))"
+		expectedSQL := "(((full_name LIKE $1 ESCAPE '!') OR (email LIKE $2 ESCAPE '!') OR (username LIKE $3 ESCAPE '!')) AND (deleted_at IS NULL) AND (status IN ($4, $5)))"
 		expectedArgs := []any{"%john%", "%john%", "%john%", "active", "pending"}
 
 		assert.Equal(t, expectedSQL, sql)
@@ -465,7 +470,7 @@ func TestBuildSQLiteWhereClauseWithRealisticScenarios(t *testing.T) {
 			},
 		}
 		sql, args := adapters.BuildSQLWhereClause(expr, defaultPostgresClauseOptions)
-		expectedSQL := "(((category = $1) OR (category = $2) OR (tags LIKE $3)) AND (price >= $4) AND (price <= $5) AND (in_stock = $6))"
+		expectedSQL := "(((category = $1) OR (category = $2) OR (tags LIKE $3 ESCAPE '!')) AND (price >= $4) AND (price <= $5) AND (in_stock = $6))"
 		expectedArgs := []any{"electronics", "computers", "%sale%", 10.00, 100.00, true}
 
 		assert.Equal(t, expectedSQL, sql)

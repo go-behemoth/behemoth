@@ -142,13 +142,13 @@ func buildSingleConditionSQL(cond clause.Condition, options ClauseOptions) (stri
 		return fmt.Sprintf("(%s NOT IN %s)", cond.Field, placeholders), valueSlice
 
 	case clause.OpStartsWith:
-		return fmt.Sprintf("(%s LIKE %s)", cond.Field, paramValuePlaceholder), []any{fmt.Sprintf("%s%%", cond.Value)}
+		return likeSQL(cond.Field, paramValuePlaceholder), []any{escapeLike(cond.Value) + "%"}
 
 	case clause.OpEndsWith:
-		return fmt.Sprintf("(%s LIKE %s)", cond.Field, paramValuePlaceholder), []any{fmt.Sprintf("%%%s", cond.Value)}
+		return likeSQL(cond.Field, paramValuePlaceholder), []any{"%" + escapeLike(cond.Value)}
 
 	case clause.OpContains:
-		return fmt.Sprintf("(%s LIKE %s)", cond.Field, paramValuePlaceholder), []any{fmt.Sprintf("%%%s%%", cond.Value)}
+		return likeSQL(cond.Field, paramValuePlaceholder), []any{"%" + escapeLike(cond.Value) + "%"}
 
 	case clause.OpIsNull:
 		return fmt.Sprintf("(%s IS NULL)", cond.Field), nil
@@ -159,6 +159,42 @@ func buildSingleConditionSQL(cond clause.Condition, options ClauseOptions) (stri
 	default:
 		return "", []any{cond.Value}
 	}
+}
+
+// likeEscape is the escape character of the LIKE patterns that
+// BuildSQLWhereClause writes. It isn't a backslash because MySQL also reads
+// a backslash in a string literal as an escape: it would need ESCAPE '\\'
+// where the other engines take ESCAPE '\'. "!" is written the same way on
+// every engine.
+const likeEscape = "!"
+
+// likeEscaper puts likeEscape before each character that a LIKE pattern
+// reads as special:
+//
+//   - "!": the escape character itself
+//   - "%" and "_": the wildcards of every engine
+//   - "[": the start of a set of characters on SQL Server
+//
+// Every engine reads the escape character followed by any other character
+// as that character, so the escaped value means the same on each of them.
+var likeEscaper = strings.NewReplacer(
+	likeEscape, likeEscape+likeEscape,
+	"%", likeEscape+"%",
+	"_", likeEscape+"_",
+	"[", likeEscape+"[",
+)
+
+// escapeLike returns the value of a match operator (value) as a piece of a
+// LIKE pattern that matches it literally. A value that isn't a string is
+// formatted with fmt.Sprint first.
+func escapeLike(value any) string {
+	return likeEscaper.Replace(fmt.Sprint(value))
+}
+
+// likeSQL returns the condition that field matches the LIKE pattern bound
+// at placeholder, with likeEscape as its escape character.
+func likeSQL(field, placeholder string) string {
+	return fmt.Sprintf("(%s LIKE %s ESCAPE '%s')", field, placeholder, likeEscape)
 }
 
 func GeneratePlaceholdersSlice(start, count int, placeholder string, useNumbered bool) string {

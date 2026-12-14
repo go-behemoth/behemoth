@@ -11,11 +11,19 @@ const (
 	OpLessEq      Operator = "le"
 	OpIn          Operator = "in"
 	OpNotIn       Operator = "nin"
-	OpContains    Operator = "contains"
-	OpStartsWith  Operator = "starts_with"
-	OpEndsWith    Operator = "ends_with"
-	OpIsNull      Operator = "null"
-	OpNotNull     Operator = "not_null"
+
+	// OpContains, OpStartsWith, and OpEndsWith are the match operators.
+	// They match a string field that contains Value, starts with it, or ends
+	// with it. Every adapter takes Value literally: no character in it is a
+	// wildcard or pattern syntax, so a "%" or a "$" matches only itself.
+	// Whether letter case counts depends on the database and the column's
+	// collation.
+	OpContains   Operator = "contains"
+	OpStartsWith Operator = "starts_with"
+	OpEndsWith   Operator = "ends_with"
+
+	OpIsNull  Operator = "null"
+	OpNotNull Operator = "not_null"
 )
 
 type Condition struct {

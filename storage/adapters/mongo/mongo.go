@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -410,6 +411,15 @@ func BuildMongoFilter(expr *clause.Expression) bson.M {
 	return bson.M{}
 }
 
+// quoteRegex returns the value of a match operator (value) as a regular
+// expression that matches it literally. regexp.QuoteMeta puts a backslash
+// before each character that is special in a pattern, and MongoDB's PCRE
+// reads a backslash before any of them as that character. A value that
+// isn't a string is formatted with fmt.Sprint first.
+func quoteRegex(value any) string {
+	return regexp.QuoteMeta(fmt.Sprint(value))
+}
+
 func buildMongoCondition(cond clause.Condition) bson.M {
 	switch cond.Operator {
 	case clause.OpEqual:
@@ -438,14 +448,17 @@ func buildMongoCondition(cond clause.Condition) bson.M {
 		valueSlice := adapters.ToSlice(cond.Value)
 		return bson.M{cond.Field: bson.M{"$nin": valueSlice}}
 
+	// The match operators take their value literally, so it is quoted
+	// before it goes into the regular expression. OpEndsWith ends at \z:
+	// $ also matches before a newline at the end of the string.
 	case clause.OpStartsWith:
-		return bson.M{cond.Field: bson.M{"$regex": fmt.Sprintf("^%s", cond.Value)}}
+		return bson.M{cond.Field: bson.M{"$regex": "^" + quoteRegex(cond.Value)}}
 
 	case clause.OpEndsWith:
-		return bson.M{cond.Field: bson.M{"$regex": fmt.Sprintf("%s$", cond.Value)}}
+		return bson.M{cond.Field: bson.M{"$regex": quoteRegex(cond.Value) + `\z`}}
 
 	case clause.OpContains:
-		return bson.M{cond.Field: bson.M{"$regex": fmt.Sprintf("%s", cond.Value)}}
+		return bson.M{cond.Field: bson.M{"$regex": quoteRegex(cond.Value)}}
 
 	case clause.OpIsNull:
 		return bson.M{cond.Field: nil}

@@ -117,7 +117,7 @@ func TestBuildMongoFilter(t *testing.T) {
 					{Field: "email", Operator: clause.OpEndsWith, Value: "@gmail.com"},
 				},
 			},
-			expected: bson.M{"email": bson.M{"$regex": "@gmail.com$"}},
+			expected: bson.M{"email": bson.M{"$regex": `@gmail\.com\z`}},
 		},
 		{
 			name: "single condition - is_null",
@@ -302,6 +302,27 @@ func TestBuildMongoFilterEdgeCases(t *testing.T) {
 			"$and": []bson.M{
 				{"name": ""},
 				{"age": 0},
+			},
+		}
+		assert.Equal(t, expected, result)
+	})
+
+	// The value of a match operator is quoted, so that regular expression
+	// syntax in it matches only itself.
+	t.Run("special characters in match operators", func(t *testing.T) {
+		expr := &clause.Expression{
+			Conditions: []clause.Condition{
+				{Field: "hash", Operator: clause.OpContains, Value: ",kv=1$"},
+				{Field: "hash", Operator: clause.OpStartsWith, Value: "$a.b"},
+				{Field: "hash", Operator: clause.OpEndsWith, Value: "(x|y)*"},
+			},
+		}
+		result := mongoAdapter.BuildMongoFilter(expr)
+		expected := bson.M{
+			"$and": []bson.M{
+				{"hash": bson.M{"$regex": `,kv=1\$`}},
+				{"hash": bson.M{"$regex": `^\$a\.b`}},
+				{"hash": bson.M{"$regex": `\(x\|y\)\*\z`}},
 			},
 		}
 		assert.Equal(t, expected, result)

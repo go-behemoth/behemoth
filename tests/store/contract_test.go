@@ -254,6 +254,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("ReservedValues", func(t *testing.T) { reservedValuesContract(t, st) })
 			t.Run("UniqueKeys", func(t *testing.T) { uniqueKeysContract(t, st, db, resolver) })
 			t.Run("Purge", func(t *testing.T) { purgeContract(t, st, db, resolver) })
+			t.Run("MatchOperators", func(t *testing.T) { matchOperatorsContract(t, st, db) })
 		})
 	}
 }
@@ -999,6 +1000,82 @@ func accountsContract(t *testing.T, st *store.Store, db behemoth.Database) {
 	require.NoError(t, st.DeleteAccount(ctx, google.ID))
 	_, err = st.FindAccountByID(ctx, google.ID)
 	assert.True(t, errs.IsNotFound(err), "%v", err)
+}
+
+// The match operators (OpContains, OpStartsWith, OpEndsWith) take their
+// value literally on every backend. Each stored value holds a character
+// that a LIKE pattern or a regular expression reads as special, and the
+// value next to it would match a query only if that character were read as
+// special. The rows a query must find are worked out in Go, with
+// strings.Contains, HasPrefix, and HasSuffix. All values are lowercase, so
+// the result is the same whether the database counts letter case or not.
+func matchOperatorsContract(t *testing.T, st *store.Store, db behemoth.Database) {
+	ctx := context.Background()
+	values := []string{
+		"50%off", "50xoff", // % is a wildcard in LIKE
+		"a_b", "aqb", // _ is a wildcard in LIKE
+		"[ab]c", "bc", // [ starts a set of characters on SQL Server
+		"x!y", "xy", // ! is the escape character of the SQL builder
+		`p\q`, "pq", // \ is the default escape character on PostgreSQL and MySQL
+		"a.c", "abc", // . is any character in a regular expression
+		"f(x",          // an unbalanced ( makes a regular expression fail
+		"end", "end\n", // $ also matches before a newline at the end
+		"$argon2id$v=19$m=8,t=1,p=1,kv=1$c2fsda$a2v5",
+		"$argon2id$v=19$m=8,t=1,p=1,kv=10$c2fsda$a2v5",
+	}
+	for i, v := range values {
+		require.NoError(t, st.CreateAccount(ctx, &models.Account{UserID: "u-match", ProviderID: "match",
+			AccountID: fmt.Sprintf("m-%d", i), PasswordHash: v}))
+	}
+
+	matches := map[clause.Operator]func(s, value string) bool{
+		clause.OpContains:   strings.Contains,
+		clause.OpStartsWith: strings.HasPrefix,
+		clause.OpEndsWith:   strings.HasSuffix,
+	}
+	for _, q := range []struct {
+		op    clause.Operator
+		value string
+	}{
+		{clause.OpContains, "0%o"},
+		{clause.OpContains, "a_b"},
+		{clause.OpContains, "[ab]c"},
+		{clause.OpContains, "x!y"},
+		{clause.OpContains, `p\q`},
+		{clause.OpContains, "a.c"},
+		{clause.OpContains, "f("},
+		{clause.OpContains, ",kv=1$"},
+		{clause.OpStartsWith, "50%"},
+		{clause.OpStartsWith, "[ab]"},
+		{clause.OpStartsWith, "$argon2id$"},
+		{clause.OpEndsWith, "_b"},
+		{clause.OpEndsWith, "end"},
+		{clause.OpEndsWith, "$a2v5"},
+	} {
+		var want []string
+		for _, v := range values {
+			if matches[q.op](v, q.value) {
+				want = append(want, v)
+			}
+		}
+		require.NotEmpty(t, want, "%s %q matches a stored value", q.op, q.value)
+
+		expr := clause.Expression{Conditions: []clause.Condition{
+			{Field: models.AccountProviderID, Operator: clause.OpEqual, Value: "match"},
+			{Field: models.AccountPasswordHash, Operator: q.op, Value: q.value},
+		}}
+		found, err := db.FindMany(ctx, &models.Account{}, expr, nil)
+		require.NoError(t, err, "%s %q", q.op, q.value)
+		var got []string
+		for _, m := range found {
+			got = append(got, m.(*models.Account).PasswordHash)
+		}
+		assert.ElementsMatch(t, want, got, "%s %q", q.op, q.value)
+
+		n, err := db.Count(ctx, &models.Account{}, expr)
+		require.NoError(t, err, "%s %q", q.op, q.value)
+		assert.Equal(t, int64(len(want)), n, "Count, %s %q", q.op, q.value)
+	}
 }
 
 func rateLimitsContract(t *testing.T, db behemoth.Database, resolver behemoth.SchemaResolver) {
