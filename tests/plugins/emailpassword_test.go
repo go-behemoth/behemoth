@@ -1422,7 +1422,13 @@ func bootedPlugin(t *testing.T, tel *telemetry.Telemetry, appHooks func(reg core
 	t.Cleanup(func() { db.Close() })
 	_, err = db.Exec(schema)
 	require.NoError(t, err)
+	return bootedPluginOn(t, db, tel, appHooks)
+}
 
+// bootedPluginOn is bootedPlugin over db, which already has the schema, for
+// tests that change the database under the plugin.
+func bootedPluginOn(t *testing.T, db *sql.DB, tel *telemetry.Telemetry, appHooks func(reg core.HookRegistry) error) (*core.AuthContext, *emailpassword.Plugin, map[string]httpapi.Route) {
+	t.Helper()
 	p := emailpassword.New(emailpassword.Options{})
 	app, err := engine.Prepare([]core.Plugin{p}, engine.PrepareConfig{})
 	require.NoError(t, err)

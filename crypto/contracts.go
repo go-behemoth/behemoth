@@ -105,9 +105,10 @@ type PasswordHasher interface {
 	// in Hash.
 	Verify(ctx context.Context, hash, password string) (bool, error)
 
-	// NeedsRehash reports whether an existing hash used weaker parameters than
-	// current config. Lets SignIn upgrade a hash after a
-	// successful verify, without forcing a mass migration.
+	// NeedsRehash reports whether an existing hash used weaker parameters
+	// than the current ones, or a key version other than the current one.
+	// Sign-in calls it after a password matches, and replaces such a hash, so
+	// stored hashes move without a mass migration.
 	NeedsRehash(hash string) bool
 }
 

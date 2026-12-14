@@ -302,7 +302,9 @@ func (h *Argon2idHasher) observeWait(ctx context.Context, waited time.Duration) 
 }
 
 // NeedsRehash reports whether the stored hash used weaker Argon2 parameters
-// or an older pepper version than the current configuration.
+// than the current ones, or a pepper version other than the current one. A
+// newer version counts too: after a rotation is rolled back, hashes made
+// under the version that left current move back to it.
 func (h *Argon2idHasher) NeedsRehash(hash string) bool {
 	params, keyVersion, _, _, err := decodeHash(hash)
 	if err != nil {
@@ -314,7 +316,7 @@ func (h *Argon2idHasher) NeedsRehash(hash string) bool {
 		return true
 	}
 
-	return keyVersion < currentVersion ||
+	return keyVersion != currentVersion ||
 		params.Memory < h.params.Memory ||
 		params.Iterations < h.params.Iterations ||
 		params.Parallelism < h.params.Parallelism ||

@@ -90,6 +90,8 @@ Tags are never moved or deleted after they are pushed.
 - `behemoth secret generate`, which prints a new master secret: 32 random bytes as 64 hex characters, for a version's file of `secretsource.Dir` or an entry of `secretsource.Env`. The launcher runs it in any directory, without the Go toolchain or your setup. `cli.Run` and `cli.Main` run it without calling the application's two functions, which may be nil. See [`secret generate`](docs/api/cli.md#secret-generate).
 - The [Secrets](docs/api/secrets.md) page shows how to choose a source for the master secret, mount it on Kubernetes or Docker Compose, and rotate it, and why every version stays in the source.
 - `SessionConfig.VersionedCacheTTL`, five minutes by default (`core.DefaultVersionedCacheTTL`): how long a session that is not revoked stays in a session cache whose storage implements `core.VersionedCache`, such as the Redis adapter.
+- A sign-in with `emailpassword` stores a new hash of the password when the stored one was made under another version of the master secret, or with weaker `crypto.Params` than the current ones. After a rotation, the hashes of users who sign in move to the new version. The password is the same, so no session ends and no notice is sent. If the new hash can't be stored, the sign-in still succeeds and logs a warning. See [Stored hashes move at sign-in](docs/api/emailpassword.md#stored-hashes-move-at-sign-in).
+- `Store.ReplacePasswordHash`, which replaces the password hash of an account while the account still holds the old one. It fires no data hooks and leaves `updated_at` as it is.
 
 ### Changed
 
@@ -115,6 +117,7 @@ Tags are never moved or deleted after they are pushed.
 - A `Revoke` of a session that is already revoked writes the revoked copy to the session cache again, so a retry finishes a revoke whose cache write failed. It fires no hook point, as before. `RevokeAllForUser` does the same for each revoked session of the user that has not expired.
 - With a key-value storage that implements `core.VersionedCache`, such as the Redis adapter, a session that is not revoked stays in the session cache for `SessionConfig.VersionedCacheTTL` at most, instead of until it expires. A session in use is then read from the database about every five minutes.
 - A password reset and `emailpassword.SetPassword` send the password changed notice also when ending the user's sessions failed. The password is set either way.
+- `crypto.Argon2idHasher.NeedsRehash` reports a hash made under a newer version of the master secret than the current one, as it does an older one. After a rotation is rolled back, a sign-in moves such a hash back to the current version.
 
 ### Removed
 

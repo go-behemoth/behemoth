@@ -118,6 +118,20 @@ func (s *Store) UpdateAccount(ctx context.Context, id string, changes behemoth.M
 	return s.openAccount(updated, op)
 }
 
+// ReplacePasswordHash sets the password hash of the account with id to hash,
+// if the account still holds old. It is for a rehash, which stores the same
+// password under a new hash, so it fires no data hooks and leaves updated_at
+// as it is. old is checked in the write itself (UpdateOne re-checks its
+// expression), so a password set after old was read stays: the account then
+// holds another hash, and the result is a NotFound error, as for a missing
+// account.
+func (s *Store) ReplacePasswordHash(ctx context.Context, id, old, hash string) error {
+	return s.db.UpdateOne(ctx, &models.Account{}, clause.Expression{Conditions: []clause.Condition{
+		{Field: models.AccountID, Operator: clause.OpEqual, Value: id},
+		{Field: models.AccountPasswordHash, Operator: clause.OpEqual, Value: old},
+	}}, behemoth.M{models.AccountPasswordHash: hash})
+}
+
 func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	return s.db.DeleteOne(ctx, &models.Account{}, eq(models.AccountID, id))
 }

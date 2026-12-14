@@ -80,6 +80,27 @@ func TestArgon2idHasher_NeedsRehash(t *testing.T) {
 	assert.False(t, weak.NeedsRehash(hash), "same params should not need rehash")
 }
 
+// NeedsRehash reports a hash made under any key version but the current
+// one: an older version after a rotation, and a newer one after the
+// rotation is rolled back.
+func TestArgon2idHasher_NeedsRehashUnderAnotherKeyVersion(t *testing.T) {
+	secrets := map[int]string{1: strings.Repeat("ab", 32), 2: strings.Repeat("cd", 32)}
+	hasherAt := func(current int) *Argon2idHasher {
+		km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{}, StaticSecretSource{Secrets: secrets, Current: current}, tel)
+		require.NoError(t, err)
+		return newHasher(t, km, cheapParams, PasswordLimit{}, nil)
+	}
+	one, two := hasherAt(1), hasherAt(2)
+	underOne, err := one.Hash(t.Context(), "secret")
+	require.NoError(t, err)
+	underTwo, err := two.Hash(t.Context(), "secret")
+	require.NoError(t, err)
+
+	assert.False(t, one.NeedsRehash(underOne), "the current version")
+	assert.True(t, two.NeedsRehash(underOne), "an older version, after a rotation")
+	assert.True(t, one.NeedsRehash(underTwo), "a newer version, after a rollback")
+}
+
 func TestArgon2idHasher_DifferentSalts(t *testing.T) {
 	h := newHasher(t, newPasswordKeys(t), nil, PasswordLimit{}, nil)
 	hash1, err := h.Hash(t.Context(), "password")

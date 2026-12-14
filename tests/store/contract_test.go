@@ -949,6 +949,23 @@ func accountsContract(t *testing.T, st *store.Store, db behemoth.Database) {
 	assert.Equal(t, "access-2", listed[0].AccessToken, "oldest first, tokens opened")
 	assert.Equal(t, "hash", listed[1].PasswordHash)
 
+	// A rehash replaces the hash only while the account holds the old one,
+	// and leaves updated_at as it is.
+	before, err := st.FindAccountByID(ctx, credential.ID)
+	require.NoError(t, err)
+	require.NoError(t, st.ReplacePasswordHash(ctx, credential.ID, "hash", "rehashed"))
+	after, err := st.FindAccountByID(ctx, credential.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "rehashed", after.PasswordHash)
+	assert.True(t, after.UpdatedAt.Equal(before.UpdatedAt), "updated_at %v became %v", before.UpdatedAt, after.UpdatedAt)
+	err = st.ReplacePasswordHash(ctx, credential.ID, "hash", "stale")
+	assert.True(t, errs.IsNotFound(err), "the account holds another hash: %v", err)
+	err = st.ReplacePasswordHash(ctx, "no-such-account", "rehashed", "stale")
+	assert.True(t, errs.IsNotFound(err), "no such account: %v", err)
+	after, err = st.FindAccountByID(ctx, credential.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "rehashed", after.PasswordHash, "a refused replace writes nothing")
+
 	noCrypto := store.New(db)
 	err = noCrypto.CreateAccount(ctx, &models.Account{UserID: "u3", ProviderID: "github", AccountID: "gh-1", AccessToken: "t"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "no encryptor, no plaintext token on disk: %v", err)

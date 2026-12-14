@@ -26,7 +26,7 @@ Compare with a plugin such as the example `activity` (`examples/init/plugin.go`)
 The plugin has these flows:
 
 - **Sign-up** (`Plugin.signUpBody`) validates the email and password with the plugin's `Options`, hashes the password with `AuthContext.Crypto.Passwords`, and creates the user and its credential account in one store transaction.
-- **Sign-in** (`Plugin.signInBody`) verifies the password against the credential account and creates a session. It passes only the session's state to `SessionManager.Create`; the manager takes the IP address and user agent from the request on the context, so the flow also runs without a request. It applies no password rules, so a password accepted under an older policy still works.
+- **Sign-in** (`Plugin.signInBody`) verifies the password against the credential account, replaces the stored hash when the hasher asks for it, and creates a session. It passes only the session's state to `SessionManager.Create`; the manager takes the IP address and user agent from the request on the context, so the flow also runs without a request. It applies no password rules, so a password accepted under an older policy still works.
 - **Sign-out** (`Plugin.SignOut(ctx)`) ends the session of the caller on the context. It requires `session:sign_out` through `Access.RequireUser`, and a session: a caller that is not signed in gets the reason as a session error, and a system caller acting for a user gets `session_missing`. The route, `handleSignOut`, then takes the token back from the client with `TokenCarrier.Clear`, which removes the cookie under a cookie delivery. `SignOut` itself writes no response: see *Taking the token back* in [`../sessions/token_delivery.md`](../sessions/token_delivery.md). Ending another session is not a self-service flow; code calls `SessionManager.Revoke`.
 
 `signUpBody` and `signInBody` are methods on the plugin, which `Init` wraps with `WithLifecycle`. `signUpBody` reads the options; `signInBody` reads none today and is a method so both flows have the same shape.
@@ -44,6 +44,15 @@ Every hash goes through `AuthContext.Crypto.Passwords` with the operation's cont
 Where sign-in refuses before it has checked a password, for an unknown email or a user without a credential account, it hashes the attempted password and throws the hash away (`decoyHash`). Sign-up does the same for a taken email. The hash makes the answer take as long as a wrong password's.
 
 `[Invariant]` The decoy hash's error is returned, as `Verify`'s is. Under load, a busy hasher then answers `503` for every email. If the error were dropped, an unknown email would get `401` while a known one got `503`, and the answer would tell a caller which addresses have an account. `TestEmailPasswordAnswersBusyTheSameForEveryEmail` checks it. A hasher error fires no failed point: the caller is not at fault, and a lockout must not count it.
+
+After a match, `Plugin.rehash` asks the hasher whether the stored hash should be replaced (`NeedsRehash`): a hash made under a key version other than the current one, or with weaker params. If so, it hashes the password again and writes the new hash with `Store.ReplacePasswordHash`. The hashes of users who sign in then move to the current version on their own, so a version can retire without their passwords. [ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md) has the reasons.
+
+- The write needs the account to still hold the hash that matched. A password set in between, by a reset, stays. The lost race isn't a failure and isn't logged.
+- The rehash isn't a password change: sessions stay, no notice goes out, no data hook fires, and the account's `updated_at` stays as it was.
+- A rehash that fails, at a busy hasher or at the write, logs `the password hash was not replaced; the next sign-in tries again` at Warn with the user's id. The sign-in goes on, since the password matched, and the old hash stays for the next sign-in to replace.
+- The second hash takes a slot of the hasher's bound like any other. Under load, that sign-in waits up to `MaxWait` for it before it logs the failure and goes on.
+
+`tests/plugins/password_rehash_test.go` covers the move after a rotation and back after a rollback, the lost race, and both failures.
 
 ### Sign-in's input
 
@@ -165,7 +174,6 @@ These limits apply:
 
 - `[Not built]` Password change for a signed-in user. It needs a way to re-check the current password; see *Nothing refreshes a session in place* in `docs/ongoing.md`.
 - `[Limit]` A reset consumes its token just before it writes the password, outside the write's transaction. If that write fails, the link is spent and the user asks for another. `docs/ongoing.md` has what consuming inside the transaction would need.
-- `[Not built]` Rehash on sign-in. `PasswordHasher.NeedsRehash` exists but sign-in does not call it.
 - Sign-up, sign-in, and sign-out return every error to the router unchanged (`handleSignUp`, `handleSignIn`, `handleSignOut`), which maps it with `RouterConfig.ErrorMapper`. This is how a data hook's veto on `data.user.beforeCreate` reaches the client with its own status and message; `signUpBody` also fires `auth.signUp.failed` with `rejected_by_hook` for it (`errs.IsRejection`). See *Sign-in's refusals are typed* below. The session check in front of sign-out, `httpapi.RequireSession`, does the same: see *`RequireSession` returns its refusals* in [`../sessions/token_delivery.md`](../sessions/token_delivery.md).
 - `Options.ValidateEmail` and `ValidatePassword` errors are replaced by `invalid email` and `invalid password` in the response, so a custom message does not reach the client. The function's error is the typed error's cause, for logs.
 

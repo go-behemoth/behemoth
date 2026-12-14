@@ -626,6 +626,7 @@ func (p *Plugin) signInBody(hctx *core.HookContext, creds IdentifierCredentials)
 		}
 		return nil, errInvalidCredentials()
 	}
+	p.rehash(hctx, credential, creds.Password)
 
 	// This hook allows 2FA plugins to participate in the sign-in flow.
 	// Plugins can set requireStepUp in the payload to signal that additional
@@ -659,6 +660,35 @@ func (p *Plugin) signInBody(hctx *core.HookContext, creds IdentifierCredentials)
 		method = PluginName
 	}
 	return &SignInResult{User: user, Session: session, RawToken: rawToken, Method: method}, nil
+}
+
+// rehash replaces the password hash of credential, which password just
+// matched, when the hasher reports that it was made under another key
+// version or with weaker params than the current ones (NeedsRehash). The
+// hashes of users who sign in then move on their own, and a version can
+// leave the source without taking their passwords with it (ADR-0016).
+//
+// The password is the same, so nothing else follows: sessions stay, and no
+// notice goes out. The write needs the account to still hold the hash that
+// matched, so a password set during the sign-in stays. A rehash that fails,
+// at a busy hasher or at the write, is logged at Warn and keeps the old
+// hash. The sign-in goes on, since the password matched, and the next one
+// tries again.
+func (p *Plugin) rehash(hctx *core.HookContext, credential *models.Account, password string) {
+	if !hctx.Auth.Crypto.Passwords.NeedsRehash(credential.PasswordHash) {
+		return
+	}
+	hash, err := hashPassword(hctx, password)
+	if err == nil {
+		err = hctx.Auth.Store.ReplacePasswordHash(hctx.Ctx, credential.ID, credential.PasswordHash, hash)
+		if errs.IsNotFound(err) {
+			return // the password changed since the sign-in read it, and the new one stays
+		}
+	}
+	if err != nil {
+		p.log.Warn(hctx.Ctx, "the password hash was not replaced; the next sign-in tries again",
+			telemetry.ErrorFields(err, behemoth.M{telemetry.FieldUserID: credential.UserID}))
+	}
 }
 
 // SignInResult is core.SignInResult, the result every sign-in plugin

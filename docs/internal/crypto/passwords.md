@@ -39,7 +39,9 @@ The floors apply to the hasher's own params. `Verify` runs with the params writt
 
 ### Rehashing
 
-`NeedsRehash` reports a hash made with weaker params or an older pepper. `[Not built]` Sign-in does not call it, so a stored hash keeps its params until the user sets a new password.
+`NeedsRehash` reports a hash made with weaker params, or under a pepper version other than the current one: an older version after a rotation, and a newer one after the rotation is rolled back. Sign-in in `emailpassword` calls it after a password matches, and stores a new hash; see *The password hashes* in [`../plugins/emailpassword.md`](../plugins/emailpassword.md).
+
+`[Limit]` A hash made with stronger params than the current ones isn't reported. After `Params.Memory` goes down, such hashes keep their memory until their users set a new password. The bound counts them at the memory they were made with, since `Verify` takes the `m` of the stored hash.
 
 ## The bound on hashes in flight
 

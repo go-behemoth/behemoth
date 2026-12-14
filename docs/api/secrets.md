@@ -223,6 +223,7 @@ Never give an existing version a new secret. A running process that reads the ch
 - `secret rotation applied` (Info) for each change a process takes, with the current version in `newCurrent`. Each is also recorded as the audit event `crypto.secret.rotated`.
 - `secret source load failed; trying again at the next poll` (Warn) for a read of the directory that failed, with the error. It goes through the `Telemetry` of the `Dir`.
 - `rejected invalid secret rotation update` (Error) for a change that the process refused, with the reason, such as a version whose secret changed or a secret that is too short.
+- `the password hash was not replaced; the next sign-in tries again` (Warn), from the `emailpassword` plugin, for a sign-in that couldn't move the user's password hash to the current version, with `user_id` and the error. See [Stored hashes move at sign-in](emailpassword.md#stored-hashes-move-at-sign-in).
 
 [Telemetry](telemetry.md) covers the loggers and the audit events.
 
