@@ -33,7 +33,7 @@ What each one is for:
 - **`tokens`**: the verification table. It is generic by `Kind` (email verification, password reset, magic link, API key), so there is no separate `verifications` table. The token manager takes its times from `Store.Now`, for the reason given for `sessions`. A kind with no TTL is stored with a NULL `expires_at`: a zero time would match every "expired before" comparison, so the purge would remove a live API key, and MySQL refuses the zero date its driver sends for it. `Store.PurgeExpiredTokens` removes the rows that expired before its cutoff through `idx_tokens_expires_at`, and the rows with no expiry once they are consumed or revoked.
 - **`rate_limits`**: fixed-window counters, used only when rate limiting has no key-value store to count in.
 - **`reserved_values`**: a value of a unique `users` column kept for the user who gave it up, until an expiry. One row per `(column_name, column_value)`. The email change flow keeps the old address there while its revert link works ([`../plugins/emailverification.md`](../plugins/emailverification.md)). The store does not check it on every write: the plugin that reserves a column's values refuses them from its data handlers with `Store.CheckReservedValue`, which answers the column's taken conflict. The table is generic over the column so that the username plugin can reserve released usernames the same way (`docs/ongoing.md`, L8).
-- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. A version without it may still have values that depend on it, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds, and records them again after each rotation. `[Not built]` `RetireVersion`, which will mark a version retired, doesn't exist yet. See [Secret versions](#secret-versions).
+- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. Until then, values may still depend on the version, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds, and records them again after each rotation. `[Not built]` `RetireVersion`, which will mark a version retired, doesn't exist yet. See [Secret versions](#secret-versions).
 
 `sessions`, `accounts`, and `reserved_values` each declare a cascading foreign key to `users`, so deleting a user removes them.
 
@@ -263,15 +263,22 @@ Each one refuses a version under 1 with a validation error before it writes anyt
 Unless `PreparedApp.SkipSecretVersions` is set, `Boot` calls `recordSecretVersions` (`engine/secret_versions.go`) with `Instance.Auth.Store`:
 
 1. `RecordSecretVersions` with the versions the key manager holds (`KeyManager.Versions`).
-2. `ClearSecretVersionRetired` with the current version. When it removes a mark, a Warn line from the `boot` component names the version: new values depend on it, so it has to stay in the source. A rollback to a retired version, or a source that serves one again, ends here.
+2. `ClearSecretVersionRetired` with the current version. When it removes a mark, a Warn line from the `boot` component names the version: new values depend on it, so it has to stay in the source. This happens after a rollback to a retired version, or when a source serves one again.
 
 It runs after every check of `Boot` that needs no database, before the `behemoth booted` line, so a configuration mistake writes no row. A `Boot` that fails after it leaves the rows, which name versions the process did hold.
 
-A missing table fails `Boot` with a configuration error that names the table, as the database knows it, and says to apply the migration that creates it, or to set `PrepareConfig.SkipSecretVersions`. Recording nothing instead would leave the table with nothing to check a later start against. The error keeps the database's as its `Original`. It relies on the adapter reporting the missing table as `undefined_table`: every SQL adapter does, the GORM and bun ones through `adapters.MissingTable`. `missingTableContract` (`tests/store/secret_versions_contract_test.go`) checks it on all 13 backends. MongoDB creates a collection at its first write, so it has no missing table.
+A missing table fails `Boot` with a configuration error that names the table, as the database knows it, and says to apply the migration that creates it, or to set `PrepareConfig.SkipSecretVersions`. A `Boot` that went on without the table would record nothing, and a later start would have nothing to check against. The error keeps the database's error as its `Original`. It relies on the adapter reporting the missing table as `undefined_table`: every SQL adapter does, the GORM and bun ones through `adapters.MissingTable`. `missingTableContract` (`tests/store/secret_versions_contract_test.go`) checks it on all 13 backends. MongoDB creates a collection at its first write, so it has no missing table.
 
 `[Reminder]` From this version on, an upgrade applies the migration that creates `secret_versions` before the new version starts. Replicas of the version before don't read the table.
 
-`tests/engine/secret_versions_test.go` covers it: `TestBootRecordsTheVersionsItHolds` (a restart keeps the rows and their marks, and adds the new versions), `TestBootUnretiresTheCurrentVersion`, `TestBootNeedsTheSecretVersionsTable` (the error, and `SkipSecretVersions` over the same database), and `TestFailedBootRecordsNoVersion`.
+Tests in `tests/engine/secret_versions_test.go`:
+
+| Test | What it checks |
+| --- | --- |
+| `TestBootRecordsTheVersionsItHolds` | a restart keeps the rows and their marks, and adds the new versions |
+| `TestBootUnretiresTheCurrentVersion` | a current version marked retired loses its mark, with a Warn line |
+| `TestBootNeedsTheSecretVersionsTable` | the error for a missing table, and `SkipSecretVersions` over the same database |
+| `TestFailedBootRecordsNoVersion` | a `Boot` that fails on a configuration mistake writes no row |
 
 ### Recording on each rotation
 

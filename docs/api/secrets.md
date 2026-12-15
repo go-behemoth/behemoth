@@ -215,6 +215,8 @@ Keep every version in the source after a rotation. A process that starts without
 
 Removing a version's file or entry changes nothing in a running process. The version is gone at the next start.
 
+Behemoth records each version a process holds in the core table `secret_versions`, at every start and after each rotation the process applies. The table needs a migration: see [Secret versions](core-tables.md#secret-versions).
+
 Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change loads the new secret, and can't check or open what the others produced under that version. Add a new version instead.
 
 ## What the logs show
@@ -223,6 +225,9 @@ Never give an existing version a new secret. A running process that reads the ch
 - `secret rotation applied` (Info) for each change a process takes, with the current version in `newCurrent`. Each is also recorded as the audit event `crypto.secret.rotated`.
 - `secret source load failed; trying again at the next poll` (Warn) for a read of the directory that failed, with the error. It goes through the `Telemetry` of the `Dir`.
 - `rejected invalid secret rotation update` (Error) for a change that the process refused, with the reason, such as a version whose secret changed or a secret that is too short.
+- `the current version of the master secret was retired; its mark is removed, since new values depend on it` (Warn) when a version that `secret_versions` marks retired is current at a start, or becomes current at a rotation, with the version in `version`. Keep that version in the source.
+- `recording the versions of the master secret after a rotation failed; the next start records the versions it holds` (Error), with `versions`, `added`, `current`, and the error. The rotation stays in place.
+- `a rotation made a version of the master secret current, and removing its retired mark failed` (Error), with `version` and the error.
 - `the password hash was not replaced; the next sign-in tries again` (Warn), from the `emailpassword` plugin, for a sign-in that couldn't move the user's password hash to the current version, with `user_id` and the error. See [Stored hashes move at sign-in](emailpassword.md#stored-hashes-move-at-sign-in).
 
 [Telemetry](telemetry.md) covers the loggers and the audit events.
@@ -237,6 +242,15 @@ KeyManager.Load: initial secret load failed: secretsource.Dir: /run/secrets/behe
 KeyManager.Load: initial secret load failed: secretsource.Dir: /run/secrets/behemoth/current names version 2, which has no file in /run/secrets/behemoth
 KeyManager.Load: initial secret load failed: secretsource.Env: BEHEMOTH_SECRETS is not set
 KeyManager.Load: version 1 is 32 bytes, need >= 64
+KeyManager.Load: version 0 is under 1: versions of the master secret are numbered from 1
 ```
 
 `permission denied` means the process can't read the file: compare the file's owner, group, and mode with the user and the groups the process runs as.
+
+When the table `secret_versions` is missing, `Boot` stops with a configuration error that names it:
+
+```text
+Boot: the table secret_versions doesn't exist: generate and apply the migration that creates it before this version of Behemoth starts, or set PrepareConfig.SkipSecretVersions to run without it
+```
+
+Apply the migration before you deploy, as [Secret versions](core-tables.md#secret-versions) describes.

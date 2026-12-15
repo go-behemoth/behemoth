@@ -12,8 +12,10 @@ import (
 
 // The operations on secret_versions, the record of each version of the
 // master secret the application held (ADR-0016). Boot records the versions
-// its key manager holds, and RetireVersion marks one retired. The table has
-// a row per version and fires no data hooks, so the writes are plain.
+// its key manager holds, at the start and after each rotation.
+// RetireVersion, which will mark a version retired, isn't built yet. The
+// table has a row per version and fires no data hooks, so the writes are
+// plain.
 //
 // Each operation returns the adapter's error when the table is missing, as
 // it is when PrepareConfig.SkipSecretVersions is set or the migration that
@@ -21,7 +23,7 @@ import (
 
 // RecordSecretVersions records each of versions that has no row yet, with
 // the time of the call. A version that has a row keeps it as it is, retired
-// or not, one that another process wrote first included. A version under 1
+// or not, including a row that another process wrote first. A version under 1
 // is a validation error, and then nothing is written.
 //
 // Call it outside a transaction: another process can write a version

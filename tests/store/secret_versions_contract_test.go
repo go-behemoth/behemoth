@@ -60,8 +60,8 @@ func secretVersionsTableContract(t *testing.T, db behemoth.Database) {
 }
 
 // The store's operations on secret_versions. RecordSecretVersions writes a
-// row for each version that has none, and keeps every row it finds, one
-// that another process wrote first included. MarkSecretVersionRetired keeps
+// row for each version that has none, and keeps every row it finds,
+// including one that another process wrote first. MarkSecretVersionRetired keeps
 // the first mark, and ClearSecretVersionRetired reports whether it removed
 // one. A version under 1 is refused before anything is written.
 func secretVersionsContract(t *testing.T, db behemoth.Database, resolver behemoth.SchemaResolver) {

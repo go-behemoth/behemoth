@@ -57,11 +57,11 @@ func MapStdSQLErrors(op, entity string, err error) (classified error, ok bool) {
 	}
 }
 
-// MissingTable reports whether err says that a table doesn't exist, without
-// knowing the driver, like ConstraintKind: for adapters over an
-// application's connection (GORM, bun). It reads the SQLSTATE where the
+// MissingTable reports whether err says that a table doesn't exist. Like
+// ConstraintKind, it works without knowing the driver, for the adapters over
+// an application's connection (GORM, bun). It reads the SQLSTATE where the
 // driver exposes one (42P01 on PostgreSQL), SQL Server's error number where
-// the driver exposes it (208), and otherwise the engines' own text (SQLite,
+// the driver exposes it (208), and otherwise the engine's own text (SQLite,
 // MySQL's 1146, SQL Server).
 func MissingTable(err error) bool {
 	if err == nil {

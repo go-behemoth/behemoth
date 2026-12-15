@@ -297,8 +297,8 @@ func TestRotationUnretiresTheCurrentVersion(t *testing.T) {
 }
 
 // A write that fails logs an Error line and leaves the rotation in place.
-// The next rotation records every version held, the one the failed write
-// missed too.
+// The next rotation records every version held, including the one the
+// failed write missed.
 func TestRotationRecordsWhatAFailedWriteMissed(t *testing.T) {
 	prepared, err := engine.Prepare(nil, engine.PrepareConfig{})
 	require.NoError(t, err)
