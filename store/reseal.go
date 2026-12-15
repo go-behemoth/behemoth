@@ -49,6 +49,17 @@ func (r *ResealReport) Add(other ResealReport) {
 	r.Left += other.Left
 }
 
+// VersionCount counts the values of one column that depend on a key
+// version. A plugin returns it from core.HashedValuesPlugin.CountHashed.
+type VersionCount struct {
+	// Table is the canonical name of the values' table.
+	Table string
+	// Column is the canonical name of their column.
+	Column string
+	// Count is the number of values.
+	Count int
+}
+
 // ResealFailure names a value that didn't open: it isn't in the sealed
 // form, it was changed, or the binding built from its row isn't the one it
 // was sealed with. The value stays as it is.

@@ -122,6 +122,7 @@ These points also apply:
 - `password_hash` is not sealed. It is a one-way hash and is stored as given in both paths. Hash it with `ac.Crypto.Passwords` before you store it.
 - If you need to write tokens directly, use `UpdateAccount` for the token columns and the adapter for the rest.
 - `Store.Seal(value, binding)` returns the sealed form of a value, and `Store.Open(sealed, binding)` reads it back. Use them for a secret your plugin keeps in a table of its own or in a token's metadata. The `store.SealBinding` names what the value is (`Purpose`, starting with your plugin's name) and what it belongs to (`Owner`, such as the user's id). `Open` reads the value only with the binding it was sealed with, so a value copied into another user's row can't be read there. Pick an owner that never changes, and use the same purpose and owner to open the value.
+- List each purpose your plugin seals in `SealPurposes`, and move your values to the current version of the master secret in `Reseal`, with `Store.ResealColumn`: these are the two methods of `core.SealedValuesPlugin`. The store that `engine.Boot` builds refuses to seal a purpose that no plugin lists, with a configuration error. `Boot` refuses to start when a purpose doesn't start with your plugin's name and a dot, or when another plugin lists it too.
 
 ## Sessions
 

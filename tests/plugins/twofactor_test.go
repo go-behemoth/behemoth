@@ -53,13 +53,22 @@ func tryBootTwoFactor(t *testing.T, opts twofactor.Options, configure func(*engi
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "twofactor.db")+"?_foreign_keys=on&_busy_timeout=10000&_txlock=immediate")
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
+	return bootTwoFactorOn(t, db, true, opts, configure)
+}
 
+// bootTwoFactorOn is tryBootTwoFactor over db. With migrate it creates the
+// tables first. Without it, db is another app's, and the new app is that
+// app after a restart, with the BootConfig that configure gives it.
+func bootTwoFactorOn(t *testing.T, db *sql.DB, migrate bool, opts twofactor.Options, configure func(*engine.BootConfig)) (*twoFactorApp, error) {
+	t.Helper()
 	app := &twoFactorApp{mail: &outbox{}, sms: &texts{}, db: db}
 	app.passwords = emailpassword.New(emailpassword.Options{})
 	app.plugin = twofactor.New(opts)
 	prepared, err := engine.Prepare([]core.Plugin{app.passwords, app.plugin}, engine.PrepareConfig{})
 	require.NoError(t, err)
-	testutils.MigrateApp(t, db, prepared)
+	if migrate {
+		testutils.MigrateApp(t, db, prepared)
+	}
 
 	tel, rec := telemetrytest.New()
 	app.rec = rec

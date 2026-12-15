@@ -157,6 +157,7 @@ v<key version>:<base64 ciphertext>
 - The ciphertext itself is the AES-256-GCM output of `crypto.AESGCMEncryptor`, with the nonce prepended. The key comes from the `KeyManager` under purpose `encrypt_at_rest`.
 - `store.SealedKeyVersion(sealed)` reads the version without decrypting.
 - `Store.Seal` and `Store.Open` are the exported pair, for a secret a plugin keeps outside `accounts`. The OAuth plugin seals the PKCE verifier of a started sign-in with them ([`../plugins/oauth.md`](../plugins/oauth.md)), and the two-factor plugin the TOTP secret ([`../plugins/twofactor.md`](../plugins/twofactor.md)).
+- On a store built with `WithSealPurposes`, `Store.Seal` refuses a purpose that isn't listed, with a configuration error. The list is the purposes the option was given and the store's own (`OwnSealPurposes`). The store `Boot` builds has one. A store built without the option, such as one in a test, takes any purpose. See [Purposes and their owners](#purposes-and-their-owners).
 
 An account's token is bound to the account and its column: the purpose is `accounts.<column>` and the owner is the account's id (`accountBinding`). It opens neither in another account's row nor in another column of its own row, so tokens can't be swapped between accounts, or an access token read as a refresh token. `CreateAccount` assigns the id before it seals.
 
@@ -174,6 +175,7 @@ Each store operation behaves as follows:
 - **`FindAccountByID`, `FindAccount`, `ListAccountsForUser`** open the tokens on a copy of the stored model and return the copy. The copy matters: the stored model may already have been handed to an after-hook, which must keep seeing the sealed form.
 - **`UpdateAccount`** takes token columns in plaintext in the changes map. It seals them before the before-update hook runs. A value of `""` or `nil` clears the column to `NULL`. A non-string value is a validation error. The caller's map is not modified.
 - **`DeleteAccount`** deletes by id.
+- **`CountCredentialAccountsWithHash` and `DeleteCredentialAccountsWithHash`** select the credential accounts whose password hash contains a piece of text, with `OpContains`, which matches it literally. The email and password plugin counts and drops the hashes of a key version with them. An empty piece is a validation error, since it would match every hash. The delete fires no data hook, as `DeleteAccount` doesn't.
 
 ### Reseal
 
@@ -197,7 +199,7 @@ Running it again, or in two processes at once, is safe. It reads only values tha
 
 `[Limit]` Only the error codes of `crypto.AESGCMEncryptor` mark a value that doesn't open. With an application's own `Encryptor` that returns other errors, the run ends at such a value.
 
-`resealContract` in `tests/store/reseal_contract_test.go` covers it on all 13 backends of `TestStoreContract`:
+`resealContract` in `tests/store/reseal_contract_test.go` covers the reseal on all 13 backends of `TestStoreContract`:
 
 - a full move in batches of 2, and a dry run
 - values that don't open, in batches of 1
@@ -205,6 +207,19 @@ Running it again, or in two processes at once, is safe. It reads only values tha
 - a run that its context stopped, then run again
 - two runs at once
 - the refusals, and a key version the encryptor doesn't hold
+
+### Purposes and their owners
+
+Each sealed value has an owner that can move it to the current version of the master secret. The store owns the accounts' tokens. A plugin owns the values it seals with `Store.Seal`, and implements `core.SealedValuesPlugin`: `SealPurposes` lists the purposes it seals, and `Reseal` moves its values with `ResealColumn`.
+
+`Boot` collects the purposes (`sealPurposes` in `engine/seal_purposes.go`) before it builds the store. It refuses to start, with a configuration error, when:
+
+- a purpose doesn't start with its owner's prefix and a dot, or has nothing after the dot. The prefix is the plugin's name, or `accounts` for the store's own purposes.
+- two owners list one purpose. The purpose is part of the binding, so two owners that shared one could each open the other's values where their owners match. With the prefix rule, it takes a plugin named `accounts`, against the store, or two plugins such as `vault` and `vault.box`. A plugin named `accounts` is still another owner than the store.
+
+The store `Boot` builds then refuses any other purpose in `Seal`, so a plugin that seals without listing its purpose fails at its first seal. `Open` checks no list. The purposes listed today are `twofactor.totp_secret` and `oauth.pkce_verifier`.
+
+`TestBootChecksTheSealPurposes` and `TestTheBootedStoreSealsOnlyListedPurposes` (`tests/engine/seal_purposes_test.go`) cover `Boot`, and `TestStoreSealChecksTheListedPurposes` (`tests/store/seal_test.go`) the option.
 
 ### The encryptor is required for tokens
 

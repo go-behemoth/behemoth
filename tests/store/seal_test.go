@@ -107,3 +107,24 @@ func (n fixedNonce) SecureRandomBytes(size int) ([]byte, error) {
 func (n fixedNonce) SecureRandomString(int) (string, error) {
 	return "", errors.New("fixedNonce: not used")
 }
+
+// With a list of purposes (WithSealPurposes), Seal takes those and the
+// store's own, and refuses any other with a configuration error. Without
+// the option it takes any purpose, and an empty list leaves the store's own.
+func TestStoreSealChecksTheListedPurposes(t *testing.T) {
+	enc := store.WithEncryptor(testCrypto(t).AtRest)
+	assert.Equal(t, []string{"accounts.access_token", "accounts.refresh_token", "accounts.id_token"}, store.OwnSealPurposes())
+
+	listed := store.New(nil, enc, store.WithSealPurposes("vault.secret"))
+	for _, purpose := range []string{"vault.secret", "accounts.refresh_token"} {
+		_, err := listed.Seal("value", store.SealBinding{Purpose: purpose, Owner: "o"})
+		assert.NoError(t, err, purpose)
+	}
+	_, err := listed.Seal("value", store.SealBinding{Purpose: "app.secret", Owner: "o"})
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
+
+	_, err = store.New(nil, enc, store.WithSealPurposes()).Seal("value", store.SealBinding{Purpose: "vault.secret", Owner: "o"})
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "an empty list: %v", err)
+	_, err = store.New(nil, enc).Seal("value", store.SealBinding{Purpose: "app.secret", Owner: "o"})
+	assert.NoError(t, err, "no list")
+}

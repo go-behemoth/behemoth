@@ -112,6 +112,16 @@ type PasswordHasher interface {
 	NeedsRehash(hash string) bool
 }
 
+// KeyVersionMarker is a PasswordHasher whose hashes name the key version
+// they were made under in a fixed piece of text, so that a query can find
+// the hashes of a version without reading each one. Argon2idHasher
+// implements it.
+type KeyVersionMarker interface {
+	// KeyVersionMark returns the text that every hash made under version
+	// contains, and that no hash made under another version contains.
+	KeyVersionMark(version int) string
+}
+
 // SecretHasher is a simpler interface for hashing and verifying high-entropy secrets (e.g. TOTP secrets, tokens)
 // Implementations should use fast functions like SHA256 or HMAC, rather than slow password hashing functions like bcrypt/argon2.
 type SecretHasher interface {

@@ -43,6 +43,10 @@ The floors apply to the hasher's own params. `Verify` runs with the params writt
 
 `[Limit]` A hash made with stronger params than the current ones isn't reported. After `Params.Memory` goes down, such hashes keep their memory until their users set a new password. The bound counts them at the memory they were made with, since `Verify` takes the `m` of the stored hash.
 
+### The key version mark
+
+`Argon2idHasher` implements `KeyVersionMarker`: `KeyVersionMark(version)` returns `,kv=<version>$`, the end of the parameters of a hash made under that version. The salt and the key are unpadded base64, which has no `,`, `=`, or `$`, so the mark appears nowhere else in a hash, and `,kv=1$` doesn't match a hash under version 10. The email and password plugin finds the hashes of a version with it, in one `OpContains` query. `TestArgon2idHasher_KeyVersionMark` covers it.
+
 ## The bound on hashes in flight
 
 Each running hash holds `Params.Memory`. `Argon2idHasher` holds a weighted semaphore (`golang.org/x/sync/semaphore`) of `MaxConcurrent × Params.Memory` KiB, the room. Every call takes the memory it hashes with before it starts Argon2id, and gives it back when Argon2id returns:

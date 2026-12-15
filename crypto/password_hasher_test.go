@@ -101,6 +101,29 @@ func TestArgon2idHasher_NeedsRehashUnderAnotherKeyVersion(t *testing.T) {
 	assert.True(t, one.NeedsRehash(underTwo), "a newer version, after a rollback")
 }
 
+// A hash contains the mark of the key version it was made under, and not
+// the mark of another version, 10 and 1 included.
+func TestArgon2idHasher_KeyVersionMark(t *testing.T) {
+	secrets := map[int]string{1: strings.Repeat("ab", 32), 10: strings.Repeat("cd", 32)}
+	hashUnder := func(current int) (*Argon2idHasher, string) {
+		km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{}, StaticSecretSource{Secrets: secrets, Current: current}, tel)
+		require.NoError(t, err)
+		h := newHasher(t, km, cheapParams, PasswordLimit{}, nil)
+		hash, err := h.Hash(t.Context(), "secret")
+		require.NoError(t, err)
+		return h, hash
+	}
+	h, underOne := hashUnder(1)
+	_, underTen := hashUnder(10)
+
+	var _ KeyVersionMarker = h
+	assert.Equal(t, ",kv=1$", h.KeyVersionMark(1))
+	assert.Contains(t, underOne, h.KeyVersionMark(1))
+	assert.NotContains(t, underOne, h.KeyVersionMark(10))
+	assert.Contains(t, underTen, h.KeyVersionMark(10))
+	assert.NotContains(t, underTen, h.KeyVersionMark(1))
+}
+
 func TestArgon2idHasher_DifferentSalts(t *testing.T) {
 	h := newHasher(t, newPasswordKeys(t), nil, PasswordLimit{}, nil)
 	hash1, err := h.Hash(t.Context(), "password")

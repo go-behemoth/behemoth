@@ -417,7 +417,7 @@ func (p *Plugin) proven(hctx *core.HookContext, op, userID string, method Method
 // copied into another user's row does not open there. It names neither
 // column: Confirm moves the sealed value from pending_secret to secret.
 func secretBinding(userID string) store.SealBinding {
-	return store.SealBinding{Purpose: "twofactor.totp_secret", Owner: userID}
+	return store.SealBinding{Purpose: purposeTOTPSecret, Owner: userID}
 }
 
 // openSecret returns the TOTP secret a sealed value of userID holds.

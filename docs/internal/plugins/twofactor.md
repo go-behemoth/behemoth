@@ -104,6 +104,15 @@ An empty list refuses the sign-in with `two_factor_same_channel`; the sign-in fl
 
 `Reset` is an admin operation (`RequireAdmin`, `user:reset_two_factor`). It deletes the user's rows of the three tables in one transaction, revokes the setup and sign-in codes of both channels, and fires the disable points with `admin_reset` and no method.
 
+## Versions of the master secret
+
+The plugin keeps values of both kinds that depend on a version of the master secret, and implements both interfaces of [ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md) (`key_versions.go`):
+
+- **TOTP secrets** (`core.SealedValuesPlugin`): `SealPurposes` lists `twofactor.totp_secret`. `Reseal` moves `pending_secret` first, then `secret`, with `Store.ResealColumn` and the user's id as the owner. A confirmation moves a pending secret to `secret`, so a value that moves during the first column is read with the second.
+- **Recovery codes** (`core.HashedValuesPlugin`): `CountHashed` counts the codes hashed under a version that aren't used, and `DropHashed` deletes them. A used code is never checked again, so it stays. Their users keep their methods, and generate new codes. A user who had only those codes left has lost the second step, as after using them all, and needs a [Reset](#reset).
+
+The methods need `Init` to have run, and return a configuration error before it. `TestTwoFactorMovesItsValuesOffAVersion` (`tests/plugins/key_versions_test.go`) moves both secrets and drops the codes, then signs in with TOTP and finishes a setup on an app without the old version.
+
 ## Routes
 
 `routes.go` holds the routes, and each handler decodes, calls one flow, and encodes, as [`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md) asks:

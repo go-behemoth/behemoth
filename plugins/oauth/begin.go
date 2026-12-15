@@ -65,7 +65,7 @@ type linkOwner struct {
 // binding value, kept beside it. The token's id would be the obvious owner,
 // but the verifier is sealed before the token exists.
 func verifierBinding(bindingHash string) store.SealBinding {
-	return store.SealBinding{Purpose: "oauth.pkce_verifier", Owner: bindingHash}
+	return store.SealBinding{Purpose: purposePKCEVerifier, Owner: bindingHash}
 }
 
 // BeginRequest is the input of Begin and BeginLink.

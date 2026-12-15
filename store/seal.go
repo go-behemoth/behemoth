@@ -9,12 +9,38 @@ import (
 
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/errs"
+	"github.com/go-behemoth/behemoth/models"
 )
 
 // WithEncryptor encrypts at-rest secrets (OAuth tokens) with e. Without it
 // the store refuses to write or read one, rather than storing it in the
 // clear.
 func WithEncryptor(e crypto.Encryptor) Option { return func(s *Store) { s.encryptor = e } }
+
+// WithSealPurposes makes Seal refuse a purpose that is neither one of
+// purposes nor one of the store's own (OwnSealPurposes). Boot passes the
+// purposes its plugins list (core.SealedValuesPlugin), so that a value no
+// owner can reseal is never written. Without this option, Seal takes any
+// purpose.
+func WithSealPurposes(purposes ...string) Option {
+	return func(s *Store) {
+		s.sealPurposes = make(map[string]bool, len(purposes)+len(models.AccountSecretColumns))
+		for _, p := range append(OwnSealPurposes(), purposes...) {
+			s.sealPurposes[p] = true
+		}
+	}
+}
+
+// OwnSealPurposes lists the purposes of the values the store seals itself:
+// "accounts.<column>" for each OAuth token column of the accounts
+// (models.AccountSecretColumns). Reseal moves those values.
+func OwnSealPurposes() []string {
+	purposes := make([]string, len(models.AccountSecretColumns))
+	for i, column := range models.AccountSecretColumns {
+		purposes[i] = accountBinding("", column).Purpose
+	}
+	return purposes
+}
 
 // A sealed value is "v<key version>:<base64 ciphertext>". The version
 // travels with the ciphertext, so each secret column is decryptable on its
@@ -98,10 +124,20 @@ func (s *Store) open(op, sealed string, binding SealBinding) (string, error) {
 // bound to binding, and returns the sealed form described above. It is for
 // a secret a plugin keeps outside the accounts table: a column of its own
 // table, or a value in a token's metadata. Open reads it back with the same
-// binding. It is a configuration error when the store has no encryptor
-// (WithEncryptor), and an internal error when binding lacks a field.
+// binding.
+//
+// It returns a configuration error when the store has no encryptor
+// (WithEncryptor), or when it was given a list of purposes
+// (WithSealPurposes) that doesn't hold binding.Purpose. A plugin lists the
+// purposes it seals in core.SealedValuesPlugin. It returns an internal
+// error when binding lacks a field.
 func (s *Store) Seal(plaintext string, binding SealBinding) (string, error) {
-	return s.seal("Store.Seal", plaintext, binding)
+	const op = "Store.Seal"
+	if s.sealPurposes != nil && !s.sealPurposes[binding.Purpose] {
+		return "", errs.NewConfigurationError(op, fmt.Sprintf(
+			"no plugin lists the purpose %q: a plugin lists the purposes it seals in SealPurposes (core.SealedValuesPlugin)", binding.Purpose), nil)
+	}
+	return s.seal(op, plaintext, binding)
 }
 
 // Open returns the plaintext of a value Seal produced with binding. A value

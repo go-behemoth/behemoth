@@ -54,6 +54,13 @@ After a match, `Plugin.rehash` asks the hasher whether the stored hash should be
 
 `tests/plugins/password_rehash_test.go` covers the move after a rotation and back after a rollback, the lost race, and both failures.
 
+The hashes of users who don't sign in keep their version. The plugin implements `core.HashedValuesPlugin` for them (`key_versions.go`, [ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)):
+
+- `CountHashed` counts the credential accounts whose hash was made under a version, with `Store.CountCredentialAccountsWithHash`. It finds them by the text that names the version in a hash, which the hasher gives through `crypto.KeyVersionMarker`, such as `,kv=1$` for Argon2id. A hasher without it is a configuration error, since a count it can't make isn't zero.
+- `DropHashed` deletes those accounts, with `Store.DeleteCredentialAccountsWithHash`. Sign-in then answers those users as it answers a wrong password. A password reset creates the account again (`reset.go`). Their sessions and other accounts stay.
+
+`TestEmailPasswordCountsAndDropsTheHashesOfAVersion` (`tests/plugins/key_versions_test.go`) covers both.
+
 ### Sign-in's input
 
 `Plugin.SignIn` takes an `EmailAndPasswordCredentials`: `Email`, `Password`, and an `Extra` map. `signInBody` reads the two fields. `Extra` exists for handlers on `auth.signIn.before`.

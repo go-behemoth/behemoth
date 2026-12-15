@@ -115,6 +115,8 @@ The token's metadata is the authorization transaction:
 
 Both key names end in a word the telemetry redactor knows (`secret`, `hash`).
 
+The plugin lists `oauth.pkce_verifier` in `SealPurposes` (`core.SealedValuesPlugin`, `key_versions.go`), so the store `Boot` builds seals it ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). Its `Reseal` moves nothing: a verifier lives in its state token, and expires with it after `StateTTL`. A sign-in started before the verifier's version left fails, and the user starts it again. The accounts' provider tokens are the store's own values.
+
 Invariants:
 
 - **The raw token is the state.** `Begin` hands it to the provider and returns it in `BeginResult.State`, and keeps no copy. Finishing a sign-in finds the transaction by consuming the state, which is also what makes a state single use.

@@ -94,10 +94,13 @@ type Store struct {
 	hooks     Hooks
 	schema    behemoth.SchemaResolver // which columns each table has, contributions included
 	encryptor crypto.Encryptor        // seals at-rest secrets; see WithEncryptor
-	newID     func() string
-	now       func() time.Time
-	tel       *telemetry.Telemetry // set by WithTelemetry; New wraps db with it
-	inTx      bool                 // db is a transaction; see Transaction
+	// sealPurposes are the purposes Seal accepts; nil accepts any. See
+	// WithSealPurposes.
+	sealPurposes map[string]bool
+	newID        func() string
+	now          func() time.Time
+	tel          *telemetry.Telemetry // set by WithTelemetry; New wraps db with it
+	inTx         bool                 // db is a transaction; see Transaction
 	// commit collects the callbacks to run once the transaction s is bound
 	// to has committed. nil on a Store that is not bound to one.
 	commit *commitQueue

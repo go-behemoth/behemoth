@@ -301,6 +301,14 @@ func (h *Argon2idHasher) observeWait(ctx context.Context, waited time.Duration) 
 	}
 }
 
+// KeyVersionMark returns ",kv=<version>$": the end of the parameters of a
+// hash made under version, which the salt and the key, in unpadded base64,
+// can't contain. A hash made under another version, such as 10 for 1,
+// doesn't contain it.
+func (h *Argon2idHasher) KeyVersionMark(version int) string {
+	return fmt.Sprintf(",kv=%d$", version)
+}
+
 // NeedsRehash reports whether the stored hash used weaker Argon2 parameters
 // than the current ones, or a pepper version other than the current one. A
 // newer version counts too: after a rotation is rolled back, hashes made

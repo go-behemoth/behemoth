@@ -483,10 +483,17 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	if err := dispatch.CheckDataHookPoints(app.Hooks); err != nil {
 		return nil, err
 	}
+	// Seal refuses a purpose that no owner lists, so that each sealed value
+	// has an owner that can move it to another version of the master
+	// secret (ADR-0016).
+	purposes, err := sealPurposes(plugins, order)
+	if err != nil {
+		return nil, err
+	}
 	// The store's data hooks dispatch with ac, and the managers persist
 	// through the store, so they are built in that order.
 	ac.Store = store.New(db, store.WithHooks(dispatch.NewDataHooks(ac)), store.WithSchema(app.Resolver),
-		store.WithEncryptor(cryptoSuite.AtRest), store.WithTelemetry(tel))
+		store.WithEncryptor(cryptoSuite.AtRest), store.WithSealPurposes(purposes...), store.WithTelemetry(tel))
 	ac.Codes = auth.NewCodeManager(ac.Store, cryptoSuite)
 	ac.TokenManager = auth.NewDefaultTokenManager(ac.Store, kv, app.Tokens, cryptoSuite, dispatcher, cfg.Token, ac)
 	if err := cfg.Session.Validate(); err != nil {

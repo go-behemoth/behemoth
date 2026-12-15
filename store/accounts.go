@@ -132,6 +132,47 @@ func (s *Store) ReplacePasswordHash(ctx context.Context, id, old, hash string) e
 	}}, behemoth.M{models.AccountPasswordHash: hash})
 }
 
+// CountCredentialAccountsWithHash counts the credential accounts whose
+// password hash contains hashPart, taken literally. The emailpassword plugin
+// counts the hashes made under a key version with it, by the text that
+// names the version in a hash. An empty hashPart is a validation error,
+// since it would match every hash.
+func (s *Store) CountCredentialAccountsWithHash(ctx context.Context, hashPart string) (int, error) {
+	where, err := credentialHashesWith("Store.CountCredentialAccountsWithHash", hashPart)
+	if err != nil {
+		return 0, err
+	}
+	n, err := s.db.Count(ctx, &models.Account{}, where)
+	return int(n), err
+}
+
+// DeleteCredentialAccountsWithHash deletes the credential accounts whose
+// password hash contains hashPart, taken literally. The emailpassword
+// plugin drops the hashes made under a key version with it. A user without
+// a credential account signs in with a password again once a password
+// reset creates the account anew. It fires no data hooks, as DeleteAccount
+// doesn't. An empty hashPart is a validation error, since it would match
+// every hash.
+func (s *Store) DeleteCredentialAccountsWithHash(ctx context.Context, hashPart string) error {
+	where, err := credentialHashesWith("Store.DeleteCredentialAccountsWithHash", hashPart)
+	if err != nil {
+		return err
+	}
+	return s.db.DeleteMany(ctx, &models.Account{}, where)
+}
+
+// credentialHashesWith selects the credential accounts whose password hash
+// contains hashPart. It returns a validation error for an empty hashPart.
+func credentialHashesWith(op, hashPart string) (clause.Expression, error) {
+	if hashPart == "" {
+		return clause.Expression{}, errs.NewValidationError(op, models.AccountTable, fmt.Errorf("an empty hash part matches every password hash"))
+	}
+	return clause.Expression{Logic: clause.OpAnd, Conditions: []clause.Condition{
+		{Field: models.AccountProviderID, Operator: clause.OpEqual, Value: models.ProviderCredential},
+		{Field: models.AccountPasswordHash, Operator: clause.OpContains, Value: hashPart},
+	}}, nil
+}
+
 func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	return s.db.DeleteOne(ctx, &models.Account{}, eq(models.AccountID, id))
 }
