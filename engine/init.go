@@ -590,6 +590,14 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 			return nil, err
 		}
 	}
+	// After every check that needs no database, so that a configuration
+	// mistake writes nothing.
+	if !app.SkipSecretVersions {
+		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, bootLog); err != nil {
+			return nil, err
+		}
+	}
+
 	watchable := cryptoSuite.Watchable()
 	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, cfg)
 	// Last, so that a Boot that fails has started no watch.

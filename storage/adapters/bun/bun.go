@@ -497,6 +497,9 @@ func (ba *BunAdapter) mapError(op, entity string, err error) error {
 		return classified
 	}
 	// bun hands back the application's driver errors untranslated.
+	if adapters.MissingTable(err) {
+		return adapters.Classify(op, entity, adapters.SentinelUndefinedTable, err)
+	}
 	switch kind := adapters.ConstraintKind(err); kind {
 	case adapters.SentinelDuplicateKey:
 		return ba.keys().DuplicateKey(op, entity, err)

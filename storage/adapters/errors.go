@@ -57,6 +57,40 @@ func MapStdSQLErrors(op, entity string, err error) (classified error, ok bool) {
 	}
 }
 
+// MissingTable reports whether err says that a table doesn't exist, without
+// knowing the driver, like ConstraintKind: for adapters over an
+// application's connection (GORM, bun). It reads the SQLSTATE where the
+// driver exposes one (42P01 on PostgreSQL), SQL Server's error number where
+// the driver exposes it (208), and otherwise the engines' own text (SQLite,
+// MySQL's 1146, SQL Server).
+func MissingTable(err error) bool {
+	if err == nil {
+		return false
+	}
+	var withState interface{ SQLState() string }
+	var withField interface{ Field(byte) string }
+	var withNumber interface{ SQLErrorNumber() int32 }
+	switch {
+	case errors.As(err, &withState):
+		return withState.SQLState() == "42P01" // undefined_table
+	case errors.As(err, &withField):
+		return withField.Field('C') == "42P01"
+	case errors.As(err, &withNumber):
+		return withNumber.SQLErrorNumber() == 208 // invalid object name
+	}
+	msg := err.Error()
+	for _, substr := range []string{
+		"no such table",       // SQLite
+		"Error 1146",          // MySQL ER_NO_SUCH_TABLE
+		"Invalid object name", // SQL Server 208
+	} {
+		if strings.Contains(msg, substr) {
+			return true
+		}
+	}
+	return false
+}
+
 // ConstraintKind classifies a constraint violation without knowing the
 // driver — for adapters over an application's connection (bun), whose driver
 // is the application's choice. It reads the SQLSTATE where the driver exposes

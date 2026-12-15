@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -212,4 +213,34 @@ func (d firstWriter) Create(ctx context.Context, m behemoth.Model) error {
 		}
 	}
 	return d.Database.Create(ctx, m)
+}
+
+// A read of a table the database doesn't have is an undefined_table error
+// on every SQL backend, through each library. Boot reads secret_versions
+// first when it records the versions, and on this error says which
+// migration to apply. MongoDB creates a collection at its first write, so a
+// missing one reads as empty there.
+func missingTableContract(t *testing.T, backend string, db behemoth.Database) {
+	_, err := db.FindMany(context.Background(), &absentRow{}, clause.Expression{}, nil)
+	if strings.HasPrefix(backend, "mongo") {
+		assert.NoError(t, err)
+		return
+	}
+	assert.True(t, errs.IsUndefinedTable(err), "%v", err)
+	assert.False(t, errs.IsNotFound(err))
+}
+
+// absentRow is a model whose table no backend of the contract has.
+type absentRow struct{ ID string }
+
+func (r *absentRow) SchemaName() string     { return "absent_rows" }
+func (r *absentRow) PrimaryKeyName() string { return "id" }
+func (r *absentRow) PrimaryKeyField() any   { return r.ID }
+func (r *absentRow) New() behemoth.Model    { return &absentRow{} }
+func (r *absentRow) ToMap() (map[string]any, error) {
+	return map[string]any{"id": r.ID}, nil
+}
+func (r *absentRow) FromMap(m map[string]any) error {
+	r.ID, _ = m["id"].(string)
+	return nil
 }

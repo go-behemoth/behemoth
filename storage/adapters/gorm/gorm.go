@@ -422,6 +422,9 @@ func mapGormError(op, entity string, err error) error {
 	case errors.Is(err, gorm.ErrInvalidTransaction):
 		return errs.NewTransactionError(op, err)
 
+	case adapters.MissingTable(err): // GORM's translation leaves it as the driver's error
+		return adapters.Classify(op, entity, adapters.SentinelUndefinedTable, err)
+
 	case errors.Is(err, gorm.ErrInvalidData) ||
 		errors.Is(err, gorm.ErrInvalidDB) ||
 		errors.Is(err, gorm.ErrInvalidField) ||

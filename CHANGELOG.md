@@ -98,7 +98,8 @@ Tags are never moved or deleted after they are pushed.
 - `store.WithSealPurposes` and `store.OwnSealPurposes`, `store.VersionCount`, and `Store.CountCredentialAccountsWithHash` and `Store.DeleteCredentialAccountsWithHash`.
 - `crypto.KeyVersionMarker`, which `crypto.Argon2idHasher` implements: `KeyVersionMark` returns the text that names a key version in a hash.
 - `crypto.KeyManager.OnRotation`, which `crypto.DefaultKeyManager` implements: it registers a function the key manager calls after each rotation it applies, with the versions the rotation added and the current version.
-- A core table, `secret_versions` (`models.SecretVersion`), which will record each version of the master secret the application held, and when it retired. `engine.CoreDeclareSecretVersions` declares it, and `PrepareConfig.SkipSecretVersions` leaves it out of the schema. `Store.RecordSecretVersions`, `ListSecretVersions`, `MarkSecretVersionRetired`, and `ClearSecretVersionRetired` read and write it. Nothing calls them yet.
+- A core table, `secret_versions` (`models.SecretVersion`), which will record each version of the master secret the application held, and when it retired. `engine.CoreDeclareSecretVersions` declares it, and `PrepareConfig.SkipSecretVersions` leaves it out of the schema. `Store.RecordSecretVersions`, `ListSecretVersions`, `MarkSecretVersionRetired`, and `ClearSecretVersionRetired` read and write it. `engine.Boot` records the versions its key manager holds at every start, and removes the retired mark of the current version, with a Warn line.
+- `adapters.MissingTable`, which tells a missing table from a driver's error without knowing the driver, for adapters in their own modules.
 
 ### Changed
 
@@ -127,8 +128,9 @@ Tags are never moved or deleted after they are pushed.
 - `crypto.Argon2idHasher.NeedsRehash` reports a hash made under a newer version of the master secret than the current one, as it does an older one. After a rotation is rolled back, a sign-in moves such a hash back to the current version.
 - `Store.Seal` on the store that `engine.Boot` builds, `Instance.Auth.Store`, refuses a purpose that no plugin lists in `SealPurposes` (`core.SealedValuesPlugin`), with a configuration error. A plugin of your own that seals a value lists its purposes there. A store you build with `store.New` takes any purpose, as before.
 - `engine.Boot` refuses to start when a plugin lists a seal purpose that doesn't start with its name and a dot, or one that another plugin or the store lists too.
+- The key manager refuses a version of the master secret under 1, at the first load and in every update, as the file and environment sources already did. A `crypto.StaticSecretSource` with version 0 or a negative one now fails `crypto.New`.
 - `crypto.KeyManager` has a new method, `OnRotation`. A `KeyManager` of your own, such as a test fake, needs it. One whose versions never change can do nothing in it.
-- The next migration you generate creates the core table `secret_versions`, unless you set `PrepareConfig.SkipSecretVersions`. The first migration of a new application now counts one more table in its name, such as `0001_create_accounts_and_9_more` for an application with one table of its own.
+- The next migration you generate creates the core table `secret_versions`, unless you set `PrepareConfig.SkipSecretVersions`. Apply it before you deploy this version: `engine.Boot` writes the table at every start, and fails with a configuration error that names it when it is missing. The first migration of a new application now counts one more table in its name, such as `0001_create_accounts_and_9_more` for an application with one table of its own.
 - The match operators `clause.OpContains`, `OpStartsWith`, and `OpEndsWith` take their value literally on every database. On the SQL databases a `%` or `_` in the value was a wildcard, and a `[` on SQL Server started a set of characters. MongoDB read the value as a regular expression, so user input in it ran as one. `OpEndsWith` on MongoDB also matched a value followed by a newline at the end, and no longer does. Whether letter case counts still depends on the database.
 
 ### Removed
@@ -137,6 +139,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Fixed
 
+- The GORM and bun adapters report a missing table as `undefined_table` (`errs.IsUndefinedTable`), as the other SQL adapters do. They reported it as a plain database error.
 - The error for a circular dependency, among plugins, hook handlers, migrations, or schema operations, names the nodes of one cycle. Before, it could name a node that only depended on the cycle and stop at a node outside it, and the path could change from one run to the next.
 - The code samples for a route in the Sessions, Routers, Email verification, and Telemetry pages are complete and compile. Before, they were fragments, such as a route literal outside a function, and one ended in `...`.
 - An internal JWT whose `kid` names a key version the key manager does not hold is refused with `unknown_signing_key`. It returned the key manager's security error, which a route answers with `500`.

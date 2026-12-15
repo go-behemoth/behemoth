@@ -202,3 +202,10 @@ CREATE TABLE audit_log (
 	id TEXT PRIMARY KEY, event_type TEXT NOT NULL, outcome TEXT NOT NULL, actor_type TEXT NOT NULL,
 	actor_id TEXT, delegate_type TEXT, delegate_id TEXT, subject_type TEXT, subject_id TEXT, session_id TEXT, request_id TEXT,
 	ip_address TEXT, user_agent TEXT, metadata TEXT, created_at TIMESTAMP NOT NULL);`
+
+// SecretVersionsSQLiteSchema is the secret_versions table
+// models.SecretVersion maps to, for tests that create their tables by hand
+// and boot over them. Boot records the versions of the master secret to it,
+// and fails without it unless PrepareConfig.SkipSecretVersions is set.
+var SecretVersionsSQLiteSchema = `
+CREATE TABLE secret_versions (version INTEGER PRIMARY KEY, recorded_at TIMESTAMP NOT NULL, retired_at TIMESTAMP);`

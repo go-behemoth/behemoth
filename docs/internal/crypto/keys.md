@@ -21,7 +21,7 @@ Every symmetric key Behemoth uses comes from one master secret per version, thro
 
 ## Keys
 
-A master secret is hex in the source, at least 32 bytes once decoded, the size of each key derived from it. `KeyManagerConfig.MinSecretBytes` can raise that floor for every version the source gives. Zero means 32, and any other value under 32, negative included, is a configuration error, returned before the source is loaded. An empty secret gets an error of its own, `version 1 is empty` for version 1, because it usually comes from a variable that was never set. The key of a purpose for a version is:
+A master secret is hex in the source, at least 32 bytes once decoded, the size of each key derived from it. `KeyManagerConfig.MinSecretBytes` can raise that floor for every version the source gives. Zero means 32, and any other value under 32, negative included, is a configuration error, returned before the source is loaded. An empty secret gets an error of its own, `version 1 is empty` for version 1, because it usually comes from a variable that was never set. Versions are numbered from 1, as the file and environment sources read them: a version under 1 is a configuration error, since the store refuses one (`ResealColumn`, `secret_versions`) and values sealed under it could never move. The key of a purpose for a version is:
 
 ```
 HKDF-SHA256(secret of the version, no salt, info = the purpose string), 32 bytes
@@ -207,6 +207,7 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestDefaultKeyManager_OnRotation` | same | the functions run in order after a rotation, with the added versions and the current one, and can read the key manager; a rollback adds none; an update that changes nothing or is refused calls none; each function gets its own copy |
 | `TestDefaultKeyManager_RefusesANewSecretForAHeldVersion` | same | an update that changes a held version's secret is refused whole, with an Error line that does not carry the secret, also when it adds a version or moves the current one |
 | `TestNewDefaultKeyManager_SecretFloor` | same | a secret under the floor is refused, at 32 by default and at a raised floor; an empty secret is refused as empty; a floor under 32, negative included, is a configuration error, and the source is not loaded |
+| `TestDefaultKeyManager_RefusesAVersionUnder1` | same | version 0 or a negative version is a configuration error at the first load; an update that holds one is logged at Error and changes nothing |
 | `TestNewDefaultKeyManager_ReportsTheSourcesError` | same | a first load that fails is a configuration error that ends with the source's error, and wraps it |
 | `TestDefaultKeyManager_RefusesAShortSecretInAnUpdate` | same | an update with a version under the floor, the default one or a raised one, or with an empty version, is refused whole, with an Error line that gives the reason |
 | `TestSealKnownAnswer`, `TestSealIsBoundToItsOwnerAndPurpose` | `tests/store/seal_test.go` | the sealed form of a known value and binding, which pins the encoding; another owner or purpose is refused; a binding without both fields is an error |

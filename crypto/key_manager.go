@@ -168,6 +168,14 @@ func decodeAndValidate(raw map[int]string, current int, cfg KeyManagerConfig) (m
 
 	decoded := make(map[int][]byte, len(raw))
 	for version, value := range raw {
+		// Versions are numbered from 1, as the file and environment sources
+		// read them. The store refuses a version under 1, in ResealColumn
+		// and in secret_versions, so one here would seal values that never
+		// move and fail every start.
+		if version < 1 {
+			return nil, errs.NewConfigurationError("KeyManager.Load",
+				fmt.Sprintf("version %d is under 1: versions of the master secret are numbered from 1", version), nil)
+		}
 		// An empty secret would fail the length check too, as a secret of 0
 		// bytes. It gets a message of its own because it usually means a
 		// variable that was never set.

@@ -512,6 +512,40 @@ func TestDefaultKeyManager_OnRotation(t *testing.T) {
 	}, calls)
 }
 
+// Versions are numbered from 1. A version under 1 is a configuration error
+// at the first load, and an update that holds one is refused whole and
+// logged at Error, like any invalid update.
+func TestDefaultKeyManager_RefusesAVersionUnder1(t *testing.T) {
+	for name, secrets := range map[string]map[int]string{
+		"version 0":      createTestSecrets(1),
+		"a negative one": createTestSecrets(1),
+	} {
+		bad := 0
+		if name == "a negative one" {
+			bad = -1
+		}
+		secrets[bad] = secrets[1]
+		_, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{}, StaticSecretSource{Secrets: secrets, Current: 1}, nil)
+		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%s: %v", name, err)
+		assert.ErrorContains(t, err, "under 1", name)
+	}
+
+	tel, rec := telemetrytest.New()
+	km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{}, StaticSecretSource{Secrets: createTestSecrets(1), Current: 1}, tel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	update := createTestSecrets(1, 2)
+	update[0] = update[2]
+	km.applyUpdate(update, 2)
+	assert.Equal(t, 1, km.CurrentVersion())
+	assert.Equal(t, []int{1}, km.Versions())
+	lines := rec.Logger.At(slog.LevelError)
+	if assert.Len(t, lines, 1) {
+		assert.Contains(t, fmt.Sprint(lines[0].Fields), "under 1")
+	}
+}
+
 // Benchmark tests
 func BenchmarkDefaultKeyManager_Current(b *testing.B) {
 
@@ -583,7 +617,7 @@ func NewSecretSource(param *TestParam) *MockSecretSource {
 
 	// valid path
 
-	for i := range targetVersion + 1 {
+	for i := 1; i <= targetVersion; i++ { // versions are numbered from 1
 		if invalidHex {
 			ss.secrets[i] = fmt.Sprintf("secretsecretsecretsecretsecretsecret-%d", i)
 		} else {

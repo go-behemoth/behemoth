@@ -47,7 +47,7 @@ func usersDB(t *testing.T) behemoth.Database {
 		email_verified BOOLEAN NOT NULL DEFAULT 0, image_url TEXT,
 		created_at TIMESTAMP NOT NULL, updated_at TIMESTAMP NOT NULL)`)
 	require.NoError(t, err)
-	_, err = db.Exec(testutils.AuditLogSQLiteSchema)
+	_, err = db.Exec(testutils.AuditLogSQLiteSchema + testutils.SecretVersionsSQLiteSchema)
 	require.NoError(t, err)
 	return sqliteAdapter.NewSQLiteAdapter(db, nil)
 }
