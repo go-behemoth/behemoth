@@ -158,6 +158,7 @@ func (k fixedKeys) GetByVersion(crypto.KeyPurpose, int) ([]byte, error) { return
 func (k fixedKeys) CurrentVersion() int                                 { return 1 }
 func (k fixedKeys) Versions() []int                                     { return []int{1} }
 func (k fixedKeys) RemoveVersion(int) error                             { return nil }
+func (k fixedKeys) OnRotation(func([]int, int))                         {}
 
 // fixedRandom is a Randomizer that returns b, which must be as long as the
 // caller asks for, or fails with err.

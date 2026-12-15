@@ -97,6 +97,7 @@ Tags are never moved or deleted after they are pushed.
 - `core.HashedValuesPlugin`, for a plugin that keeps hashes made with the key of a version: `CountHashed` counts them, and `DropHashed` removes them. The two-factor plugin implements it for the recovery codes that aren't used, and the email and password plugin for the password hashes, which it drops with their credential accounts.
 - `store.WithSealPurposes` and `store.OwnSealPurposes`, `store.VersionCount`, and `Store.CountCredentialAccountsWithHash` and `Store.DeleteCredentialAccountsWithHash`.
 - `crypto.KeyVersionMarker`, which `crypto.Argon2idHasher` implements: `KeyVersionMark` returns the text that names a key version in a hash.
+- `crypto.KeyManager.OnRotation`, which `crypto.DefaultKeyManager` implements: it registers a function the key manager calls after each rotation it applies, with the versions the rotation added and the current version.
 - A core table, `secret_versions` (`models.SecretVersion`), which will record each version of the master secret the application held, and when it retired. `engine.CoreDeclareSecretVersions` declares it, and `PrepareConfig.SkipSecretVersions` leaves it out of the schema. `Store.RecordSecretVersions`, `ListSecretVersions`, `MarkSecretVersionRetired`, and `ClearSecretVersionRetired` read and write it. Nothing calls them yet.
 
 ### Changed
@@ -126,6 +127,7 @@ Tags are never moved or deleted after they are pushed.
 - `crypto.Argon2idHasher.NeedsRehash` reports a hash made under a newer version of the master secret than the current one, as it does an older one. After a rotation is rolled back, a sign-in moves such a hash back to the current version.
 - `Store.Seal` on the store that `engine.Boot` builds, `Instance.Auth.Store`, refuses a purpose that no plugin lists in `SealPurposes` (`core.SealedValuesPlugin`), with a configuration error. A plugin of your own that seals a value lists its purposes there. A store you build with `store.New` takes any purpose, as before.
 - `engine.Boot` refuses to start when a plugin lists a seal purpose that doesn't start with its name and a dot, or one that another plugin or the store lists too.
+- `crypto.KeyManager` has a new method, `OnRotation`. A `KeyManager` of your own, such as a test fake, needs it. One whose versions never change can do nothing in it.
 - The next migration you generate creates the core table `secret_versions`, unless you set `PrepareConfig.SkipSecretVersions`. The first migration of a new application now counts one more table in its name, such as `0001_create_accounts_and_9_more` for an application with one table of its own.
 - The match operators `clause.OpContains`, `OpStartsWith`, and `OpEndsWith` take their value literally on every database. On the SQL databases a `%` or `_` in the value was a wildcard, and a `[` on SQL Server started a set of characters. MongoDB read the value as a regular expression, so user input in it ran as one. `OpEndsWith` on MongoDB also matched a value followed by a newline at the end, and no longer does. Whether letter case counts still depends on the database.
 

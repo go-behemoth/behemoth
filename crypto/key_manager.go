@@ -58,6 +58,7 @@ type DefaultKeyManager struct {
 	cache        map[derivedKeyCacheKey][]byte
 	cfg          KeyManagerConfig
 	tel          *telemetry.Telemetry
+	onRotation   []func(added []int, current int) // OnRotation's functions, in the order given
 }
 
 // NewDefaultKeyManager loads source once, with ctx, and returns a key manager over its secrets.
@@ -232,11 +233,27 @@ func (km *DefaultKeyManager) deriveKey(purpose KeyPurpose, version int) ([]byte,
 // leave everything hashed, signed, or sealed under that version unverifiable
 // or unreadable, and the replicas that did not get the update would disagree
 // with the ones that did. A new secret gets a new version.
+//
+// The functions given to OnRotation run once the rotation is in place and
+// the lock is released, so they can read km.
 func (km *DefaultKeyManager) applyUpdate(rawSecrets map[int]string, newCurrent int) {
+	added, notify, applied := km.apply(rawSecrets, newCurrent)
+	if !applied {
+		return
+	}
+	for _, fn := range notify {
+		fn(slices.Clone(added), newCurrent)
+	}
+}
+
+// apply is applyUpdate's part under the lock. It reports whether the update
+// was applied, the versions it added in ascending order, and the functions
+// to call about it.
+func (km *DefaultKeyManager) apply(rawSecrets map[int]string, newCurrent int) (added []int, notify []func([]int, int), applied bool) {
 	decoded, err := decodeAndValidate(rawSecrets, newCurrent, km.cfg)
 	if err != nil {
 		km.tel.Logger.Error(context.Background(), "rejected invalid secret rotation update", telemetry.ErrorFields(err))
-		return // old state keeps serving untouched
+		return nil, nil, false // old state keeps serving untouched
 	}
 	km.mu.Lock()
 	defer km.mu.Unlock()
@@ -246,13 +263,13 @@ func (km *DefaultKeyManager) applyUpdate(rawSecrets map[int]string, newCurrent i
 		err := errs.NewConfigurationError("KeyManager.Update", fmt.Sprintf(
 			"the update gives versions %v, which the key manager holds, another secret; a version's secret never changes, so add a new version instead", changed), nil)
 		km.tel.Logger.Error(context.Background(), "rejected invalid secret rotation update", telemetry.ErrorFields(err))
-		return
+		return nil, nil, false
 	}
 	// A watcher that polls reports what it loaded, changed or not. An update
 	// that changes nothing is not a rotation, and is neither logged nor
 	// audited.
 	if len(added) == 0 && newCurrent == km.current {
-		return
+		return nil, nil, false
 	}
 
 	// Only new versions are written, so the derived keys in the cache stay
@@ -267,7 +284,24 @@ func (km *DefaultKeyManager) applyUpdate(rawSecrets map[int]string, newCurrent i
 		Type: telemetry.AuditSecretRotated, ActorType: telemetry.ActorSystem,
 		Metadata: behemoth.M{"current_version": newCurrent},
 	})
+	return added, slices.Clone(km.onRotation), true
+}
 
+// OnRotation registers fn, which km calls after each rotation it applies
+// from its source's watch: an update that adds a version or moves the
+// current one. fn gets the versions the rotation added, in ascending order,
+// and the current version after it. See [KeyManager.OnRotation].
+//
+// fn runs on the goroutine of the watch, once the rotation is in place and
+// km's lock is released, so it can read km. The rotation waits for it, and
+// so does the next one. A nil fn is ignored.
+func (km *DefaultKeyManager) OnRotation(fn func(added []int, current int)) {
+	if fn == nil {
+		return
+	}
+	km.mu.Lock()
+	defer km.mu.Unlock()
+	km.onRotation = append(km.onRotation, fn)
 }
 
 // compare sorts the versions of decoded against the secrets km holds: added

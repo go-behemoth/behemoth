@@ -50,6 +50,7 @@ A source that implements `WatchableSecretSource` reports new secrets to the key 
 2. Refuses an update that gives a version it holds another secret, whatever else the update holds. It is logged at Error like an invalid update, and nothing of it is applied. See *A version's secret never changes*.
 3. Ignores an update that changes nothing: the same current version, and no version it lacks. A polling watcher reports every load, so this is what keeps a poll from counting as a rotation.
 4. Adds the new versions, sets the current version, logs `secret rotation applied` at Info, and records a `crypto.secret.rotated` audit event.
+5. Releases its lock, then calls each function given to `OnRotation`, in the order given, with the versions the update added and the current version.
 
 An update never removes a version: what was signed or sealed under an old version stays readable. `RemoveVersion` removes one explicitly, and refuses the current one.
 
@@ -60,6 +61,10 @@ An update never removes a version: what was signed or sealed under an old versio
 `Boot` runs the watch in a goroutine through `Services.Watch`, until `Instance.Close`, and only when `Services.Watchable` reports true. A goroutine for a source that can't be watched would end at once, but not always before `Close` looks. A `Close` right after `Boot`, with a context that has already ended, would then name a watch that had nothing to follow. The `behemoth booted` line says whether `Boot` started the watch, in its `secret_watch` field.
 
 `Watch` is not on the `KeyManager` interface. The hasher, the signers, and the encryptor take a `KeyManager` and never start a watch, and every `KeyManager` of an application would have to implement it. `Services.Watch` reaches the key manager `New` built with a type check instead, and `Services.Watchable` uses the same check.
+
+`OnRotation` is on the interface. It reports a change of the versions, which every key manager has, as it has `Versions` and `CurrentVersion`. The engine records the versions it hears of in `secret_versions` ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). If it were optional, a key manager that left it out would leave that record behind without a word, and `Boot` would later miss a version added while the process ran. A key manager whose versions never change implements it with nothing. `crypto.New` always builds a `DefaultKeyManager`, and `Boot` takes no other, so the other implementations are test fakes.
+
+The functions run on the goroutine of the watch, after the rotation is in place and the lock is released, so they can read the key manager. The rotation waits for them, and so does the next update, since the watch makes one call at a time. Each function gets its own copy of the added versions. A rotation that only moves the current version, such as a rollback, adds none. An update that changes nothing, or that is refused, calls no function.
 
 A watch calls `onUpdate` one call at a time, and never after it returns. `applyUpdate` sets the current version to the one the update names, so two calls that overlap could apply an older state after a newer one. It also records an audit event, by default a row in `audit_log`, so a call after the watch returned could come after the application closed its database.
 
@@ -191,6 +196,7 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestKeyManagerWatchRunsTheSourcesWatch` | `crypto/watch_test.go` | the constructor starts no watch; `Watch` blocks while the source's watch runs, and returns nil after it once the context is done |
 | `TestKeyManagerWatchReturnsAtOnceOverAPlainSource` | same | over a source that can't be watched, `Watch` returns nil at once |
 | `TestKeyManagerWatchReturnsTheSourcesError` | same | the error of a source's watch that stops is returned, with one Warn line |
+| `TestKeyManagerWatchReportsARotation` | same | a rotation and a rollback the source's watch reports reach `OnRotation`'s function before the watch takes the next update |
 | `TestServicesWatchRunsTheKeyManagersWatch` | same | `New` starts no watch; `Services.Watch` runs the key manager's watch until the context is done |
 | `TestServicesWatchReturnsAtOnceWithAnotherKeyManager` | same | with a key manager `New` did not build, `Services.Watch` returns nil at once |
 | `TestServicesWatchableOnlyOverAWatchableSource` | same | `Services.Watchable` is true only for the key manager `New` built, over a source that can be watched |
@@ -198,6 +204,7 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestBootSummarySaysTheSecretIsWatched` | same | over a source that can be watched, `Boot` starts the watch and its summary line says so |
 | `TestDefaultKeyManager_CurrentDuringRotation` | `crypto/key_manager_test.go` | the key and the version `Current` returns agree while rotations run; with `-race`, no unlocked read |
 | `TestDefaultKeyManager_UpdateThatChangesNothing` | same | an update that changes nothing is neither logged nor audited |
+| `TestDefaultKeyManager_OnRotation` | same | the functions run in order after a rotation, with the added versions and the current one, and can read the key manager; a rollback adds none; an update that changes nothing or is refused calls none; each function gets its own copy |
 | `TestDefaultKeyManager_RefusesANewSecretForAHeldVersion` | same | an update that changes a held version's secret is refused whole, with an Error line that does not carry the secret, also when it adds a version or moves the current one |
 | `TestNewDefaultKeyManager_SecretFloor` | same | a secret under the floor is refused, at 32 by default and at a raised floor; an empty secret is refused as empty; a floor under 32, negative included, is a configuration error, and the source is not loaded |
 | `TestNewDefaultKeyManager_ReportsTheSourcesError` | same | a first load that fails is a configuration error that ends with the source's error, and wraps it |

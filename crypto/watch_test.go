@@ -41,6 +41,24 @@ func (p *watchProbe) Watch(ctx context.Context, _ func(map[int]string, int)) err
 	return nil
 }
 
+// A rotation that the source's watch reports reaches the functions given to
+// OnRotation, through the key manager's Watch, before the watch takes the
+// next update.
+func TestKeyManagerWatchReportsARotation(t *testing.T) {
+	km, src := newKeys(t, map[int]string{1: secretV1}, 1)
+	type call struct {
+		added   []int
+		current int
+	}
+	var calls []call
+	km.OnRotation(func(added []int, current int) { calls = append(calls, call{added, current}) })
+
+	rotateToV2(src)
+	assert.Equal(t, []call{{[]int{2}, 2}}, calls)
+	src.rotate(map[int]string{1: secretV1, 2: secretV2}, 1)
+	assert.Equal(t, []call{{[]int{2}, 2}, {nil, 1}}, calls, "a rollback adds no version")
+}
+
 // The constructor loads the source and starts nothing. Watch runs the
 // source's Watch and blocks while it runs. It returns nil once its context is
 // done, and the source's Watch has returned by then.

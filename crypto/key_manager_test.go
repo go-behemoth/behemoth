@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"testing"
+	"time"
 
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -441,6 +443,73 @@ func TestDefaultKeyManager_RefusesANewSecretForAHeldVersion(t *testing.T) {
 
 	km.applyUpdate(createTestSecrets(1, 2, 3), 3)
 	assert.Equal(t, 3, km.CurrentVersion(), "an update that only adds a version is applied")
+}
+
+// OnRotation's functions run after each rotation that is applied, in the
+// order they were given, with the versions it added in ascending order and
+// the current version. They see the rotation in place, and can read the key
+// manager, which holds no lock while they run. Each gets its own copy of the
+// added versions. An update that changes nothing, or that is refused, calls
+// none.
+func TestDefaultKeyManager_OnRotation(t *testing.T) {
+	held := createTestSecrets(1, 2)
+	km, err := NewDefaultKeyManager(t.Context(), KeyManagerConfig{}, StaticSecretSource{Secrets: held, Current: 2}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type call struct {
+		name     string
+		added    []int
+		current  int
+		seen     int   // km.CurrentVersion() in the call
+		versions []int // km.Versions() in the call
+	}
+	var calls []call
+	listen := func(name string) func([]int, int) {
+		return func(added []int, current int) {
+			calls = append(calls, call{name, slices.Clone(added), current, km.CurrentVersion(), km.Versions()})
+			for i := range added {
+				added[i] = -1 // the next function's copy keeps its values
+			}
+		}
+	}
+	km.OnRotation(listen("first"))
+	km.OnRotation(nil)
+	km.OnRotation(listen("second"))
+
+	apply := func(secrets map[int]string, current int) {
+		t.Helper()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			km.applyUpdate(secrets, current)
+		}()
+		select {
+		case <-done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("applyUpdate did not return: a function ran under the lock")
+		}
+	}
+	three := createTestSecrets(1, 2, 3)
+	// Nothing changes.
+	apply(held, 2)
+	// Version 3 is added, then the current version moves back to 1.
+	apply(three, 3)
+	apply(three, 1)
+	// Refused: version 1 gets another secret, then one that isn't hex.
+	apply(map[int]string{1: createTestSecrets(7)[7], 2: three[2], 3: three[3]}, 3)
+	apply(map[int]string{1: three[1], 6: "not hex"}, 6)
+	// Versions 4 and 5 are added.
+	apply(createTestSecrets(1, 2, 3, 4, 5), 5)
+
+	assert.Equal(t, []call{
+		{"first", []int{3}, 3, 3, []int{1, 2, 3}},
+		{"second", []int{3}, 3, 3, []int{1, 2, 3}},
+		{"first", nil, 1, 1, []int{1, 2, 3}},
+		{"second", nil, 1, 1, []int{1, 2, 3}},
+		{"first", []int{4, 5}, 5, 5, []int{1, 2, 3, 4, 5}},
+		{"second", []int{4, 5}, 5, 5, []int{1, 2, 3, 4, 5}},
+	}, calls)
 }
 
 // Benchmark tests

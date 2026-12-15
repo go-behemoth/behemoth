@@ -88,6 +88,15 @@ type KeyManager interface {
 
 	// RemoveVersion removes a key version.
 	RemoveVersion(version int) error
+
+	// OnRotation registers fn, which the manager calls after each rotation
+	// it applies, with the versions the rotation added, in ascending order,
+	// and the current version after it. A rotation that only moves the
+	// current version, such as a rollback, adds none. An update that
+	// changes nothing, or that the manager refuses, is no rotation. A
+	// manager whose versions never change never calls fn. The engine
+	// records the versions through it (ADR-0016).
+	OnRotation(fn func(added []int, current int))
 }
 
 // PasswordHasher hashes passwords and checks them against stored hashes.

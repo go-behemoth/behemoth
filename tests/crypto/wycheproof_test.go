@@ -130,6 +130,7 @@ func (k oneKey) GetByVersion(crypto.KeyPurpose, int) ([]byte, error) { return k.
 func (k oneKey) CurrentVersion() int                                 { return 1 }
 func (k oneKey) Versions() []int                                     { return []int{1} }
 func (k oneKey) RemoveVersion(int) error                             { return nil }
+func (k oneKey) OnRotation(func([]int, int))                         {}
 
 // oneNonce is a Randomizer whose random bytes are nonce.
 type oneNonce struct{ nonce []byte }
