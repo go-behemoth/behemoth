@@ -33,7 +33,7 @@ What each one is for:
 - **`tokens`**: the verification table. It is generic by `Kind` (email verification, password reset, magic link, API key), so there is no separate `verifications` table. The token manager takes its times from `Store.Now`, for the reason given for `sessions`. A kind with no TTL is stored with a NULL `expires_at`: a zero time would match every "expired before" comparison, so the purge would remove a live API key, and MySQL refuses the zero date its driver sends for it. `Store.PurgeExpiredTokens` removes the rows that expired before its cutoff through `idx_tokens_expires_at`, and the rows with no expiry once they are consumed or revoked.
 - **`rate_limits`**: fixed-window counters, used only when rate limiting has no key-value store to count in.
 - **`reserved_values`**: a value of a unique `users` column kept for the user who gave it up, until an expiry. One row per `(column_name, column_value)`. The email change flow keeps the old address there while its revert link works ([`../plugins/emailverification.md`](../plugins/emailverification.md)). The store does not check it on every write: the plugin that reserves a column's values refuses them from its data handlers with `Store.CheckReservedValue`, which answers the column's taken conflict. The table is generic over the column so that the username plugin can reserve released usernames the same way (`docs/ongoing.md`, L8).
-- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. A version without it may still have values that depend on it, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds. `[Not built]` `RetireVersion`, which will mark a version retired, doesn't exist yet. See [Secret versions](#secret-versions).
+- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. A version without it may still have values that depend on it, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds, and records them again after each rotation. `[Not built]` `RetireVersion`, which will mark a version retired, doesn't exist yet. See [Secret versions](#secret-versions).
 
 `sessions`, `accounts`, and `reserved_values` each declare a cascading foreign key to `users`, so deleting a user removes them.
 
@@ -272,6 +272,27 @@ A missing table fails `Boot` with a configuration error that names the table, as
 `[Reminder]` From this version on, an upgrade applies the migration that creates `secret_versions` before the new version starts. Replicas of the version before don't read the table.
 
 `tests/engine/secret_versions_test.go` covers it: `TestBootRecordsTheVersionsItHolds` (a restart keeps the rows and their marks, and adds the new versions), `TestBootUnretiresTheCurrentVersion`, `TestBootNeedsTheSecretVersionsTable` (the error, and `SkipSecretVersions` over the same database), and `TestFailedBootRecordsNoVersion`.
+
+### Recording on each rotation
+
+Unless `PreparedApp.SkipSecretVersions` is set, `Boot` gives `KeyManager.OnRotation` the function `recordOnRotation` returns (`engine/secret_versions.go`). It does so right after the recording at `Boot`, before the watch starts, so that no rotation goes unrecorded. After each rotation the key manager applies, the function:
+
+1. Calls `RecordSecretVersions` with every version the key manager holds, so a version whose earlier write failed gets its row at the next rotation.
+2. Removes the retired mark of the current version through `unretireCurrentVersion`, which the recording at `Boot` uses too. A rollback to a retired version gets its mark removed and a Warn line.
+
+The function runs on the watch's goroutine, with the instance's context, so `Instance.Close` cancels a write to a database that doesn't answer. It has no timeout of its own. While it waits, the next rotation waits too. Signing and verifying don't, since the key manager has released its lock.
+
+A failed write can't fail the rotation, which is already in place. It logs an Error line with the versions, the added ones, and the current one. A failed removal of the mark logs another. The next write records the versions held then, whether it comes at a rotation or at a start. The lines come from the `crypto` component, next to the key manager's `secret rotation applied`. Without a logger in `BootConfig.Telemetry` they are dropped, like the key manager's own.
+
+Tests in the same file:
+
+| Test | What it checks |
+| --- | --- |
+| `TestRotationRecordsTheVersions` | a version added while the process runs gets its row |
+| `TestRotationUnretiresTheCurrentVersion` | a rollback to a retired version removes its mark with a Warn line, and another retired version keeps its mark |
+| `TestRotationRecordsWhatAFailedWriteMissed` | with the table dropped, the rotation stays in place and two Error lines are logged; with the table back, the next rotation records every version held |
+| `TestSkippedTableRecordsNoRotation` | with `SkipSecretVersions`, a rotation writes nothing |
+| `TestCloseCutsARotationWriteShort` | `Close` returns while a write to the table hangs |
 
 ## Moving `password_hash` from `users` to `accounts`
 

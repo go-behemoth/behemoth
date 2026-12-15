@@ -596,6 +596,10 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, bootLog); err != nil {
 			return nil, err
 		}
+		// Before the watch starts, so that no rotation goes unrecorded. Its
+		// lines name the crypto component, next to the key manager's line
+		// about the rotation.
+		cryptoSuite.Keys.OnRotation(recordOnRotation(runCtx, ac.Store, cryptoSuite.Keys, tel.Named("crypto").Logger))
 	}
 
 	watchable := cryptoSuite.Watchable()

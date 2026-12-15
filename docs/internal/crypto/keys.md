@@ -50,7 +50,7 @@ A source that implements `WatchableSecretSource` reports new secrets to the key 
 2. Refuses an update that gives a version it holds another secret, whatever else the update holds. It is logged at Error like an invalid update, and nothing of it is applied. See *A version's secret never changes*.
 3. Ignores an update that changes nothing: the same current version, and no version it lacks. A polling watcher reports every load, so this is what keeps a poll from counting as a rotation.
 4. Adds the new versions, sets the current version, logs `secret rotation applied` at Info, and records a `crypto.secret.rotated` audit event.
-5. Releases its lock, then calls each function given to `OnRotation`, in the order given, with the versions the update added and the current version.
+5. Releases its lock, then calls each function given to `OnRotation`, in the order given, with the versions the update added and the current version. `Boot` gives it one that records the versions in `secret_versions` ([Recording on each rotation](../models/models.md#recording-on-each-rotation)).
 
 An update never removes a version: what was signed or sealed under an old version stays readable. `RemoveVersion` removes one explicitly, and refuses the current one.
 
