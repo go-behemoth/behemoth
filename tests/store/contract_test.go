@@ -254,6 +254,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("VerificationCodes", func(t *testing.T) { verificationCodesContract(t, st) })
 			t.Run("ReservedValues", func(t *testing.T) { reservedValuesContract(t, st) })
 			t.Run("SecretVersionsTable", func(t *testing.T) { secretVersionsTableContract(t, db) })
+			t.Run("SecretVersions", func(t *testing.T) { secretVersionsContract(t, db, resolver) })
 			t.Run("UniqueKeys", func(t *testing.T) { uniqueKeysContract(t, st, db, resolver) })
 			t.Run("Purge", func(t *testing.T) { purgeContract(t, st, db, resolver) })
 			t.Run("MatchOperators", func(t *testing.T) { matchOperatorsContract(t, st, db) })

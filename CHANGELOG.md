@@ -97,7 +97,7 @@ Tags are never moved or deleted after they are pushed.
 - `core.HashedValuesPlugin`, for a plugin that keeps hashes made with the key of a version: `CountHashed` counts them, and `DropHashed` removes them. The two-factor plugin implements it for the recovery codes that aren't used, and the email and password plugin for the password hashes, which it drops with their credential accounts.
 - `store.WithSealPurposes` and `store.OwnSealPurposes`, `store.VersionCount`, and `Store.CountCredentialAccountsWithHash` and `Store.DeleteCredentialAccountsWithHash`.
 - `crypto.KeyVersionMarker`, which `crypto.Argon2idHasher` implements: `KeyVersionMark` returns the text that names a key version in a hash.
-- A core table, `secret_versions` (`models.SecretVersion`), which will record each version of the master secret the application held, and when it retired. `engine.CoreDeclareSecretVersions` declares it, and `PrepareConfig.SkipSecretVersions` leaves it out of the schema. Nothing writes it yet.
+- A core table, `secret_versions` (`models.SecretVersion`), which will record each version of the master secret the application held, and when it retired. `engine.CoreDeclareSecretVersions` declares it, and `PrepareConfig.SkipSecretVersions` leaves it out of the schema. `Store.RecordSecretVersions`, `ListSecretVersions`, `MarkSecretVersionRetired`, and `ClearSecretVersionRetired` read and write it. Nothing calls them yet.
 
 ### Changed
 

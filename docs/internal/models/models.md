@@ -23,7 +23,7 @@ The rate limiter that writes `rate_limits` is described in [`../ratelimit/rate_l
 | `tokens` | `models.Token` | `models/token.go` | yes | `store/tokens.go` |
 | `rate_limits` | `models.RateLimit` | `models/rate_limit.go` | yes | `store/rate_limits.go` |
 | `reserved_values` | `models.ReservedValue` | `models/reserved_value.go` | yes | `store/reserved_values.go` |
-| `secret_versions` | `models.SecretVersion` | `models/secret_version.go` | unless `PrepareConfig.SkipSecretVersions` is set | none yet |
+| `secret_versions` | `models.SecretVersion` | `models/secret_version.go` | unless `PrepareConfig.SkipSecretVersions` is set | `store/secret_versions.go` |
 
 What each one is for:
 
@@ -33,7 +33,7 @@ What each one is for:
 - **`tokens`**: the verification table. It is generic by `Kind` (email verification, password reset, magic link, API key), so there is no separate `verifications` table. The token manager takes its times from `Store.Now`, for the reason given for `sessions`. A kind with no TTL is stored with a NULL `expires_at`: a zero time would match every "expired before" comparison, so the purge would remove a live API key, and MySQL refuses the zero date its driver sends for it. `Store.PurgeExpiredTokens` removes the rows that expired before its cutoff through `idx_tokens_expires_at`, and the rows with no expiry once they are consumed or revoked.
 - **`rate_limits`**: fixed-window counters, used only when rate limiting has no key-value store to count in.
 - **`reserved_values`**: a value of a unique `users` column kept for the user who gave it up, until an expiry. One row per `(column_name, column_value)`. The email change flow keeps the old address there while its revert link works ([`../plugins/emailverification.md`](../plugins/emailverification.md)). The store does not check it on every write: the plugin that reserves a column's values refuses them from its data handlers with `Store.CheckReservedValue`, which answers the column's taken conflict. The table is generic over the column so that the username plugin can reserve released usernames the same way (`docs/ongoing.md`, L8).
-- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. A version without it may still have values that depend on it, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `[Not built]` Nothing writes the table yet. `Boot` will record each version the key manager holds, and `RetireVersion` will mark a version retired.
+- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. A version without it may still have values that depend on it, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `[Not built]` Nothing calls its store operations yet. `Boot` will record each version the key manager holds, and `RetireVersion` will mark a version retired. See [Secret versions](#secret-versions).
 
 `sessions`, `accounts`, and `reserved_values` each declare a cascading foreign key to `users`, so deleting a user removes them.
 
@@ -240,6 +240,23 @@ These limits apply:
 - **A sealed value can be rolled back.** The binding stops a value from moving between owners and purposes, not an older value of the same owner from being written back. Someone with write access to the table could restore an account's earlier token.
 
 ---
+
+## Secret versions
+
+`store/secret_versions.go` has four operations on `secret_versions`. The table fires no data hooks, so the writes are plain.
+
+| Operation | What it does |
+| --- | --- |
+| `RecordSecretVersions(ctx, versions)` | Writes a row, recorded at the store's time, for each version that has none. A row that exists stays as it is, retired or not. |
+| `ListSecretVersions(ctx)` | Returns every row, in the order of the versions. |
+| `MarkSecretVersionRetired(ctx, version)` | Sets `retired_at`, guarded on it being null, so a second call keeps the first mark. A version without a row is a NotFound error. |
+| `ClearSecretVersionRetired(ctx, version)` | Sets `retired_at` back to null, guarded on it being set, and reports whether it was. A version that isn't retired, or has no row, changes nothing. |
+
+Each one refuses a version under 1 with a validation error before it writes anything, as `ResealColumn` does. The file and environment sources number versions from 1.
+
+`RecordSecretVersions` reads the rows, then creates the ones that are missing. Another process can create the same row in between, since several replicas record their versions at each start. The create then fails with a duplicate key, which the store ignores, and the other process's row stays. Called inside a transaction, that duplicate would abort the transaction on PostgreSQL, so `Boot` will call it outside one.
+
+`secretVersionsContract` in `tests/store/secret_versions_contract_test.go` covers the operations on all 13 backends of `TestStoreContract`. A database wrapper (`firstWriter`) writes each row just before the store does, so the duplicate path runs every time. `secretVersionsTableContract` in the same file checks the table as a migration creates it.
 
 ## Moving `password_hash` from `users` to `accounts`
 

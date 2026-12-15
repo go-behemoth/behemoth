@@ -184,7 +184,7 @@ A reservation behaves as follows:
 
 ## Secret versions
 
-`secret_versions` will record each version of the master secret that the application held, and when the version retired. Values sealed, hashed, or signed under a version that hasn't retired may still depend on it. This version of Behemoth declares the table and doesn't write it yet. Don't write it from a plugin.
+`secret_versions` will record each version of the master secret that the application held, and when the version retired. Values sealed, hashed, or signed under a version that hasn't retired may still depend on it. This version of Behemoth declares the table and doesn't write it yet. Don't write it from a plugin. To read it, use `Store.ListSecretVersions`, which returns the rows in the order of the versions.
 
 The table is on by default. To leave it out of the schema, set `PrepareConfig.SkipSecretVersions`, and the migrations you generate then create no such table.
 

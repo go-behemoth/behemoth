@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"sync"
 	"testing"
 	"time"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/models"
+	"github.com/go-behemoth/behemoth/store"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -54,4 +56,160 @@ func secretVersionsTableContract(t *testing.T, db behemoth.Database) {
 		versions = append(versions, m.(*models.SecretVersion).Version)
 	}
 	assert.Equal(t, []int{1, 10}, versions, "in the order of the numbers")
+}
+
+// The store's operations on secret_versions. RecordSecretVersions writes a
+// row for each version that has none, and keeps every row it finds, one
+// that another process wrote first included. MarkSecretVersionRetired keeps
+// the first mark, and ClearSecretVersionRetired reports whether it removed
+// one. A version under 1 is refused before anything is written.
+func secretVersionsContract(t *testing.T, db behemoth.Database, resolver behemoth.SchemaResolver) {
+	ctx := context.Background()
+	t0 := time.Now().UTC().Truncate(time.Second)
+	now := t0
+	newStore := func(db behemoth.Database) *store.Store {
+		return store.New(db, store.WithSchema(resolver), store.WithClock(func() time.Time { return now }))
+	}
+	st := newStore(db)
+	fresh := func(t *testing.T) {
+		t.Helper()
+		require.NoError(t, db.DeleteAll(ctx, &models.SecretVersion{}))
+		now = t0
+	}
+	rows := func(t *testing.T) map[int]*models.SecretVersion {
+		t.Helper()
+		list, err := st.ListSecretVersions(ctx)
+		require.NoError(t, err)
+		byVersion := map[int]*models.SecretVersion{}
+		var order []int
+		for _, row := range list {
+			byVersion[row.Version] = row
+			order = append(order, row.Version)
+		}
+		assert.IsIncreasing(t, order, "in the order of the versions")
+		return byVersion
+	}
+	recordedAt := func(t *testing.T, row *models.SecretVersion, want time.Time) {
+		t.Helper()
+		require.NotNil(t, row)
+		assert.True(t, row.RecordedAt.Equal(want), "version %d recorded at %v, want %v", row.Version, row.RecordedAt, want)
+	}
+	retiredAt := func(t *testing.T, row *models.SecretVersion, want *time.Time) {
+		t.Helper()
+		require.NotNil(t, row)
+		if want == nil {
+			assert.Nil(t, row.RetiredAt, "version %d", row.Version)
+			return
+		}
+		require.NotNil(t, row.RetiredAt, "version %d", row.Version)
+		assert.True(t, row.RetiredAt.Equal(*want), "version %d retired at %v, want %v", row.Version, *row.RetiredAt, *want)
+	}
+
+	t.Run("RecordsTheVersionsWithoutARow", func(t *testing.T) {
+		fresh(t)
+		assert.Empty(t, rows(t))
+		require.NoError(t, st.RecordSecretVersions(ctx, []int{3, 1, 3}))
+		got := rows(t)
+		assert.Len(t, got, 2)
+		recordedAt(t, got[1], t0)
+		recordedAt(t, got[3], t0)
+		retiredAt(t, got[1], nil)
+
+		now = t0.Add(time.Hour)
+		require.NoError(t, st.RecordSecretVersions(ctx, []int{1, 2}))
+		require.NoError(t, st.RecordSecretVersions(ctx, nil))
+		got = rows(t)
+		assert.Len(t, got, 3)
+		recordedAt(t, got[1], t0) // kept
+		recordedAt(t, got[2], now)
+		recordedAt(t, got[3], t0)
+	})
+
+	t.Run("KeepsARowAnotherProcessWroteFirst", func(t *testing.T) {
+		fresh(t)
+		theirs := t0.Add(-time.Minute)
+		require.NoError(t, newStore(firstWriter{db, theirs}).RecordSecretVersions(ctx, []int{4, 5}))
+		got := rows(t)
+		assert.Len(t, got, 2)
+		recordedAt(t, got[4], theirs)
+		recordedAt(t, got[5], theirs)
+	})
+
+	t.Run("ManyProcessesAtOnce", func(t *testing.T) {
+		fresh(t)
+		const processes = 6
+		errors := make(chan error, processes)
+		var wg sync.WaitGroup
+		for range processes {
+			wg.Go(func() { errors <- st.RecordSecretVersions(ctx, []int{1, 2, 3}) })
+		}
+		wg.Wait()
+		close(errors)
+		for err := range errors {
+			assert.NoError(t, err)
+		}
+		assert.Len(t, rows(t), 3)
+	})
+
+	t.Run("MarksAndClearsARetiredVersion", func(t *testing.T) {
+		fresh(t)
+		require.NoError(t, st.RecordSecretVersions(ctx, []int{1, 2}))
+		t1 := t0.Add(time.Hour)
+		now = t1
+		require.NoError(t, st.MarkSecretVersionRetired(ctx, 1))
+		now = t0.Add(2 * time.Hour)
+		require.NoError(t, st.MarkSecretVersionRetired(ctx, 1), "a second mark")
+		require.NoError(t, st.RecordSecretVersions(ctx, []int{1}))
+		got := rows(t)
+		retiredAt(t, got[1], &t1) // the first mark stays, and recording keeps it
+		retiredAt(t, got[2], nil)
+
+		err := st.MarkSecretVersionRetired(ctx, 9)
+		assert.True(t, errs.IsNotFound(err), "a version without a row: %v", err)
+
+		for _, version := range []int{2, 9} {
+			cleared, err := st.ClearSecretVersionRetired(ctx, version)
+			require.NoError(t, err)
+			assert.False(t, cleared, "version %d has no mark", version)
+		}
+		cleared, err := st.ClearSecretVersionRetired(ctx, 1)
+		require.NoError(t, err)
+		assert.True(t, cleared)
+		retiredAt(t, rows(t)[1], nil)
+		cleared, err = st.ClearSecretVersionRetired(ctx, 1)
+		require.NoError(t, err)
+		assert.False(t, cleared, "cleared already")
+
+		t3 := t0.Add(3 * time.Hour)
+		now = t3
+		require.NoError(t, st.MarkSecretVersionRetired(ctx, 1))
+		retiredAt(t, rows(t)[1], &t3)
+	})
+
+	t.Run("RefusesAVersionUnder1", func(t *testing.T) {
+		fresh(t)
+		err := st.RecordSecretVersions(ctx, []int{4, 0})
+		assert.True(t, errs.IsValidationError(err), "%v", err)
+		assert.True(t, errs.IsValidationError(st.RecordSecretVersions(ctx, []int{-1})))
+		assert.Empty(t, rows(t), "nothing is written")
+		assert.True(t, errs.IsValidationError(st.MarkSecretVersionRetired(ctx, 0)))
+		_, err = st.ClearSecretVersionRetired(ctx, 0)
+		assert.True(t, errs.IsValidationError(err), "%v", err)
+	})
+}
+
+// firstWriter is a database on which another process writes each
+// secret_versions row, recorded at recordedAt, just before the store does.
+type firstWriter struct {
+	behemoth.Database
+	recordedAt time.Time
+}
+
+func (d firstWriter) Create(ctx context.Context, m behemoth.Model) error {
+	if v, ok := m.(*models.SecretVersion); ok {
+		if err := d.Database.Create(ctx, &models.SecretVersion{Version: v.Version, RecordedAt: d.recordedAt}); err != nil {
+			return err
+		}
+	}
+	return d.Database.Create(ctx, m)
 }
