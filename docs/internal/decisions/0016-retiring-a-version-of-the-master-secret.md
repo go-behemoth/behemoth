@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-14
-- **Affects:** `store` (`ResealColumn`, a purpose check in `Seal`), `core` (two optional plugin interfaces), `engine` (`Instance.Reseal`, `VersionUsage` and `RetireVersion`, checks in `Boot`, `PrepareConfig.SkipSecretVersions`), `models` (a `secret_versions` table), `crypto` (`KeyManager.OnRotation`, `NeedsRehash`, and `KeyVersionMarker`), `storage/adapters` (escaped match operators), `plugins/emailpassword` (a rehash at sign-in), `plugins/twofactor`, and `plugins/oauth`
+- **Affects:** `store` (`ResealColumn`, a purpose check in `Seal`), `core` (two optional plugin interfaces), `engine` (`Instance.Reseal`, `VersionUsage` and `RetireVersion`, checks in `Boot`, `PrepareConfig.SkipSecretVersions`), `models` (a `secret_versions` table), `crypto` (`KeyManager.OnRotation`, `NeedsRehash`, and `KeyVersionMarker`), `storage/adapters` (escaped match operators, and `MissingTable`), `plugins/emailpassword` (a rehash at sign-in), `plugins/twofactor`, and `plugins/oauth`
 
 ## Context and problem
 
@@ -180,9 +180,10 @@ After a match, sign-in hashes the password again when `NeedsRehash` reports it, 
 - Marks the version retired in `secret_versions`, and records an audit event, `crypto.secret.retired`, with the counts.
 - Leaves the key manager alone. The operator then removes the version from the source, and each replica drops it at its next start.
 
-`secret_versions` has a row per version: `version`, `recorded_at`, and `retired_at`, which stays null until the version retires.
+`secret_versions` has a row per version: `version`, `recorded_at`, and `retired_at`, which stays null until the version retires. Versions are numbered from 1. The key manager refuses a version under 1, at the first load and in an update, since the store refuses one in `secret_versions` and in `ResealColumn`.
 
-- `Boot` records each version the key manager holds. The key manager tells the engine about each rotation it applies through `KeyManager.OnRotation`, and the engine records the versions it adds. A row that another replica wrote first stays as it is.
+- `Boot` records each version the key manager holds. The key manager tells the engine about each rotation it applies through `KeyManager.OnRotation`, and the engine then records every version the key manager holds, the added ones among them, so that a version whose earlier write failed gets its row too. A failed write is logged at Error, and the rotation stays in place. A row that another replica wrote first stays as it is.
+- `Boot` fails with a configuration error when the table is missing. The error says to apply the migration that creates it, or to set `SkipSecretVersions`. A start that went on without the table would record nothing, and a later start would have nothing to check against. Every SQL adapter reports a missing table as `undefined_table`. The GORM and bun adapters run over the application's connection, whatever its driver, so they recognize one through `adapters.MissingTable`: by the SQLSTATE, by SQL Server's error number, or by the engine's text. MongoDB creates a collection at its first write, so it has no missing table.
 - `Boot` refuses to start when a recorded version that isn't retired is missing from the source. The error names the version, and says to restore it, or to retire it before removing it.
 - A retired version that becomes current again loses its mark, with a Warn line, because new values depend on it.
 
@@ -235,7 +236,8 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
   - A compromised version leaves through calls that routine retirements have already exercised.
   - Sign-in moves passwords to the current version, and to current hash parameters that are stronger than the stored ones.
 - **Costs and risks:**
-  - Core gets a new table, and every deployment that keeps it a migration.
+  - Core gets a new table, and every deployment that keeps it a migration. The migration has to be applied before the version that has the table starts, since `Boot` fails without it. A test or an application that creates its tables by hand has to create this one too, or set `SkipSecretVersions`.
+  - The key manager refuses a version under 1, so a `crypto.StaticSecretSource` with version 0 or a negative one fails `crypto.New`.
   - Dropping costs absent users their password and their unused recovery codes. Until they reset the password, sign-in answers them as it answers a wrong one, so the application has to tell them.
   - Nothing counts signed tokens, since they aren't stored. The operator waits out their lifetime.
   - The count misses a plugin that keeps keyed hashes without implementing `HashedValuesPlugin`. The purpose check covers sealed values only.
@@ -258,7 +260,7 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
   2. Escaping the value of `OpStartsWith`, `OpContains`, and `OpEndsWith` in every adapter: `LIKE` with `ESCAPE` on SQL, a quoted regular expression on MongoDB. Contract tests match values that hold `%`, `_`, `[`, and regular expression syntax. Step 4 counts password hashes with it.
   3. `Store.ResealColumn` and the store's reseal of provider tokens, with tests on every adapter: a refresh during the sweep, a run that resumes, two runs at once, and a value that doesn't open.
   4. The two plugin interfaces, `crypto.KeyVersionMarker`, the purpose check in `Store.Seal` and the two checks on the list at `Boot`, and the implementations in `twofactor`, `emailpassword`, and `oauth`.
-  5. `secret_versions` and its store methods, `KeyManager.OnRotation`, the recording at `Boot` and on each rotation, and `PrepareConfig.SkipSecretVersions`.
+  5. `secret_versions` and its store methods, `KeyManager.OnRotation`, the recording at `Boot` and on each rotation, `PrepareConfig.SkipSecretVersions`, `adapters.MissingTable` in the GORM and bun adapters, and the key manager's refusal of a version under 1.
   6. `Instance.Reseal`, `VersionUsage`, and `RetireVersion`, with their audit events. `RetireVersion` marks the version in the table of step 5.
   7. The check in `Boot`, and the Warn line for `SkipSecretVersions`. It comes after `RetireVersion`, since its error asks the operator to retire a version before removing it.
   8. Docs: *Retire a version* in `docs/api/secrets.md`, routine and compromised, in place of *Keep every version*; a page for plugin authors on the two interfaces; `keys.md`; `models.md`, whose note says that no sweep exists; `docs/internal/plugins/emailpassword.md`; `docs/internal/security/relaxed_settings.md`; and the CHANGELOG.
