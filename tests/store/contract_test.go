@@ -81,6 +81,7 @@ func coreSchemaWithForeignKeys(t *testing.T) ([]schema.Table, behemoth.SchemaRes
 	require.NoError(t, reg.Declare(&models.AuditLog{}, models.AuditLogTableSchema()))
 	require.NoError(t, reg.Declare(&models.VerificationCode{}, models.VerificationCodeTableSchema()))
 	require.NoError(t, reg.Declare(&models.ReservedValue{}, models.ReservedValueTableSchema()))
+	require.NoError(t, reg.Declare(&models.SecretVersion{}, models.SecretVersionTableSchema()))
 	tfa := twoFactorEnabled.Contribution(schema.Column{Type: schema.ColTypeBoolean, Default: false})
 	tfa.Owner = "two-factor"
 	require.NoError(t, reg.ExtendColumn(tfa))
@@ -96,7 +97,7 @@ func coreSchemaWithForeignKeys(t *testing.T) ([]schema.Table, behemoth.SchemaRes
 	resolver := migration.NewSchemaResolver()
 	resolver.Freeze(migration.BuildSchemaResolverTable(reg, migration.NewMigrationConfig(migration.MigrationConfig{})))
 	var tables []schema.Table
-	for _, name := range []string{models.UserTable, models.SessionTable, models.TokenTable, models.AccountTable, models.RateLimitTable, models.AuditLogTable, models.VerificationCodeTable, models.ReservedValueTable} {
+	for _, name := range []string{models.UserTable, models.SessionTable, models.TokenTable, models.AccountTable, models.RateLimitTable, models.AuditLogTable, models.VerificationCodeTable, models.ReservedValueTable, models.SecretVersionTable} {
 		t, _ := reg.Lookup(name)
 		tables = append(tables, t)
 	}
@@ -252,6 +253,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("AuditLog", func(t *testing.T) { auditLogContract(t, st) })
 			t.Run("VerificationCodes", func(t *testing.T) { verificationCodesContract(t, st) })
 			t.Run("ReservedValues", func(t *testing.T) { reservedValuesContract(t, st) })
+			t.Run("SecretVersionsTable", func(t *testing.T) { secretVersionsTableContract(t, db) })
 			t.Run("UniqueKeys", func(t *testing.T) { uniqueKeysContract(t, st, db, resolver) })
 			t.Run("Purge", func(t *testing.T) { purgeContract(t, st, db, resolver) })
 			t.Run("MatchOperators", func(t *testing.T) { matchOperatorsContract(t, st, db) })

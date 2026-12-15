@@ -62,6 +62,13 @@ type PrepareConfig struct {
 	// generated migration, recorded there by Name; names are therefore
 	// permanent and must never be reused.
 	Migrations []migration.CustomMigration
+
+	// SkipSecretVersions turns off the secret_versions table, which records
+	// each version of the master secret the application held, and whether
+	// it retired (ADR-0016). With it set, Prepare declares no such table, so
+	// migrations create none. Leave it false unless the application never
+	// retires a version.
+	SkipSecretVersions bool
 }
 
 // Owner names that are not plugins. coreOwner owns what behemoth itself
@@ -95,6 +102,9 @@ type PreparedApp struct {
 	Resolver    behemoth.SchemaResolver
 	Migration   migration.MigrationConfig
 	Custom      []migration.CustomMigration
+	// SkipSecretVersions is PrepareConfig.SkipSecretVersions: when it is
+	// true, the schema has no secret_versions table.
+	SkipSecretVersions bool
 
 	plugins []core.Plugin // kept so Boot runs exactly the set that was prepared
 }
@@ -144,6 +154,11 @@ func Prepare(plugins []core.Plugin, cfg PrepareConfig) (*PreparedApp, error) {
 	}
 	if err := CoreDeclareSchema(coreIC); err != nil {
 		return nil, err
+	}
+	if !cfg.SkipSecretVersions {
+		if err := CoreDeclareSecretVersions(coreIC); err != nil {
+			return nil, err
+		}
 	}
 
 	// Declare phase: every plugin, in dependency order
@@ -201,6 +216,8 @@ func Prepare(plugins []core.Plugin, cfg PrepareConfig) (*PreparedApp, error) {
 		Migration:   migrationCfg,
 		Custom:      cfg.Migrations,
 		plugins:     plugins,
+
+		SkipSecretVersions: cfg.SkipSecretVersions,
 	}, nil
 }
 
@@ -1116,6 +1133,15 @@ func CoreDeclareSchema(ic *core.PluginInitContext) error {
 		}
 	}
 	return nil
+}
+
+// CoreDeclareSecretVersions declares secret_versions, core's table of the
+// versions of the master secret, under owner "core". Prepare calls it after
+// CoreDeclareSchema, unless PrepareConfig.SkipSecretVersions is set, which
+// is why the table isn't in CoreDeclareSchema's list. Like a table added
+// there, it changes the name of an application's first migration.
+func CoreDeclareSecretVersions(ic *core.PluginInitContext) error {
+	return ic.Schemas.Declare(&models.SecretVersion{}, models.SecretVersionTableSchema())
 }
 
 // CoreDeclarePermissions declares the permissions core's own flows require:

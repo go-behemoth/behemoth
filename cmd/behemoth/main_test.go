@@ -348,9 +348,9 @@ func (empty) Introspect(context.Context, string) (migration.IntrospectedTable, e
 	}
 	// Written by the application's process, in the directory the launcher ran in.
 	// The name counts core's tables beyond the first: update it when
-	// CoreDeclareSchema gains or loses a table (docs/internal/models/models.md,
-	// "Declaration").
-	const migrationName = "0001_create_accounts_and_7_more.json"
+	// CoreDeclareSchema or CoreDeclareSecretVersions gains or loses a table
+	// (docs/internal/models/models.md, "Declaration").
+	const migrationName = "0001_create_accounts_and_8_more.json"
 	if _, err := os.Stat(filepath.Join(module, "migrations", migrationName)); err != nil {
 		written, _ := filepath.Glob(filepath.Join(module, "migrations", "*.json"))
 		t.Errorf("the migration was not written: %v\nwritten: %v\nIf a core table was added or removed, update migrationName.", err, written)

@@ -59,7 +59,7 @@ The migrations are in a Docker volume, not in the `migrations` folder on your ma
 
 ```bash
 docker compose run --rm --entrypoint ls migrate migrations
-docker compose run --rm --entrypoint cat migrate migrations/0001_create_accounts_and_8_more.sql
+docker compose run --rm --entrypoint cat migrate migrations/0001_create_accounts_and_9_more.sql
 ```
 
 ## Run it without Docker
@@ -71,7 +71,7 @@ go install ./cmd/behemoth     # the launcher, once, from the repository root
 cd examples/cli
 behemoth generate             # show the first migration
 behemoth generate -confirm    # write it to ./migrations
-psql "$DATABASE_URL" -f migrations/0001_create_accounts_and_8_more.sql
+psql "$DATABASE_URL" -f migrations/0001_create_accounts_and_9_more.sql
 go run .                      # the server, on :8080
 ```
 

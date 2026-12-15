@@ -182,6 +182,12 @@ A reservation behaves as follows:
 - **An expired reservation refuses nothing**, and its row stays until a purge removes it. See [Remove old rows](#remove-old-rows).
 - **The table is new in core.** Generate and apply a migration before you deploy a version that has it, whether or not you use the email change flow, because deleting a user clears the user's reservations from it.
 
+## Secret versions
+
+`secret_versions` will record each version of the master secret that the application held, and when the version retired. Values sealed, hashed, or signed under a version that hasn't retired may still depend on it. This version of Behemoth declares the table and doesn't write it yet. Don't write it from a plugin.
+
+The table is on by default. To leave it out of the schema, set `PrepareConfig.SkipSecretVersions`, and the migrations you generate then create no such table.
+
 ## Remove old rows
 
 Some rows stay after they stop being of use: sessions that expired or were revoked, tokens that expired or were used, rate-limit windows that passed, expired one-time codes and reservations, and old audit events. Behemoth removes none of them by itself. Call `Store.Purge` from a scheduled job:

@@ -23,6 +23,7 @@ func TestDeclaredTablesMatchModels(t *testing.T) {
 		{RateLimitTableSchema(), &RateLimit{}, rateLimitColumns},
 		{AuditLogTableSchema(), &AuditLog{}, auditLogColumns},
 		{ReservedValueTableSchema(), &ReservedValue{}, reservedValueColumns},
+		{SecretVersionTableSchema(), &SecretVersion{}, secretVersionColumns},
 	} {
 		if tc.table.Name != tc.model.SchemaName() {
 			t.Errorf("table %q declared for model %q", tc.table.Name, tc.model.SchemaName())

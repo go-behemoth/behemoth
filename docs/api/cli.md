@@ -94,7 +94,7 @@ The command resolves a relative `FolderPath` such as `"migrations"` against the 
 $ behemoth generate
 Migration 0001 ready (not yet written). Re-run with --confirm to write it to migrations.
 
-0001, 30 operation(s):
+0001, 31 operation(s):
   create table accounts
   add index idx_accounts_user_id on accounts
   add index uq_accounts_provider_account on accounts
@@ -110,8 +110,8 @@ Without `-confirm`, the command writes nothing except the draft file described b
 
 | File | Holds |
 | --- | --- |
-| `0001_create_accounts_and_8_more.json` | The migration as Behemoth records it. Keep it in the folder, because the next migration's number comes from it. |
-| `0001_create_accounts_and_8_more.sql` | The same migration as a script for your database. Apply this one with your own tool, such as `psql`. |
+| `0001_create_accounts_and_9_more.json` | The migration as Behemoth records it. Keep it in the folder, because the next migration's number comes from it. |
+| `0001_create_accounts_and_9_more.sql` | The same migration as a script for your database. Apply this one with your own tool, such as `psql`. |
 
 The name after the number says what the migration does. Behemoth derives it from the schema operations:
 
@@ -119,7 +119,7 @@ The name after the number says what the migration does. Behemoth derives it from
 | --- | --- |
 | One operation | `0002_add_column_users_plan` |
 | Several operations on one table | `0003_alter_notes` |
-| New tables only | `0001_create_users_sessions_tokens`, or `0001_create_accounts_and_8_more` beyond three |
+| New tables only | `0001_create_users_sessions_tokens`, or `0001_create_accounts_and_9_more` beyond three |
 | Changes across tables | `0004_update_notes_users` |
 
 Only the number identifies a migration. You can't choose the name.
@@ -379,7 +379,7 @@ With GORM or Bun, take the `*sql.DB` your ORM holds and build the backend of the
 A MySQL script holds several statements. The `mysql` client runs them all in one call:
 
 ```bash
-mysql --host=127.0.0.1 --user=root --password behemoth < migrations/0001_create_accounts_and_8_more.sql
+mysql --host=127.0.0.1 --user=root --password behemoth < migrations/0001_create_accounts_and_9_more.sql
 ```
 
 From Go, `github.com/go-sql-driver/mysql` runs a script in one `Exec` only when the DSN has `multiStatements=true`. That setting lets one call run several statements, so leave it off the connection your application's queries use, and set it only on the one that applies migrations.
