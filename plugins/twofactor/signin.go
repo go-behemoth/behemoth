@@ -289,8 +289,8 @@ func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*core.SignInRes
 	}); err != nil {
 		return nil, core.FailIfRejected(d, hctx, HookVerifyFailed, err, core.FailureReason{SubjectType: models.UserTable, SubjectID: userID})
 	}
-	refuse := func(code string, answer error) (*core.SignInResult, error) {
-		if err := p.failed(hctx, HookVerifyFailed, code, nil, userID); err != nil {
+	refuse := func(code string, cause, answer error) (*core.SignInResult, error) {
+		if err := p.failed(hctx, HookVerifyFailed, code, cause, userID); err != nil {
 			return nil, err
 		}
 		return nil, answer
@@ -305,7 +305,7 @@ func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*core.SignInRes
 		return nil, err
 	}
 	if !slices.Contains(usable, method) {
-		return refuse("method_unavailable", errMethodUnavailable(op))
+		return refuse("method_unavailable", nil, errMethodUnavailable(op))
 	}
 	if method != MethodRecoveryCode {
 		locked, err := p.locked(hctx.Ctx, userID)
@@ -313,10 +313,10 @@ func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*core.SignInRes
 			return nil, err
 		}
 		if locked {
-			return refuse("locked", errLocked(op))
+			return refuse("locked", nil, errLocked(op))
 		}
 	}
-	passed, err := p.spend(hctx.Ctx, session, method, req.Code)
+	passed, cause, err := p.spend(hctx.Ctx, session, method, req.Code)
 	if err != nil {
 		return nil, err
 	}
@@ -324,7 +324,7 @@ func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*core.SignInRes
 		if err := p.countFailure(hctx.Ctx, userID); err != nil {
 			return nil, err
 		}
-		return refuse("invalid_code", errInvalidCode(op))
+		return refuse("invalid_code", cause, errInvalidCode(op))
 	}
 
 	promoted, rawToken, err := p.ac.SessionManager.Promote(hctx.Ctx, session.ID, string(method))
@@ -347,23 +347,26 @@ func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*core.SignInRes
 
 // spend checks code for method and, when it passes, spends it, so that it
 // finishes one sign-in at most. It reports false for a code that does not
-// pass.
-func (p *Plugin) spend(ctx context.Context, session identity.SessionRef, method Method, code string) (bool, error) {
+// pass. cause is set when a recovery code matched none of the user's codes
+// and some of them couldn't be checked, because they were made under a
+// version the key manager no longer holds. It is the key manager's error,
+// and the failure event records it.
+func (p *Plugin) spend(ctx context.Context, session identity.SessionRef, method Method, code string) (passed bool, cause, err error) {
 	db := p.ac.Store.DB()
 	now := p.ac.Store.Now()
 	switch method {
 	case MethodTOTP:
 		row, err := methodOf(ctx, db, session.UserID, MethodTOTP)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		secret, err := p.openSecret(row.Secret, session.UserID)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		step, ok := totp.Check(secret, code, now)
 		if !ok {
-			return false, nil
+			return false, nil, nil
 		}
 		// The step is recorded only while it is later than the last one that
 		// passed, in the write itself: a code works once, and of two
@@ -373,28 +376,33 @@ func (p *Plugin) spend(ctx context.Context, session identity.SessionRef, method 
 			{Field: colLastStep, Operator: clause.OpLessThan, Value: step},
 		}}, behemoth.M{colLastStep: step, colUpdatedAt: now})
 		if errs.IsNotFound(err) {
-			return false, nil
+			return false, nil, nil
 		}
-		return err == nil, err
+		return err == nil, nil, err
 
 	case MethodRecoveryCode:
 		found, err := db.FindMany(ctx, &recoveryCodeRow{}, unusedCodes(session.UserID), nil)
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		var match *recoveryCodeRow
+		var unheld error
 		for _, f := range found {
 			row := f.(*recoveryCodeRow)
 			ok, err := p.ac.Crypto.Secrets.Verify(recoveryHashed(session.UserID, code), row.CodeHash, row.KeyVersion)
+			if errs.IsCode(err, errs.CodeUnknownKeyVersion) {
+				unheld = err // made under a version the key manager no longer holds: it can't match
+				continue
+			}
 			if err != nil {
-				return false, err
+				return false, nil, err
 			}
 			if ok && match == nil {
 				match = row // the rest are compared too, so the time does not tell which one matched
 			}
 		}
 		if match == nil {
-			return false, nil
+			return false, unheld, nil
 		}
 		// Used up at most once: the write requires the code to be unused.
 		err = db.UpdateOne(ctx, &recoveryCodeRow{}, clause.Expression{Logic: clause.OpAnd, Conditions: []clause.Condition{
@@ -402,22 +410,22 @@ func (p *Plugin) spend(ctx context.Context, session identity.SessionRef, method 
 			{Field: colUsedAt, Operator: clause.OpIsNull},
 		}}, behemoth.M{colUsedAt: now})
 		if errs.IsNotFound(err) {
-			return false, nil
+			return false, nil, nil
 		}
-		return err == nil, err
+		return err == nil, nil, err
 
 	default: // a code sent by email or text message
 		consumed, err := p.ac.Codes.Consume(ctx, codeKind(PurposeSignIn, method), session.UserID, code)
 		if errs.IsCodeRejection(err) {
-			return false, nil
+			return false, nil, nil
 		}
 		if err != nil {
-			return false, err
+			return false, nil, err
 		}
 		// The code was sent for one pending sign-in. The consume comes
 		// first, so a code presented by another session is spent.
 		sentFor, _ := consumed.Metadata[keySessionID].(string)
-		return sentFor == session.ID, nil
+		return sentFor == session.ID, nil, nil
 	}
 }
 

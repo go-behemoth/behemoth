@@ -256,6 +256,15 @@ func (tm *DefaultTokenManager) fetch(ctx context.Context, st *store.Store, def c
 	}
 
 	ok, err := tm.crypto.Secrets.Verify(rawToken, m.TokenHash, m.KeyVersion)
+	if errs.IsCode(err, errs.CodeUnknownKeyVersion) {
+		// Made under a version the key manager no longer holds: the token
+		// can't be checked, and is refused as one that doesn't match. The
+		// message names the version, and the key manager's error is the
+		// cause.
+		refused := errs.NewTokenError(op, errs.CodeTokenNotFound, err)
+		refused.InternalMessage = fmt.Sprintf("%s: the key manager doesn't hold the token's key version %d", op, m.KeyVersion)
+		return nil, refused
+	}
 	if err != nil {
 		return nil, err
 	}

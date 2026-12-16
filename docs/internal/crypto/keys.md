@@ -163,6 +163,22 @@ The tests pin each of them with known answers computed outside the code under te
 
 **Revisit if:** a deployment needs a variable whose name has a `-` or a `.`, or a relative path.
 
+### A secret hashed under a version the key manager doesn't hold is refused
+
+**Context:** For a version the key manager doesn't hold, `SecretHasher.Verify` returns the key manager's security error, `unknown_key_version`. The session, token, and code managers, and two-factor's recovery codes, returned it as it was, so a route answered `500`, and a session's cookie stayed: the client sent it with every request. Such rows outlive their version. Under ADR-0016, a retirement leaves the version's revoked and expired sessions, its used and expired tokens, its expired codes, and the sessions it ends itself, until `Store.Purge` removes them.
+
+**Options considered:**
+
+- *`Verify` returns false with no error,* as for a hash that doesn't match. Every caller refuses the secret, and nothing records why.
+- *Each caller refuses the secret with a code of its own,* as the internal JWT verifier does with `unknown_signing_key`. Operators see the code in logs and metrics, and so do clients. It adds codes to the HTTP contract, `sessionIsGone` has to know the session one, and a one-time code would no longer answer `code_invalid` to every refusal.
+- *Each caller refuses the secret as one that doesn't match, with the key manager's error as the cause.* The client gets the answer it gets for a wrong secret. A cause in `Original` reaches no log line or metric by itself, since `DomainError.Error()` is the outer message and `telemetry.ErrorFields` reads the outer code, so each caller writes the reason where an operator reads it.
+
+**Decision:** The third. A session is refused as not found, which `Authenticate` turns into `session_invalid`, and `behemoth.session.validated` counts it with the reason `unknown_key_version`. A token is refused with `token_not_found` and a code with `code_invalid`, and the message of each names the version. A recovery code under such a version is passed over. When no code matches, the key manager's error is the cause of the `verifyFailed` event, whose `causeCode` is then `unknown_key_version`.
+
+A password hash or a sealed value under such a version still fails with the key manager's error, which a route answers with `500`. Under ADR-0016, a retirement refuses while one is left under the version, unless it drops the hashes, so only a lost secret leaves one behind. For a password, a refusal would also tell the user that a right password was wrong, and count toward the lockout.
+
+**Revisit if:** a client needs to treat a credential under a retired version differently from a wrong one. A code of its own, the second option, would then fit.
+
 ## Tests
 
 | Test | File | Covers |
@@ -177,6 +193,7 @@ The tests pin each of them with known answers computed outside the code under te
 | `TestSecretHasherVerify` | same | only the right secret and the exact hash verify |
 | `TestSecretHasherKeyVersions` | same | an old hash verifies with its version after a rotation, with no other |
 | `TestSecretHasherKeyFailure` | same | a failing key manager |
+| `TestTokensAndCodesUnderAMissingKeyVersion` | `tests/store/missing_key_version_test.go` | a live and a used token, and a one-time code, made under a version the key manager no longer holds: `token_not_found` and `code_invalid`, with the key manager's error as the cause and the version in the message |
 | `TestSignerKnownAnswer` | `crypto/signer_test.go` | the signature of a known payload by the cookie and the JWT signers |
 | `TestSignerVerify` | same | another payload, any byte of the signature changed, a cut or longer signature, the other purpose's signature |
 | `TestSignerKeyVersions` | same | an old signature verifies with its version after a rotation, with no other |

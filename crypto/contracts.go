@@ -134,7 +134,14 @@ type KeyVersionMarker interface {
 // SecretHasher is a simpler interface for hashing and verifying high-entropy secrets (e.g. TOTP secrets, tokens)
 // Implementations should use fast functions like SHA256 or HMAC, rather than slow password hashing functions like bcrypt/argon2.
 type SecretHasher interface {
+	// Hash returns the hash of secret under the current key, and the key's
+	// version, which the caller stores next to the hash.
 	Hash(secret string) (string, int, error)
+	// Verify reports whether hash is the hash of secret under keyVersion.
+	// For a version the key manager doesn't hold, it returns false and the
+	// key manager's error, with errs.CodeUnknownKeyVersion: the hash can't
+	// be checked. The session, token, and code managers then refuse the
+	// secret as one that doesn't match, with that error as the cause.
 	Verify(secret, hash string, keyVersion int) (bool, error)
 }
 

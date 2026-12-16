@@ -28,7 +28,7 @@ func (h *hmacSecretHasher) Hash(secret string) (string, int, error) {
 func (h *hmacSecretHasher) Verify(secret, hash string, keyVersion int) (bool, error) {
 	key, err := h.km.GetByVersion(KeyPurposeTokenHash, keyVersion)
 	if err != nil {
-		return false, err // unknown version. treated as invalid
+		return false, err
 	}
 
 	expected := hex.EncodeToString(hmacSHA256(key, []byte(secret)))

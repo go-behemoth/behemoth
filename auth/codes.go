@@ -107,6 +107,14 @@ func (m *DefaultCodeManager) Consume(ctx context.Context, kind models.CodeKind, 
 		return nil, errs.NewCodeError(op, "the code expired")
 	}
 	match, err := m.crypto.Secrets.Verify(hashed(kind, subject, code), found.CodeHash, found.KeyVersion)
+	if errs.IsCode(err, errs.CodeUnknownKeyVersion) {
+		// Made under a version the key manager no longer holds: the code
+		// can't be checked, and is refused as a wrong one, with the key
+		// manager's error as the cause.
+		refused := errs.NewCodeError(op, fmt.Sprintf("the key manager doesn't hold the code's key version %d", found.KeyVersion))
+		refused.Original = err
+		return nil, refused
+	}
 	if err != nil {
 		return nil, err
 	}

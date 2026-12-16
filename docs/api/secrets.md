@@ -213,6 +213,8 @@ Keep every version in the source after a rotation. A process that starts without
 - the passwords hashed under it, of users who haven't signed in since the rotation
 - the sessions not used since the rotation, and the links, codes, and session tokens issued under it
 
+A session, link, or code made under a version the process doesn't hold is refused as one that doesn't match, and the user signs in again or asks for a new one. A session is answered `401` with `session_invalid`, and a cookie delivery removes the cookie. A link or a code gets the answer its flow gives a wrong one. The metric `behemoth.session.validated` counts such a session with the reason `unknown_key_version`. For a recovery code, the `auth.twoFactor.verifyFailed` audit event has `unknown_key_version` as `causeCode`.
+
 Removing a version's file or entry changes nothing in a running process. The version is gone at the next start.
 
 Behemoth records each version a process holds in the core table `secret_versions`, at every start and after each rotation the process applies. The table needs a migration: see [Secret versions](core-tables.md#secret-versions).

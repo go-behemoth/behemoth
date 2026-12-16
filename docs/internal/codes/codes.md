@@ -49,7 +49,7 @@ A six-digit code can't be found by its own hash: two users can hold the same cod
 | --- | --- | --- |
 | 1 | `Store.SpendVerificationCodeAttempt`: read the row, then `UpdateOne` guarded on the id and the count that was read | no row, or `attempts_left` is 0 |
 | 2 | compare `expires_at` with the store's clock | expired |
-| 3 | `Secrets.Verify` | wrong code |
+| 3 | `Secrets.Verify` | wrong code, or a code made under a version the key manager no longer holds, with the key manager's error as the cause and the version in the message |
 | 4 | `Store.DeleteVerificationCode` | already deleted by a concurrent call |
 
 - **The attempt is taken before the comparison.** If it were taken after a wrong guess only, guesses arriving together would each read the same count, compare, and share one attempt.
@@ -72,7 +72,7 @@ The design leaves out these parts:
 
 ## Tests
 
-`TestCodeManager` (`tests/plugins/phonenumber_test.go`) covers the manager through a booted application, and `verificationCodesContract` (`tests/store/contract_test.go`) the store operations on every adapter.
+`TestCodeManager` (`tests/plugins/phonenumber_test.go`) covers the manager through a booted application, and `verificationCodesContract` (`tests/store/contract_test.go`) the store operations on every adapter. `TestTokensAndCodesUnderAMissingKeyVersion` (`tests/store/missing_key_version_test.go`) covers a code made under a version the key manager no longer holds.
 
 ## Design decisions
 

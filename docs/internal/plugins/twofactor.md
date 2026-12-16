@@ -94,7 +94,7 @@ An empty list refuses the sign-in with `two_factor_same_channel`; the sign-in fl
 
 - **TOTP:** `totp.Check` against the opened secret, then `last_step` is set to the matched step by an update guarded on `last_step` being lower. Two requests with one code, and a code that came again, find the guard failed.
 - **A sent code:** `Codes.Consume`, then the metadata's `session_id` must be the caller's session. The consume comes first, so another session's attempt spends the code.
-- **A recovery code:** every unused code of the user is compared, without stopping at a match, and the match is marked used by an update guarded on `used_at` being NULL.
+- **A recovery code:** every unused code of the user is compared, without stopping at a match, and the match is marked used by an update guarded on `used_at` being NULL. A code made under a version the key manager no longer holds can't be checked, and is passed over. When no code matches and one was passed over, `spend` returns the key manager's error as the cause, and `Verify` gives it to the `verifyFailed` event.
 
 ### The failure count
 
@@ -146,5 +146,7 @@ The methods need `Init` to have run, and return a configuration error before it.
 | `TestTwoFactorTOTPSecretIsBoundToItsUser` | same | a sealed secret copied into another user's row does not open, and its codes don't finish that user's sign-in |
 | `TestTwoFactorRoutes` | `tests/plugins/twofactor_routes_test.go` | every route's body and status, the decoding errors, the sign-in route's pending answer, the new token, `no-store` |
 | `TestTwoFactorEmailRoutes` | same | the email method's setup and sign-in over the routes, the masked address |
+| `TestRecoveryCodeUnderAMissingKeyVersionIsWrong` | `tests/plugins/missing_key_version_test.go` | after a restart without the version of the user's recovery codes: `invalid_code`, and the `verifyFailed` event's `causeCode` is `unknown_key_version` |
+| `TestRecoveryCodeMatchesPastOneUnderAMissingKeyVersion` | same | a code under a version the process doesn't hold is passed over, and the user's other codes still match |
 
 The plugin tests create their tables from the prepared application's registry (`testutils.MigrateApp`), so they run against the plugin's own declarations.

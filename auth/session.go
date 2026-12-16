@@ -302,6 +302,15 @@ func (sm *DefaultSessionManager) get(ctx context.Context, rawToken string) (*mod
 	}
 
 	ok, err := sm.crypto.Secrets.Verify(rawToken, m.TokenHash, m.KeyVersion)
+	if errs.IsCode(err, errs.CodeUnknownKeyVersion) {
+		// The session was made under a version the key manager no longer
+		// holds, such as a retired one, so its hash can't be checked. It is
+		// refused as a token that doesn't match, with the key manager's
+		// error as the cause, and the metric gives that error's code as the
+		// reason.
+		sm.countValidated(ctx, fromCache, err)
+		return nil, errs.NewNotFound(op, "session", err)
+	}
 	if err != nil {
 		sm.countValidated(ctx, fromCache, err)
 		return nil, err
