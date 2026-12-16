@@ -179,6 +179,50 @@ func TestInstanceResealMovesEveryOwnersValues(t *testing.T) {
 	assert.NoError(t, err, "the TOTP secret opens without version 1")
 }
 
+// Instance.VersionUsage counts what depends on version 1 in every owner:
+// the store's provider tokens, the TOTP secret, the password hash, the
+// recovery codes, and the session. After a reseal, only the sealed values
+// have moved, and the current version counts them.
+func TestInstanceVersionUsageCountsEveryOwner(t *testing.T) {
+	ctx := context.Background()
+	opts := twofactor.Options{Issuer: "Example"}
+	first := bootTwoFactor(t, opts, nil)
+	ada, adaCtx, _ := first.signedIn(t, "ada@example.com")
+	_, confirmed := first.enableTOTP(t, adaCtx)
+	require.NoError(t, first.ac.Store.CreateAccount(ctx, &models.Account{UserID: ada.ID, ProviderID: "github", AccountID: "gh-ada",
+		AccessToken: "access", RefreshToken: "refresh"}))
+
+	second, err := bootTwoFactorOn(t, first.db, false, opts, secretsAt(2, 1, 2))
+	require.NoError(t, err)
+	usage, err := second.inst.VersionUsage(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, 1, usage.Version)
+	assert.Equal(t, 2, usage.Current)
+	assert.True(t, usage.Held)
+	sealed := []engine.OwnerCount{{Owner: "", Count: 2}, {Owner: twofactor.PluginName, Count: 1}}
+	assert.Equal(t, sealed, usage.Sealed, "the two provider tokens, then the TOTP secret")
+	hashed := []engine.HashedCount{
+		{Owner: emailpassword.PluginName, VersionCount: store.VersionCount{Table: models.AccountTable, Column: models.AccountPasswordHash, Count: 1}},
+		{Owner: twofactor.PluginName, VersionCount: store.VersionCount{Table: twofactor.RecoveryCodeTable, Column: "code_hash", Count: len(confirmed.RecoveryCodes)}},
+	}
+	assert.Equal(t, hashed, usage.Hashed, "emailpassword booted first")
+	require.Len(t, usage.Rows, 3)
+	assert.Equal(t, models.SessionTable, usage.Rows[0].Table)
+	assert.Positive(t, usage.Rows[0].Count, "Ada's session")
+	assert.False(t, usage.Rows[0].LastExpiresAt.IsZero())
+
+	_, err = second.inst.Reseal(ctx, 1, store.ResealOptions{})
+	require.NoError(t, err)
+	after, err := second.inst.VersionUsage(ctx, 1)
+	require.NoError(t, err)
+	assert.Equal(t, []engine.OwnerCount{{Owner: "", Count: 0}, {Owner: twofactor.PluginName, Count: 0}}, after.Sealed)
+	assert.Equal(t, hashed, after.Hashed, "a hash doesn't move")
+	assert.Equal(t, usage.Rows, after.Rows)
+	current, err := second.inst.VersionUsage(ctx, 2)
+	require.NoError(t, err)
+	assert.Equal(t, sealed, current.Sealed, "the sealed values are under version 2 now")
+}
+
 // The OAuth plugin lists the purpose of its PKCE verifiers, and moves
 // nothing: a verifier expires with its state token.
 func TestOAuthListsItsSealPurpose(t *testing.T) {

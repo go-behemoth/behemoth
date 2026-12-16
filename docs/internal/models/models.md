@@ -195,7 +195,7 @@ A run goes like this:
 
 Running it again, or in two processes at once, is safe. It reads only values that are still under the version, and each write needs the old value in the row. Of two runs that read the same value, one writes it and the other counts it in `Changed`.
 
-`Instance.Reseal` runs the reseal for every owner ([below](#instancereseal)). `[Not built]` `VersionUsage` and `RetireVersion` don't exist yet. Until `RetireVersion` does, an old key version must stay available to the `KeyManager` for as long as rows sealed under it exist.
+`Instance.Reseal` runs the reseal for every owner ([below](#instancereseal)), and `Instance.VersionUsage` counts what depends on a version ([below](#instanceversionusage)). `[Not built]` `RetireVersion` doesn't exist yet. Until it does, an old key version must stay available to the `KeyManager` for as long as rows sealed under it exist.
 
 `[Limit]` A value that doesn't open stays under its version, and under ADR-0016 it keeps that version from retiring. See `docs/ongoing.md`.
 
@@ -249,6 +249,36 @@ Tests in `tests/engine/reseal_test.go`, with fake plugins:
 | `TestResealRecordsARunItsContextCut` | a run whose context ended is still recorded, with the outcome failure |
 
 `TestInstanceResealMovesEveryOwnersValues` (`tests/plugins/key_versions_test.go`) moves real values: an account's provider tokens and a TOTP secret. It then checks that a second run moves nothing, and that an app without the old version opens them.
+
+### `Instance.VersionUsage`
+
+`Instance.VersionUsage(ctx, version)` (`engine/version_usage.go`) counts what still depends on a version, and returns an `engine.VersionUsage`:
+
+| Field | What it holds |
+| --- | --- |
+| `Version`, `Current` | the version counted, and the current version when the count began |
+| `Held` | whether the key manager held the version when the count began |
+| `Sealed` | one `OwnerCount` per owner that seals values, even when it counts none: the store first, with an empty `Owner`, then each `core.SealedValuesPlugin` in boot order. Each count is the `Left` of a dry run of that owner's reseal |
+| `Hashed` | one `HashedCount` per column that a `core.HashedValuesPlugin` returns from `CountHashed`, with the plugin's name, in boot order |
+| `Rows` | `Store.CountKeyVersionRows`: the sessions, tokens, and one-time codes that can still be used, with the latest expiry |
+
+- It counts any version from 1. The current version and a version the key manager doesn't hold are counted too, since a dry run opens no value. An operator can then see what depends on a version whose secret is gone. A version under 1 is a validation error with a readable message.
+- The store counts first, its rows and then its own sealed values, then each plugin. An owner's error stops the count, and `VersionUsage` returns no counts and an error that names the owner, as `Instance.Reseal` does. Counts up to the error would read as a complete answer.
+- Each count is a separate read, so a value written, moved, or dropped during the count may be counted or not.
+- It changes nothing, and logs and records nothing. It calls each owner's reseal directly, so the Info line that a dry run of `Instance.Reseal` logs doesn't appear.
+
+`[Limit]` A token kind that a plugin keeps in the key-value storage isn't counted (M52 in `docs/ongoing.md`). A dry run doesn't open values, so `Sealed` counts a value that won't open with the others, and only `Instance.Reseal` names it.
+
+Tests in `tests/engine/version_usage_test.go`, with fake plugins:
+
+| Test | What it checks |
+| --- | --- |
+| `TestVersionUsageCountsEachOwnerInBootOrder` | the order, the store's entry with no values, a dry run of each reseal, two columns from one plugin, a plugin with neither kind left out, and nothing logged or recorded |
+| `TestVersionUsageTakesAnyVersionFrom1` | the current version, a newer one, one the key manager doesn't hold (`Held` false), and the refusal of 0 before any owner runs |
+| `TestVersionUsageStopsAtAPluginsError` | a hashing or a sealing plugin's error: the plugins after it don't run, no counts, and the error names the plugin |
+| `TestVersionUsageStopsAtTheStoresError` | the row count's or the store's reseal's error: no plugin runs, and the error names the store |
+
+`TestInstanceVersionUsageCountsEveryOwner` (`tests/plugins/key_versions_test.go`) counts real values: provider tokens, a TOTP secret, a password hash, recovery codes, and a session. After a reseal, only the sealed values have left the old version, and the current version counts them.
 
 ### The encryptor is required for tokens
 
