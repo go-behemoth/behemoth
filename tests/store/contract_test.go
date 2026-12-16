@@ -261,6 +261,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("MatchOperators", func(t *testing.T) { matchOperatorsContract(t, st, db) })
 			t.Run("Reseal", func(t *testing.T) { resealContract(t, db, resolver) })
 			t.Run("CredentialHashes", func(t *testing.T) { credentialHashesContract(t, st, db) })
+			t.Run("KeyVersionRows", func(t *testing.T) { keyVersionRowsContract(t, st) })
 		})
 	}
 }

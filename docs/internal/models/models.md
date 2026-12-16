@@ -301,6 +301,35 @@ Tests in the same file:
 | `TestSkippedTableRecordsNoRotation` | with `SkipSecretVersions`, a rotation writes nothing |
 | `TestCloseCutsARotationWriteShort` | `Close` returns while a write to the table hangs |
 
+## Sessions, tokens, and codes under a version
+
+`store/key_versions.go` counts and drops the sessions, tokens, and one-time codes hashed under a version of the master secret, for retiring the version ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `[Not built]` `Instance.VersionUsage` and `RetireVersion`, which will call them, don't exist yet.
+
+| Operation | What it does |
+| --- | --- |
+| `CountKeyVersionRows(ctx, version)` | Returns a `KeyVersionRows` for `sessions`, `tokens`, and `verification_codes`, in that order, even for a table where it counts nothing. Each has the number of rows that can still be used, how many of them have no expiry, and the latest expiry among the others, in UTC. |
+| `ListSessionIDsWithKeyVersion(ctx, version, after, limit)` | Lists the IDs of the sessions it counts, at most `limit`, in the order of the IDs, from the first one after `after`. The caller pages with the last ID it got, until a page comes back empty. |
+| `DeleteTokensWithKeyVersion(ctx, version)` | Deletes the tokens it counts. |
+| `DeleteVerificationCodesWithKeyVersion(ctx, version)` | Deletes the codes it counts. |
+
+A row counts when its manager would still accept it:
+
+| Table | Counted | Left out |
+| --- | --- | --- |
+| `sessions` | active or pending, and not expired | revoked or expired |
+| `tokens` | neither consumed nor revoked, and either not expired or without an expiry | consumed, revoked, or expired |
+| `verification_codes` | not expired, with an attempt left | expired, or with no attempt left |
+
+A row left out is refused whatever its version, so nothing depends on the version through it. Each operation refuses a version under 1 with a validation error, as `ResealColumn` does, and `ListSessionIDsWithKeyVersion` refuses a limit under 1 too. They compare the expiries with the store's clock in the database, as `CountActiveSessions` does.
+
+- Sessions are listed, not deleted. A session deleted in the store could still be served from the session cache. `RetireVersion` will end each one through the session manager's `Revoke`, which drops it from the cache too. The cursor takes the caller past a session it couldn't end.
+- The drops keep what they don't count, for `PurgeExpiredTokens` and `PurgeExpiredVerificationCodes`. A flow can still read a consumed token: an address change revert checks, before each write, that its link wasn't revoked ([Revert](../plugins/emailverification.md#revert)). The drops fire no data hooks, like the purges.
+- The drops return no count, since `DeleteMany` returns none. While the version isn't current, no new row is hashed under it, and a session moves to the current version when it is used. So rows can leave the count but not join it, and a count taken just before a drop is the most the drop can remove.
+- A token kind kept in the key-value storage isn't counted. Its tokens aren't in `tokens`, and the key-value storage can't list its entries. Each one has a TTL, since the token manager stores none there without.
+- No index covers `key_version`, so each call reads through the table. The calls run when an operator retires a version, and no request waits on them.
+
+`keyVersionRowsContract` in `tests/store/key_versions_contract_test.go` covers the four operations on all 13 backends of `TestStoreContract`. Each table gets rows under version 7 that count and rows that don't, and usable rows under versions 6 and 8, which no call for version 7 counts or drops. The part also pages through the sessions one at a time, and runs each drop twice.
+
 ## Moving `password_hash` from `users` to `accounts`
 
 `users.password_hash` no longer exists in the declared schema. The hash now lives in `accounts.password_hash` on the user's credential account.

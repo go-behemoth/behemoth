@@ -62,6 +62,8 @@ A six-digit code can't be found by its own hash: two users can hold the same cod
 
 `Store.DeleteUser` deletes the rows whose subject is the user's id, in the transaction that deletes the user. `Store.PurgeExpiredVerificationCodes` does one pass over expired rows. `Store.Purge` runs it with the other purges; Behemoth schedules neither.
 
+`Store.CountKeyVersionRows` counts the codes made under a version of the master secret that can still be used, and `Store.DeleteVerificationCodesWithKeyVersion` deletes them, for retiring the version ([Sessions, tokens, and codes under a version](../models/models.md#sessions-tokens-and-codes-under-a-version)).
+
 ## What is left out
 
 The design leaves out these parts:
@@ -72,7 +74,7 @@ The design leaves out these parts:
 
 ## Tests
 
-`TestCodeManager` (`tests/plugins/phonenumber_test.go`) covers the manager through a booted application, and `verificationCodesContract` (`tests/store/contract_test.go`) the store operations on every adapter. `TestTokensAndCodesUnderAMissingKeyVersion` (`tests/store/missing_key_version_test.go`) covers a code made under a version the key manager no longer holds.
+`TestCodeManager` (`tests/plugins/phonenumber_test.go`) covers the manager through a booted application, and `verificationCodesContract` (`tests/store/contract_test.go`) the store operations on every adapter. `TestTokensAndCodesUnderAMissingKeyVersion` (`tests/store/missing_key_version_test.go`) covers a code made under a version the key manager no longer holds, and `keyVersionRowsContract` (`tests/store/key_versions_contract_test.go`) the count and the drop by version.
 
 ## Design decisions
 

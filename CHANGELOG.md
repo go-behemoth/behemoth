@@ -100,6 +100,7 @@ Tags are never moved or deleted after they are pushed.
 - `crypto.KeyManager.OnRotation`, which `crypto.DefaultKeyManager` implements: it registers a function the key manager calls after each rotation it applies, with the versions the rotation added and the current version.
 - A core table, `secret_versions` (`models.SecretVersion`), which records each version of the master secret the application held, and when it retired. `engine.CoreDeclareSecretVersions` declares it, and `PrepareConfig.SkipSecretVersions` leaves it out of the schema. `Store.RecordSecretVersions`, `ListSecretVersions`, `MarkSecretVersionRetired`, and `ClearSecretVersionRetired` read and write it. `engine.Boot` records the versions its key manager holds at every start and after each rotation, and removes the retired mark of the current version, with a Warn line.
 - `adapters.MissingTable`, which tells a missing table from a driver's error without knowing the driver, for adapters in their own modules.
+- `Store.CountKeyVersionRows`, which counts the sessions, tokens, and one-time codes made under a version of the master secret that can still be used, with the latest expiry among them and the number of tokens that have no expiry (`store.KeyVersionRows`). `Store.ListSessionIDsWithKeyVersion` lists those sessions by page, and `Store.DeleteTokensWithKeyVersion` and `Store.DeleteVerificationCodesWithKeyVersion` delete those tokens and codes. Nothing in Behemoth calls them yet: they are part of retiring a version.
 
 ### Changed
 
