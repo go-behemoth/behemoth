@@ -323,6 +323,8 @@ Tests in `tests/engine/retire_test.go`, with fake plugins:
 | `TestRetireVersionWithoutTheTableMarksNothing` | with `SkipSecretVersions`, the refusal and the drop, and an event with `marked` false |
 | `TestRetireVersionRecordsARunItsContextCut` | a run whose context ended during the drops is still recorded |
 
+`TestRetiringAVersionEndToEnd` (`tests/plugins/retire_test.go`) retires a version over the real plugins, each value made through its plugin's flow. Under version 1, a user sets a password and TOTP, a second signs up through an OAuth provider whose tokens are stored, and a third sets a password and asks for a reset link. After the rotation, the first user signs in, which moves the password. `RetireVersion` refuses before `Reseal` has run, and again without `Drop`. With `Drop`, it drops and marks. On an app without version 1, the TOTP code verifies, the provider token opens, the second user's session is ended with the reason, and the third user is answered like a wrong password until a new reset link restores the credential account. The test fails when any owner skips its part, such as the reseal of the TOTP secret, the drop of the passwords, or the rehash at sign-in.
+
 ### The encryptor is required for tokens
 
 `store.WithEncryptor(e)` supplies the encryptor. `Boot` passes `Crypto.AtRest`.
