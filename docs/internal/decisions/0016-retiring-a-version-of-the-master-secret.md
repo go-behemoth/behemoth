@@ -143,7 +143,7 @@ package engine
 
 func (i *Instance) Reseal(ctx context.Context, version int, opts store.ResealOptions) (store.ResealReport, error)
 func (i *Instance) VersionUsage(ctx context.Context, version int) (VersionUsage, error)
-func (i *Instance) RetireVersion(ctx context.Context, version int, opts RetireOptions) error
+func (i *Instance) RetireVersion(ctx context.Context, version int, opts RetireOptions) (VersionUsage, error)
 ```
 
 Each owner handles its own values:
@@ -171,13 +171,20 @@ After a match, sign-in hashes the password again when `NeedsRehash` reports it, 
 
 `Instance.Reseal` refuses a version that is current, or that the key manager doesn't hold. It runs the store's reseal, then each plugin's, and logs one Info line and records one audit event, `crypto.secret.resealed`, with the counts. Running it again, or from two processes at once, is safe.
 
-`Instance.VersionUsage` counts what still depends on the version: sealed values, through each `Reseal` with `DryRun`; hashes, through each `CountHashed`; and sessions, tokens, and one-time codes, with the time the last one expires.
+`Instance.VersionUsage` counts what still depends on the version, by owner:
+
+- Sealed values, through each owner's `Reseal` with `DryRun`. Each owner gets an entry, even with nothing left. The store's entry comes first and has an empty owner name, since any name could also be a plugin's.
+- Hashes, through each `CountHashed`, one entry per column with the plugin's name.
+- Sessions, tokens, and one-time codes that can still be used, with the time the last one expires.
+
+It counts any version from 1, the current one and one the key manager doesn't hold included, and reports whether the key manager holds it. A dry run opens no value, so the operator can see what depends on a version whose secret is lost. An owner's error returns no counts, since counts up to the error would read as a complete answer. It changes nothing, so it logs nothing and records no audit event.
 
 `Instance.RetireVersion`:
 
-- Refuses a version that is current, or that sealed values still depend on.
-- Refuses while anything else depends on the version, unless `opts.Drop` is set. With it, the engine ends the sessions through the session manager, so that its cache drops them too, and removes the tokens and codes. Then each plugin's `DropHashed` runs.
-- Marks the version retired in `secret_versions`, and records an audit event, `crypto.secret.retired`, with the counts.
+- Refuses a version that is current, or that sealed values still depend on. A version the key manager doesn't hold retires once nothing sealed depends on it, so a version removed from the source too early can still be retired.
+- Refuses while anything else depends on the version, unless `opts.Drop` is set. With it, the engine ends the sessions through the session manager, with the reason `key_version_retired`, so that its cache drops them too, and removes the tokens and codes. Then each plugin's `DropHashed` runs. The drops select by version, so they also take a row made after the count. The first error stops the run before the mark, and running it again finishes.
+- Marks the version retired in `secret_versions`, recording a row for it first when it has none, and records an audit event, `crypto.secret.retired`, with the counts. A refusal or a failed count records nothing, since nothing changed.
+- Returns the counts of `VersionUsage` taken before the drops, also with a refusal, so the caller sees what blocked the version or what was dropped.
 - Leaves the key manager alone. The operator then removes the version from the source, and each replica drops it at its next start.
 
 `secret_versions` has a row per version: `version`, `recorded_at`, and `retired_at`, which stays null until the version retires. Versions are numbered from 1. The key manager refuses a version under 1, at the first load and in an update, since the store refuses one in `secret_versions` and in `ResealColumn`.
@@ -240,6 +247,8 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
   - The key manager refuses a version under 1, so a `crypto.StaticSecretSource` with version 0 or a negative one fails `crypto.New`.
   - Dropping costs absent users their password and their unused recovery codes. Until they reset the password, sign-in answers them as it answers a wrong one, so the application has to tell them.
   - Nothing counts signed tokens, since they aren't stored. The operator waits out their lifetime.
+  - A session whose revoked copy the session cache doesn't take stops `RetireVersion` under the default `CacheFailureMode`, with its row revoked. The next run doesn't list the session, so the cached copy stays usable until its cache entry expires or the version leaves the source.
+  - `VersionUsage` doesn't count the tokens of a kind kept in the key-value storage, which can't list its entries, and `RetireVersion` neither waits for them nor drops them. Each such token has a TTL, so the operator waits out the longest.
   - The count misses a plugin that keeps keyed hashes without implementing `HashedValuesPlugin`. The purpose check covers sealed values only.
   - A password hasher without `KeyVersionMarker` can't count its hashes, so `VersionUsage` and `RetireVersion` return its error. Every hasher Behemoth builds today is `Argon2idHasher`, which implements it.
   - Listing a purpose doesn't prove that the plugin reseals it. A test in each plugin covers that: it seals a value through the plugin's flow, runs `Reseal`, removes the old version, and uses the value through the plugin again.
