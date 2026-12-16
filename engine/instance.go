@@ -24,6 +24,11 @@ type Instance struct {
 	watchDone chan struct{}      // closed when the secret watch returns; nil when Boot started none
 	mail      *messaging.DefaultMailer
 	sms       *messaging.DefaultSMS
+	// plugins are the booted plugins in the order Boot registered them,
+	// which is their dependency order. Under ADR-0016, the methods that
+	// retire a version of the master secret go through the plugins that own
+	// values in this order, after the store.
+	plugins []core.Plugin
 }
 
 // Close stops what Boot started: it ends the secret watch, stops the mail

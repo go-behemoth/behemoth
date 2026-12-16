@@ -40,6 +40,10 @@ const (
 	AuditRateLimitExceeded = "ratelimit.exceeded" // the first refused attempt of a rule's window, per key
 	AuditMigrationApplied  = "migration.applied"
 	AuditSecretRotated     = "crypto.secret.rotated"
+	// AuditSecretResealed is recorded by engine.Instance.Reseal, which moves
+	// the values sealed under a version of the master secret to the current
+	// version. The event carries counts, and no value.
+	AuditSecretResealed = "crypto.secret.resealed"
 )
 
 // AuditEvent is one recorded action: who did what to whom, how it ended,

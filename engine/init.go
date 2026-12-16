@@ -405,6 +405,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 
 	// Registration phase
 	hookRegistry := dispatch.NewHookRegistry(app.Hooks)
+	booted := make([]core.Plugin, 0, len(order))
 	for _, name := range order {
 		p := lookup(plugins, name)
 		if p == nil {
@@ -414,6 +415,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		if err := p.Register(scoped); err != nil {
 			return nil, fmt.Errorf("plugin %q Register failed: %w", name, err)
 		}
+		booted = append(booted, p)
 	}
 
 	// The application registers last, like its schema is declared last. Its
@@ -467,7 +469,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	mailer := messaging.NewMailer(cfg.Mail, tel)
 	sms := messaging.NewSMS(cfg.SMS, tel)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	inst := &Instance{cancel: cancel, mail: mailer, sms: sms}
+	inst := &Instance{cancel: cancel, mail: mailer, sms: sms, plugins: booted}
 
 	defer func() {
 		if err == nil {
