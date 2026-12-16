@@ -12,8 +12,8 @@ import (
 
 // The operations on secret_versions, the record of each version of the
 // master secret the application held (ADR-0016). Boot records the versions
-// its key manager holds, at the start and after each rotation.
-// RetireVersion, which will mark a version retired, isn't built yet. The
+// its key manager holds, at the start and after each rotation, and
+// engine.Instance.RetireVersion marks a version retired. The
 // table has a row per version and fires no data hooks, so the writes are
 // plain.
 //

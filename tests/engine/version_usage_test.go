@@ -18,13 +18,16 @@ import (
 
 // hasher is a plugin that keeps hashes made with a version's key. Its
 // CountHashed appends "<name>:count:<version>" to calls and returns counts
-// and err.
+// and err, and its DropHashed calls onDrop, if set, appends
+// "<name>:drop:<version>", and returns dropErr.
 type hasher struct {
-	name   string
-	after  string // a plugin it depends on, if any
-	counts []store.VersionCount
-	err    error
-	calls  *[]string
+	name    string
+	after   string // a plugin it depends on, if any
+	counts  []store.VersionCount
+	err     error
+	dropErr error
+	onDrop  func()
+	calls   *[]string
 }
 
 func (p *hasher) Meta() core.PluginMeta {
@@ -42,9 +45,12 @@ func (p *hasher) CountHashed(_ context.Context, version int) ([]store.VersionCou
 	*p.calls = append(*p.calls, fmt.Sprintf("%s:count:%d", p.name, version))
 	return p.counts, p.err
 }
-func (p *hasher) DropHashed(context.Context, int) error {
-	*p.calls = append(*p.calls, p.name+":drop")
-	return nil
+func (p *hasher) DropHashed(_ context.Context, version int) error {
+	if p.onDrop != nil {
+		p.onDrop()
+	}
+	*p.calls = append(*p.calls, fmt.Sprintf("%s:drop:%d", p.name, version))
+	return p.dropErr
 }
 
 // VersionUsage counts each owner in boot order: the store's sealed values

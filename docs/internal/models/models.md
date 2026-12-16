@@ -33,7 +33,7 @@ What each one is for:
 - **`tokens`**: the verification table. It is generic by `Kind` (email verification, password reset, magic link, API key), so there is no separate `verifications` table. The token manager takes its times from `Store.Now`, for the reason given for `sessions`. A kind with no TTL is stored with a NULL `expires_at`: a zero time would match every "expired before" comparison, so the purge would remove a live API key, and MySQL refuses the zero date its driver sends for it. `Store.PurgeExpiredTokens` removes the rows that expired before its cutoff through `idx_tokens_expires_at`, and the rows with no expiry once they are consumed or revoked.
 - **`rate_limits`**: fixed-window counters, used only when rate limiting has no key-value store to count in.
 - **`reserved_values`**: a value of a unique `users` column kept for the user who gave it up, until an expiry. One row per `(column_name, column_value)`. The email change flow keeps the old address there while its revert link works ([`../plugins/emailverification.md`](../plugins/emailverification.md)). The store does not check it on every write: the plugin that reserves a column's values refuses them from its data handlers with `Store.CheckReservedValue`, which answers the column's taken conflict. The table is generic over the column so that the username plugin can reserve released usernames the same way (`docs/ongoing.md`, L8).
-- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. Until then, values may still depend on the version, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds, and records them again after each rotation. `[Not built]` `RetireVersion`, which will mark a version retired, doesn't exist yet. See [Secret versions](#secret-versions).
+- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. Until then, values may still depend on the version, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds, and records them again after each rotation. `Instance.RetireVersion` marks a version retired ([below](#instanceretireversion)). See [Secret versions](#secret-versions).
 
 `sessions`, `accounts`, and `reserved_values` each declare a cascading foreign key to `users`, so deleting a user removes them.
 
@@ -195,7 +195,7 @@ A run goes like this:
 
 Running it again, or in two processes at once, is safe. It reads only values that are still under the version, and each write needs the old value in the row. Of two runs that read the same value, one writes it and the other counts it in `Changed`.
 
-`Instance.Reseal` runs the reseal for every owner ([below](#instancereseal)), and `Instance.VersionUsage` counts what depends on a version ([below](#instanceversionusage)). `[Not built]` `RetireVersion` doesn't exist yet. Until it does, an old key version must stay available to the `KeyManager` for as long as rows sealed under it exist.
+`Instance.Reseal` runs the reseal for every owner ([below](#instancereseal)), `Instance.VersionUsage` counts what depends on a version ([below](#instanceversionusage)), and `Instance.RetireVersion` retires it once no sealed value depends on it ([below](#instanceretireversion)). An old key version must stay available to the `KeyManager` until it is retired. `[Not built]` `Boot` doesn't check that yet (step 7 of ADR-0016).
 
 `[Limit]` A value that doesn't open stays under its version, and under ADR-0016 it keeps that version from retiring. See `docs/ongoing.md`.
 
@@ -279,6 +279,49 @@ Tests in `tests/engine/version_usage_test.go`, with fake plugins:
 | `TestVersionUsageStopsAtTheStoresError` | the row count's or the store's reseal's error: no plugin runs, and the error names the store |
 
 `TestInstanceVersionUsageCountsEveryOwner` (`tests/plugins/key_versions_test.go`) counts real values: provider tokens, a TOTP secret, a password hash, recovery codes, and a session. After a reseal, only the sealed values have left the old version, and the current version counts them.
+
+### `Instance.RetireVersion`
+
+`Instance.RetireVersion(ctx, version, opts)` (`engine/retire.go`) retires a version: once it returns without an error, nothing stored depends on the version, and the operator can remove it from the secret source. It doesn't change the key manager: each replica stops holding the version when it next starts without it. It returns the counts of `VersionUsage`, taken before it drops anything.
+
+It refuses, with a validation error whose message gives the reason and changing nothing:
+
+- a version under 1, or the current version. Both are refused before the count.
+- a version with values still sealed under it. The message names the owners and their counts, and says to run `Instance.Reseal`. A value that doesn't open keeps the version here (M50 in `docs/ongoing.md`).
+- without `RetireOptions.Drop`, a version with sessions, tokens, one-time codes, or hashes left. The message counts them by table, and by table and column for the hashes, and says to wait or to set `Drop`.
+
+A version the key manager doesn't hold retires like any other once nothing sealed depends on it. An operator who removed a version from the source before this step can still retire it.
+
+With `Drop`, it drops in this order, and the first error stops it:
+
+1. The sessions, ended one at a time through `SessionManager.Revoke` with the reason `key_version_retired` (`engine.RevokeReasonKeyVersionRetired`), so that the session cache drops them too. It reads their IDs 500 at a time with `ListSessionIDsWithKeyVersion`. A session deleted since the page was read is passed by.
+2. The tokens and the one-time codes, through `DeleteTokensWithKeyVersion` and `DeleteVerificationCodesWithKeyVersion`.
+3. Each plugin's hashes, through `DropHashed`, in boot order.
+
+It selects the rows by version, so a row made under the version after the count goes too. A stopped run leaves the version unmarked, and what it dropped stays dropped. Running it again finishes the work.
+
+Last, it records a row for the version in `secret_versions` when it has none, and marks it retired. A version retired already keeps its first mark. With `SkipSecretVersions`, it marks nothing.
+
+Each run that gets past the refusals and the count logs one line from the `crypto` component, with `version`, `current`, `drop`, `marked`, `sessions`, `tokens`, `codes`, and `hashes`: Info when it ends, Error with `stoppedAt` when an error stops it. It records the audit event `crypto.secret.retired` with the same counts, as `current_version`, `drop`, `marked`, and so on, and with the outcome failure, `stopped_at`, and `cause` when an error stopped it. The actor and the recording context are the same as for `Instance.Reseal`. A refusal or a failed count records nothing, since nothing changed.
+
+`[Limit]` Under the default `SessionConfig.CacheFailureMode`, a revoke whose cache write fails stops the run, although the session's row is revoked. The next run doesn't list that session, so it doesn't write the cache again. The cached copy stays usable until its cache entry expires, or until the version leaves the source and its hash no longer verifies.
+
+`[Limit]` A replica that still seals under the version can write a value after the count. Retire a version only once every replica has the new current version (ADR-0016).
+
+Tests in `tests/engine/retire_test.go`, with fake plugins:
+
+| Test | What it checks |
+| --- | --- |
+| `TestRetireVersionRefuses` | the four refusals, their messages, the counts returned with a refusal, and nothing dropped, marked, logged, or recorded |
+| `TestRetireVersionMarksAVersionWithNothingLeft` | the mark, the Info line, the event with the caller as its actor, a second run that keeps the first mark, and a version the key manager doesn't hold |
+| `TestRetireVersionDropsWhatIsLeft` | the sessions ended with the reason, the tokens and codes gone, `DropHashed` in boot order, another version's rows kept, and the counts in the event |
+| `TestRetireVersionStopsAtADropError` | the plugins after it don't run, no mark, the Error line and the failed event, and a second run that finishes |
+| `TestRetireVersionStopsAtACountError` | nothing dropped or recorded |
+| `TestRetireVersionEndsMoreThanAPageOfSessions` | 601 sessions, over two pages |
+| `TestRetireVersionStopsWhenASessionDoesntEnd` | a failed revoke stops the run before the tokens |
+| `TestRetireVersionStopsAtTheStoresDropError` | a failed delete stops the run before the plugins |
+| `TestRetireVersionWithoutTheTableMarksNothing` | with `SkipSecretVersions`, the refusal and the drop, and an event with `marked` false |
+| `TestRetireVersionRecordsARunItsContextCut` | a run whose context ended during the drops is still recorded |
 
 ### The encryptor is required for tokens
 
@@ -379,7 +422,7 @@ A row counts when its manager would still accept it:
 
 A row left out is refused whatever its version, so nothing depends on the version through it. Each operation refuses a version under 1 with a validation error, as `ResealColumn` does, and `ListSessionIDsWithKeyVersion` refuses a limit under 1 too. They compare the expiries with the store's clock in the database, as `CountActiveSessions` does.
 
-- Sessions are listed, not deleted. A session deleted in the store could still be served from the session cache. `RetireVersion` will end each one through the session manager's `Revoke`, which drops it from the cache too. The cursor takes the caller past a session it couldn't end.
+- Sessions are listed, not deleted. A session deleted in the store could still be served from the session cache. `Instance.RetireVersion` ends each one through the session manager's `Revoke`, which drops it from the cache too. The cursor takes the caller past a session it couldn't end.
 - The drops keep what they don't count, for `PurgeExpiredTokens` and `PurgeExpiredVerificationCodes`. A flow can still read a consumed token: an address change revert checks, before each write, that its link wasn't revoked ([Revert](../plugins/emailverification.md#revert)). The drops fire no data hooks, like the purges.
 - The drops return no count, since `DeleteMany` returns none. While the version isn't current, no new row is hashed under it, and a session moves to the current version when it is used. So rows can leave the count but not join it, and a count taken just before a drop is the most the drop can remove.
 - A token kind kept in the key-value storage isn't counted. Its tokens aren't in `tokens`, and the key-value storage can't list its entries. Each one has a TTL, since the token manager stores none there without.

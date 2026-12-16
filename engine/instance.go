@@ -29,6 +29,9 @@ type Instance struct {
 	// retire a version of the master secret go through the plugins that own
 	// values in this order, after the store.
 	plugins []core.Plugin
+	// skipSecretVersions is PrepareConfig.SkipSecretVersions: without the
+	// secret_versions table, RetireVersion marks nothing.
+	skipSecretVersions bool
 }
 
 // Close stops what Boot started: it ends the secret watch, stops the mail

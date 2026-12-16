@@ -100,6 +100,7 @@ An event recorded for a hook point is named after the point unless its `AuditSpe
 | `migration.applied` | migration runner | success | best effort |
 | `crypto.secret.rotated` | key manager | success | best effort |
 | `crypto.secret.resealed` | `Instance.Reseal`, except a dry run | success, failure | best effort |
+| `crypto.secret.retired` | `Instance.RetireVersion`, except a refusal or a failed count | success, failure | best effort |
 
 The two data events have types of their own (`user.created`, not `data.user.afterCreate`) because the hook point name describes when a handler runs, and the event describes what happened to the user.
 

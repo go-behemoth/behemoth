@@ -44,6 +44,10 @@ const (
 	// the values sealed under a version of the master secret to the current
 	// version. The event carries counts, and no value.
 	AuditSecretResealed = "crypto.secret.resealed"
+	// AuditSecretRetired is recorded by engine.Instance.RetireVersion, which
+	// drops what depends on a version of the master secret and marks it
+	// retired. The event carries counts, and no value.
+	AuditSecretRetired = "crypto.secret.retired"
 )
 
 // AuditEvent is one recorded action: who did what to whom, how it ended,

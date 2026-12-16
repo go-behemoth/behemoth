@@ -14,10 +14,10 @@ import (
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
-// resealRecordTimeout bounds the writes of a reseal's log lines and audit
-// event. They use a context of their own, so a run that the caller's context
-// cut short is recorded too.
-const resealRecordTimeout = 10 * time.Second
+// secretRecordTimeout bounds the writes of the log lines and the audit
+// event of a reseal or a retirement. They use a context of their own, so a
+// run that the caller's context cut short is recorded too.
+const secretRecordTimeout = 10 * time.Second
 
 // resealFailuresLogged caps how many of the values that didn't open the Warn
 // line names. The report returned names them all.
@@ -74,7 +74,7 @@ func (i *Instance) Reseal(ctx context.Context, version int, opts store.ResealOpt
 		err = fmt.Errorf("%s: %s stopped the reseal: %w", op, stoppedAt, err)
 	}
 
-	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), resealRecordTimeout)
+	recordCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), secretRecordTimeout)
 	defer cancel()
 	i.recordReseal(recordCtx, version, current, opts.DryRun, report, stoppedAt, err)
 	return report, err
