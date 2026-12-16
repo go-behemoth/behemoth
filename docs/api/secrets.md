@@ -206,7 +206,7 @@ A deployment with a single replica can make both changes without waiting between
 
 ## Keep every version
 
-Keep every version in the source after a rotation. A process that starts without a version can't check or open what that version hashed, signed, or encrypted, and loses:
+Keep every version in the source until you retire it ([Reseal, count, and retire a version](#reseal-count-and-retire-a-version)). A process that starts without a version can't check or open what that version hashed, signed, or encrypted, and loses:
 
 - the two-factor enrollments made under it: those users can't pass the second step with their authenticator app or a recovery code
 - the OAuth provider tokens stored under it
@@ -221,6 +221,59 @@ Behemoth records each version a process holds in the core table `secret_versions
 
 Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change loads the new secret, and can't check or open what the others produced under that version. Add a new version instead.
 
+## Reseal, count, and retire a version
+
+The `*engine.Instance` that `Boot` returns has three methods for taking a version out of use. Call them once the rotation has reached every replica: a replica that still has the old version as current keeps writing values under it.
+
+`Experimental:` `Boot` doesn't check yet that a version missing from the source was retired, so nothing stops a start without a version that values still depend on.
+
+### `Reseal`
+
+`Reseal(ctx, version, opts)` moves the values sealed under `version` to the current version: the stored OAuth provider tokens, then the values of each plugin that seals some, such as the two-factor TOTP secrets. A value keeps its content. It returns a `store.ResealReport`, whose fields are:
+
+- `Resealed`: the values moved
+- `Changed`: the values another write replaced while the reseal ran, such as a refreshed token. The newer value stays.
+- `Failed`: the values that didn't open. Each stays under its version, named by table, primary key, and column.
+- `Left`: the values still under the version at the end, those in `Failed` included
+
+With `opts.DryRun` set, it moves nothing and counts the values in `Left`. `opts.BatchSize` is the number of rows read at a time, 500 by default.
+
+It refuses a version under 1, the current version, a version the key manager doesn't hold, and a negative batch size. An owner's error stops the run, and the returned error names the owner. Running `Reseal` again is safe, as is running it in two processes at once, since it reads only the values still under the version.
+
+### `VersionUsage`
+
+`VersionUsage(ctx, version)` counts what still depends on `version`, and changes nothing. It returns an `engine.VersionUsage`:
+
+- `Sealed`: the values sealed under the version, one count per owner: the store first, with an empty `Owner`, then each plugin
+- `Hashed`: the hashes made under the version, such as password hashes and two-factor recovery codes, one count per plugin and column
+- `Rows`: the sessions, tokens, and one-time codes made under the version that can still be used, with the time the last one expires
+- `Held`: whether the key manager holds the version
+
+It counts any version from 1, including the current one and one already removed from the source. It doesn't count tokens of a kind kept in the key-value storage. Each of those has a time to live, so wait out the longest after the rotation.
+
+### `RetireVersion`
+
+`RetireVersion(ctx, version, opts)` retires `version`. Once it returns without an error, nothing stored depends on the version, and you can remove it from the source. Each replica stops holding it at its next start without it. It returns the counts of `VersionUsage`, taken before it drops anything, also when it refuses.
+
+It refuses, and changes nothing, when:
+
+- the version is under 1, or is the current version
+- values are still sealed under the version. Run `Reseal` first. A value that doesn't open keeps the version here.
+- without `opts.Drop`, sessions, tokens, one-time codes, or hashes made under the version are left. The error counts them.
+
+With `opts.Drop`, it drops them first:
+
+- It ends the sessions through the session manager, with the reason `key_version_retired`, and their users sign in again.
+- It deletes the tokens and one-time codes, such as unused reset links. A user who still needs one asks for a new one.
+- It deletes the credential accounts whose password hash was made under the version. Sign-in answers those users as it answers a wrong password until a password reset creates the account again, so tell them to reset their password.
+- It deletes the unused two-factor recovery codes made under the version. The user's other methods keep working, and `RegenerateRecoveryCodes` makes a new set.
+
+The first error stops it, and the version isn't marked. Running it again finishes the work.
+
+Last, it marks the version retired in `secret_versions`. With `PrepareConfig.SkipSecretVersions` set, it marks nothing.
+
+`Reseal` and `RetireVersion` record the audit events `crypto.secret.resealed` and `crypto.secret.retired`, with counts and no value. A dry run, a refusal, and a failed count record none. See [Telemetry](telemetry.md).
+
 ## What the logs show
 
 - `behemoth booted` (Info), which `Boot` logs once, has a `secret_watch` field: `true` when `Boot` follows the source for changes, as with `Dir`, and `false` when a change takes a restart.
@@ -230,6 +283,9 @@ Never give an existing version a new secret. A running process that reads the ch
 - `the current version of the master secret was retired; its mark is removed, since new values depend on it` (Warn) when a version that `secret_versions` marks retired is current at a start, or becomes current at a rotation, with the version in `version`. Keep that version in the source.
 - `recording the versions of the master secret after a rotation failed; the next start records the versions it holds` (Error), with `versions`, `added`, `current`, and the error. The rotation stays in place.
 - `a rotation made a version of the master secret current, and removing its retired mark failed` (Error), with `version` and the error.
+- `values sealed under a version of the master secret were resealed` (Info), for each run of `Reseal`, with `version`, `current`, `dryRun`, `resealed`, `changed`, `failed`, and `left`. A run that an owner's error stopped logs `the reseal of a version of the master secret stopped on an error; running it again is safe` (Error) instead, with `stoppedAt` and the error.
+- `sealed values didn't open, and stay under their version of the master secret` (Warn), with the first 100 of them in `values`, as `table/primary key/column`, and their number in `failed`.
+- `a version of the master secret was retired; it can be removed from the secret source` (Info), for each run of `RetireVersion` past its refusals, with `version`, `current`, `drop`, `marked`, `sessions`, `tokens`, `codes`, and `hashes`. A run that an error stopped logs `the retirement of a version of the master secret stopped on an error; running it again is safe` (Error) instead, with `stoppedAt` and the error.
 - `the password hash was not replaced; the next sign-in tries again` (Warn), from the `emailpassword` plugin, for a sign-in that couldn't move the user's password hash to the current version, with `user_id` and the error. See [Stored hashes move at sign-in](emailpassword.md#stored-hashes-move-at-sign-in).
 
 [Telemetry](telemetry.md) covers the loggers and the audit events.

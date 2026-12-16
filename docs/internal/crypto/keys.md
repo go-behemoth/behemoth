@@ -96,7 +96,7 @@ Each source reads at each `Load`, and returns what it read. The key manager chec
 
 When the first load fails, the key manager's error ends with the source's error, which names what an operator has to fix.
 
-[`docs/api/secrets.md`](../../api/secrets.md) is the guide for applications: choosing a source, mounting a directory on Kubernetes or Docker Compose, and rotating step by step. Until a version can be retired safely, it asks to keep every version.
+[`docs/api/secrets.md`](../../api/secrets.md) is the guide for applications: choosing a source, mounting a directory on Kubernetes or Docker Compose, and rotating step by step. It asks to keep every version until `Instance.RetireVersion` has retired it, and describes `Reseal`, `VersionUsage`, and `RetireVersion` (ADR-0016). The guide for retiring a version comes with the check at `Boot`, steps 7 and 8 of the ADR.
 
 ## Invariants
 
