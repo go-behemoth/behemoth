@@ -99,6 +99,7 @@ An event recorded for a hook point is named after the point unless its `AuditSpe
 | `ratelimit.exceeded` | rate limiter, on the first refusal of a window | denied | best effort |
 | `migration.applied` | migration runner | success | best effort |
 | `crypto.secret.rotated` | key manager | success | best effort |
+| `crypto.secret.resealed` | `Instance.Reseal`, except a dry run | success, failure | best effort |
 
 The two data events have types of their own (`user.created`, not `data.user.afterCreate`) because the hook point name describes when a handler runs, and the event describes what happened to the user.
 

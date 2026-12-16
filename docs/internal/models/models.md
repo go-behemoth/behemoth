@@ -195,7 +195,7 @@ A run goes like this:
 
 Running it again, or in two processes at once, is safe. It reads only values that are still under the version, and each write needs the old value in the row. Of two runs that read the same value, one writes it and the other counts it in `Changed`.
 
-`[Not built]` Nothing calls the reseal yet. `Instance.Reseal`, `VersionUsage`, and `RetireVersion` come in steps 4 to 6 of the ADR's follow-up work. Until then, an old key version must stay available to the `KeyManager` for as long as rows sealed under it exist.
+`Instance.Reseal` runs the reseal for every owner ([below](#instancereseal)). `[Not built]` `VersionUsage` and `RetireVersion` don't exist yet. Until `RetireVersion` does, an old key version must stay available to the `KeyManager` for as long as rows sealed under it exist.
 
 `[Limit]` A value that doesn't open stays under its version, and under ADR-0016 it keeps that version from retiring. See `docs/ongoing.md`.
 
@@ -222,6 +222,33 @@ Each sealed value has an owner that can move it to the current version of the ma
 The store `Boot` builds then refuses any other purpose in `Seal`, so a plugin that seals without listing its purpose fails at its first seal. `Open` checks no list. The purposes listed today are `twofactor.totp_secret` and `oauth.pkce_verifier`.
 
 `TestBootChecksTheSealPurposes` and `TestTheBootedStoreSealsOnlyListedPurposes` (`tests/engine/seal_purposes_test.go`) cover `Boot`, and `TestStoreSealChecksTheListedPurposes` (`tests/store/seal_test.go`) the option.
+
+### `Instance.Reseal`
+
+`Instance.Reseal(ctx, version, opts)` (`engine/reseal.go`) moves the values sealed under a version for every owner: `Store.Reseal` first, then each plugin that implements `core.SealedValuesPlugin`, in the order the plugins booted. `Boot` keeps that order on the `Instance`. It returns the sum of the owners' reports.
+
+- Before any owner runs, it refuses a version under 1, the current version, a version the key manager doesn't hold (its values can't be opened), and a negative batch size. Each refusal is a validation error whose message gives the reason. A version newer than the current one is accepted, as after a rollback.
+- An owner's error stops the run, and the owners after it don't run. `Reseal` returns the report so far, and an error that names the owner, `the store` or `plugin "<name>"`, and wraps the owner's error. The run is safe to repeat, for the reasons given under [Reseal](#reseal), so the operator fixes the cause and runs it again.
+- It logs one line from the `crypto` component, with `version`, `current`, `dryRun`, `resealed`, `changed`, `failed`, and `left`. The line is Info when the run ends, and Error, with `stoppedAt` and the error, when an owner's error stops it.
+- When values didn't open, a Warn line names the first 100 as `table/primary key/column`, and `failed` counts them all. The operator needs the names to clear such a value by hand. The returned report names every one.
+- Unless `opts.DryRun` is set, it records the audit event `crypto.secret.resealed`, with `version`, `current_version`, `resealed`, `changed`, `failed`, and `left`. A run that an owner's error stopped has the outcome failure, with `stopped_at` and `cause`, the owner's error text. The actor is the caller in the context (`identity.WithCaller`), or the system without one. A dry run moves nothing, so it records no event.
+- The lines and the event are written with a context of their own that ends after 10 seconds, so a run that the caller's context cut short is recorded too.
+
+The lines and the event hold only counts and the names of the values that didn't open.
+
+Tests in `tests/engine/reseal_test.go`, with fake plugins:
+
+| Test | What it checks |
+| --- | --- |
+| `TestResealRefusesBeforeItStarts` | the four refusals, with no owner run and nothing logged or recorded |
+| `TestResealGoesThroughTheOwnersInBootOrder` | a plugin before the one that depends on it, a plugin that seals nothing passed by, the sum, a version newer than the current one, the lines, and the event with the caller as its actor |
+| `TestResealStopsAtAnOwnersError` | the owners after it don't run, the report so far, the error that names the owner, the Error line, and the event with the outcome failure |
+| `TestResealStopsAtTheStoresError` | no plugin runs when the store's reseal fails |
+| `TestResealDryRunRecordsNoEvent` | `DryRun` reaches each owner, and no event is recorded |
+| `TestResealNamesAtMost100FailedValues` | the Warn line names 100 of 150, and the report keeps all |
+| `TestResealRecordsARunItsContextCut` | a run whose context ended is still recorded, with the outcome failure |
+
+`TestInstanceResealMovesEveryOwnersValues` (`tests/plugins/key_versions_test.go`) moves real values: an account's provider tokens and a TOTP secret. It then checks that a second run moves nothing, and that an app without the old version opens them.
 
 ### The encryptor is required for tokens
 

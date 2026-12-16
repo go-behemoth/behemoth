@@ -218,6 +218,7 @@ The audit log records actions on accounts: who signed up and signed in, which si
 | `ratelimit.exceeded` | a rate limit stopped a request, the first time in its window | denied |
 | `migration.applied` | a migration was applied | success |
 | `crypto.secret.rotated` | a secret rotation took effect | success |
+| `crypto.secret.resealed` | `Instance.Reseal` moved the values sealed under a version of the master secret to the current one, or an owner's error stopped it | success, failure |
 
 Each event has:
 

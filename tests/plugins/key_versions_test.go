@@ -16,6 +16,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/twofactor"
 	"github.com/go-behemoth/behemoth/plugins/twofactor/totp"
 	"github.com/go-behemoth/behemoth/store"
+	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -135,6 +136,47 @@ func TestEmailPasswordCountsAndDropsTheHashesOfAVersion(t *testing.T) {
 	err = second.passwords.DropHashed(ctx, 2)
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
 	assert.Equal(t, 1, second.rows(t, models.AccountTable, "provider_id = 'credential'"), "nothing is dropped")
+}
+
+// Instance.Reseal moves every owner's values off version 1: the store's
+// provider tokens, then the two-factor plugin's TOTP secret. It records
+// the counts, and a second run has nothing left to move. An app without
+// version 1 then opens both.
+func TestInstanceResealMovesEveryOwnersValues(t *testing.T) {
+	ctx := context.Background()
+	opts := twofactor.Options{Issuer: "Example"}
+	first := bootTwoFactor(t, opts, nil)
+	ada, adaCtx, _ := first.signedIn(t, "ada@example.com")
+	adaSecret, _ := first.enableTOTP(t, adaCtx)
+	require.NoError(t, first.ac.Store.CreateAccount(ctx, &models.Account{UserID: ada.ID, ProviderID: "github", AccountID: "gh-ada",
+		AccessToken: "access", RefreshToken: "refresh"}))
+
+	second, err := bootTwoFactorOn(t, first.db, false, opts, secretsAt(2, 1, 2))
+	require.NoError(t, err)
+	dry, err := second.inst.Reseal(ctx, 1, store.ResealOptions{DryRun: true})
+	require.NoError(t, err)
+	assert.Equal(t, store.ResealReport{Left: 3}, dry)
+	report, err := second.inst.Reseal(ctx, 1, store.ResealOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, store.ResealReport{Resealed: 3}, report, "the two provider tokens and the TOTP secret")
+	again, err := second.inst.Reseal(ctx, 1, store.ResealOptions{})
+	require.NoError(t, err)
+	assert.Equal(t, store.ResealReport{}, again)
+	events := second.rec.Audit.OfType(telemetry.AuditSecretResealed)
+	require.Len(t, events, 2, "no event for the dry run")
+	assert.EqualValues(t, 3, events[0].Metadata["resealed"])
+	assert.EqualValues(t, 0, events[1].Metadata["resealed"])
+	second.pendingSignIn(t, "ada@example.com") // moves the password to version 2
+
+	third, err := bootTwoFactorOn(t, first.db, false, opts, secretsAt(2, 2))
+	require.NoError(t, err)
+	account, err := third.ac.Store.FindAccount(ctx, "github", "gh-ada")
+	require.NoError(t, err)
+	assert.Equal(t, "access", account.AccessToken)
+	assert.Equal(t, "refresh", account.RefreshToken)
+	_, pendingCtx := third.pendingSignIn(t, "ada@example.com")
+	_, err = third.plugin.Verify(pendingCtx, twofactor.VerifyRequest{Method: twofactor.MethodTOTP, Code: nextTOTP(adaSecret)})
+	assert.NoError(t, err, "the TOTP secret opens without version 1")
 }
 
 // The OAuth plugin lists the purpose of its PKCE verifiers, and moves

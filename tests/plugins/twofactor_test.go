@@ -28,6 +28,7 @@ import (
 )
 
 type twoFactorApp struct {
+	inst      *engine.Instance
 	ac        *core.AuthContext
 	passwords *emailpassword.Plugin
 	plugin    *twofactor.Plugin
@@ -87,7 +88,7 @@ func bootTwoFactorOn(t *testing.T, db *sql.DB, migrate bool, opts twofactor.Opti
 	if err != nil {
 		return nil, err
 	}
-	app.ac = inst.Auth
+	app.inst, app.ac = inst, inst.Auth
 	return app, nil
 }
 
