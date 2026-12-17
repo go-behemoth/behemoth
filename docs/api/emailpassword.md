@@ -88,7 +88,7 @@ The bound works as follows:
 
 ## Stored hashes move at sign-in
 
-After a password matches, sign-in checks how its stored hash was made. If the hash was made under another version of the master secret, or with weaker `crypto.Params` than the current ones, sign-in hashes the password again and stores the new hash. After a rotation, the hashes of users who sign in move to the new version, so the old version is needed only for users who haven't signed in since. See [Keep every version](secrets.md#keep-every-version).
+After a password matches, sign-in checks how its stored hash was made. If the hash was made under another version of the master secret, or with weaker `crypto.Params` than the current ones, sign-in hashes the password again and stores the new hash. After a rotation, the hashes of users who sign in move to the new version, so the old version is needed only for users who haven't signed in since. See [Retire a version](secrets.md#retire-a-version).
 
 - The password is the same, so nothing else changes: the user's sessions stay, no notice is sent, and no hook point fires for the new hash.
 - That sign-in hashes the password twice. The second hash waits under the bound above, like any other.

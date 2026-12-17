@@ -204,9 +204,15 @@ With `Env`, each change is a restart of every replica. First add `2:<hex>` to `B
 
 A deployment with a single replica can make both changes without waiting between them. To undo a rotation, make the previous version current again, and keep the new one: what was produced under it still needs it.
 
-## Keep every version
+Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change loads the new secret, and can't check or open what the others produced under that version. Add a new version instead.
 
-Keep every version in the source until you retire it ([Reseal, count, and retire a version](#reseal-count-and-retire-a-version)). A process that starts without a version can't check or open what that version hashed, signed, or encrypted, and loses:
+## Retire a version
+
+Keep every version in the source until you retire it. Retiring a version moves what can move to the current version, drops what can't, and marks the version retired in `secret_versions`. You can then remove it from the source.
+
+### What a missing version takes with it
+
+A process that starts without a version can't check or open what that version hashed, signed, or encrypted, and loses:
 
 - the two-factor enrollments made under it: those users can't pass the second step with their authenticator app or a recovery code
 - the OAuth provider tokens stored under it
@@ -215,11 +221,57 @@ Keep every version in the source until you retire it ([Reseal, count, and retire
 
 A session, link, or code made under a version the process doesn't hold is refused as one that doesn't match, and the user signs in again or asks for a new one. A session is answered `401` with `session_invalid`, and a cookie delivery removes the cookie. A link or a code gets the answer its flow gives a wrong one. The metric `behemoth.session.validated` counts such a session with the reason `unknown_key_version`. For a recovery code, the `auth.twoFactor.verifyFailed` audit event has `unknown_key_version` as `causeCode`.
 
-Removing a version's file or entry changes nothing in a running process. The version is gone at the next start.
+### Retire a version after a rotation
+
+Some values move to the current version as they are used: a session when its user makes a request, and a password hash when its user signs in. The rest move when you reseal them, or are dropped when you retire the version.
+
+1. [Rotate the master secret](#rotate-the-master-secret), and wait until every replica has the new version as current. A replica that still seals under the old version writes values under it after you count.
+2. Give the values time to move, as long as your policy allows. A user who signs in during the wait keeps their password. Call `VersionUsage` to see what is left. Tokens of a kind kept in the key-value storage aren't counted, so wait out the longest time to live among them.
+3. Run `Reseal`, with `DryRun` first if you want the count. A value in the report's `Failed` didn't open, and it keeps the version from retiring: the Warn line `sealed values didn't open, and stay under their version of the master secret` names it by table, primary key, and column. Behemoth doesn't change such a value: compare it with its row.
+4. Run `RetireVersion`. Without `Drop`, it refuses while sessions, tokens, codes, or hashes are left, and its error counts them. With `Drop`, it drops them and marks the version retired. The returned counts say how many users lost their password: tell them to reset it.
+5. Remove the version from the source. Each replica stops holding it at its next start.
+
+Run the calls from one process that boots your application, such as an admin command, on one replica:
+
+```go
+// retireVersion moves what can move off version, then retires it and
+// drops what is left.
+func retireVersion(ctx context.Context, inst *engine.Instance, version int) error {
+	report, err := inst.Reseal(ctx, version, store.ResealOptions{})
+	if err != nil {
+		return err
+	}
+	if len(report.Failed) > 0 {
+		return fmt.Errorf("%d values under version %d didn't open", len(report.Failed), version)
+	}
+	usage, err := inst.RetireVersion(ctx, version, engine.RetireOptions{Drop: true})
+	if err != nil {
+		return err
+	}
+	for _, h := range usage.Hashed {
+		log.Printf("dropped %d hashes in %s.%s", h.Count, h.Table, h.Column)
+	}
+	return nil
+}
+```
+
+### Retire a compromised version
+
+Whoever holds a compromised version can sign session tokens that every replica accepts while it holds the version. Retire it with the same calls, without the waits:
+
+1. Add a new version and make it current in one change. Until every replica holds the new version, a session or token that one replica hands out can be refused by another, and its user signs in again.
+2. Once every replica has logged `secret rotation applied` with the new version as current, run `Reseal`, then `RetireVersion` with `Drop`. Users who haven't signed in since the rotation lose their password and their unused recovery codes: tell them to reset the password.
+3. Remove the version from the source, and restart every replica. A running process keeps the version until it restarts. Signed session tokens aren't stored, so `RetireVersion` can't end them, and a replica accepts them until it restarts or they expire.
+
+A reseal doesn't protect a copy of the database taken while the version was compromised: whoever has both can open the provider tokens and TOTP secrets sealed in it. Treat those as exposed.
+
+### The check at start
 
 Behemoth records each version a process holds in the core table `secret_versions`, at every start and after each rotation the process applies. The table needs a migration: see [Secret versions](core-tables.md#secret-versions).
 
 At every start, `Boot` compares the table with the source. It refuses to start while a version that the table records, and that isn't retired, is missing from the source, and its error names every such version (see [Errors](#errors)). The refused start writes nothing. Put the version back, and retire it before you remove it.
+
+Removing a version's file or entry changes nothing in a running process. The version is gone at the next start.
 
 To start without a version you can't put back, such as one whose secret is lost, list it in `engine.BootConfig.AllowMissingSecretVersions`:
 
@@ -230,13 +282,11 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-The values that depended on the version are lost, as the list above describes. Retire the version with `RetireVersion`, then remove it from the list. `RetireVersion` refuses the version while values are still sealed under it, and they can't be resealed without its secret, so keep the version in the list until then. `Boot` logs a warning at every start while the list isn't empty, and fails on a version under 1.
-
-Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change loads the new secret, and can't check or open what the others produced under that version. Add a new version instead.
+The values that depended on the version are lost, as [What a missing version takes with it](#what-a-missing-version-takes-with-it) describes. Retire the version with `RetireVersion`, then remove it from the list. `RetireVersion` refuses the version while values are still sealed under it, and they can't be resealed without its secret, so keep the version in the list until then. `Boot` logs a warning at every start while the list isn't empty, and fails on a version under 1.
 
 ## Reseal, count, and retire a version
 
-The `*engine.Instance` that `Boot` returns has three methods for taking a version out of use. Call them once the rotation has reached every replica: a replica that still has the old version as current keeps writing values under it.
+The `*engine.Instance` that `Boot` returns has three methods for taking a version out of use. [Retire a version](#retire-a-version) gives the order to call them in. Call them once the rotation has reached every replica: a replica that still has the old version as current keeps writing values under it.
 
 ### `Reseal`
 
@@ -332,4 +382,4 @@ When the source lacks a version that `secret_versions` records and that isn't re
 Boot: the secret source lacks versions of the master secret that the table secret_versions records and that aren't retired: 1. Values sealed, hashed, or signed under them may still depend on them. Put each back in the source, and retire it with Instance.RetireVersion before you remove it. To start without one, such as one whose secret is lost, list it in BootConfig.AllowMissingSecretVersions, then retire it
 ```
 
-See [Keep every version](#keep-every-version).
+See [The check at start](#the-check-at-start).

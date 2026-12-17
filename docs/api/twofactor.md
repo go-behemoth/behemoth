@@ -196,7 +196,7 @@ The flows behave as follows:
 
 The after and failed points are audited. Every flow publishes the user under `hooks.HookValueUserID` in `Values`, for rate-limit rules.
 
-A recovery code made under a version of the master secret that the process no longer holds can't be checked, and fails with `invalid_code` like a wrong one. Its `auth.twoFactor.verifyFailed` audit event has `unknown_key_version` as `causeCode`. See [Keep every version](secrets.md#keep-every-version).
+A recovery code made under a version of the master secret that the process no longer holds can't be checked, and fails with `invalid_code` like a wrong one. Its `auth.twoFactor.verifyFailed` audit event has `unknown_key_version` as `causeCode`. See [Retire a version](secrets.md#retire-a-version).
 
 A sign-in that waits for a second factor fires `auth.signIn.after` once its first factor passes, with a pending session in the result. The finished sign-in is `auth.twoFactor.afterVerify`. A handler that acts on finished sign-ins checks `Session.State`, or listens on that point.
 

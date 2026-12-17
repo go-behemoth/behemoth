@@ -122,7 +122,7 @@ These points also apply:
 - `password_hash` is not sealed. It is a one-way hash and is stored as given in both paths. Hash it with `ac.Crypto.Passwords` before you store it.
 - If you need to write tokens directly, use `UpdateAccount` for the token columns and the adapter for the rest.
 - `Store.Seal(value, binding)` returns the sealed form of a value, and `Store.Open(sealed, binding)` reads it back. Use them for a secret your plugin keeps in a table of its own or in a token's metadata. The `store.SealBinding` names what the value is (`Purpose`, starting with your plugin's name) and what it belongs to (`Owner`, such as the user's id). `Open` reads the value only with the binding it was sealed with, so a value copied into another user's row can't be read there. Pick an owner that never changes, and use the same purpose and owner to open the value.
-- List each purpose your plugin seals in `SealPurposes`, and move your values to the current version of the master secret in `Reseal`, with `Store.ResealColumn`: these are the two methods of `core.SealedValuesPlugin`. The store that `engine.Boot` builds refuses to seal a purpose that no plugin lists, with a configuration error. `Boot` refuses to start when a purpose doesn't start with your plugin's name and a dot, or when another plugin lists it too.
+- List each purpose your plugin seals in `SealPurposes`, and move your values to the current version of the master secret in `Reseal`, with `Store.ResealColumn`: these are the two methods of `core.SealedValuesPlugin`. The store that `engine.Boot` builds refuses to seal a purpose that no plugin lists, with a configuration error. `Boot` refuses to start when a purpose doesn't start with your plugin's name and a dot, or when another plugin lists it too. [Keep secrets in a plugin](plugin-secrets.md) has examples, and covers keyed hashes (`core.HashedValuesPlugin`).
 
 ## Sessions
 
@@ -186,7 +186,7 @@ A reservation behaves as follows:
 
 `secret_versions` records each version of the master secret that the application held, and when the version retired. Values sealed, hashed, or signed under a version that hasn't retired may still depend on it. At every start, `engine.Boot` records each version its key manager holds. After each rotation that the secret watch applies, it records them again. `Instance.RetireVersion` marks a version retired ([Reseal, count, and retire a version](secrets.md#reseal-count-and-retire-a-version)). Don't write the table from a plugin. To read it, use `Store.ListSecretVersions`, which returns the rows in the order of the versions.
 
-At every start, `Boot` also refuses to start while a version that the table records, and that isn't retired, is missing from the secret source, unless `BootConfig.AllowMissingSecretVersions` lists it ([Keep every version](secrets.md#keep-every-version)).
+At every start, `Boot` also refuses to start while a version that the table records, and that isn't retired, is missing from the secret source, unless `BootConfig.AllowMissingSecretVersions` lists it ([The check at start](secrets.md#the-check-at-start)).
 
 The table is on by default, and `Boot` fails with a configuration error when it is missing. Apply the migration that creates it before you deploy a version of Behemoth that has it. To leave the table out of the schema, set `PrepareConfig.SkipSecretVersions`: the migrations you generate then create no such table, and `Boot` records and checks nothing. It logs a warning at every start.
 

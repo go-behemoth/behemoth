@@ -278,7 +278,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [OAuth](./docs/api/oauth.md) | Sign-in through an OAuth 2.0 or OpenID Connect provider: providers, the callback page, linking provider accounts, the provider's tokens, routes, and rate limits |
 | [Email verification](./docs/api/emailverification.md) | Confirming a user's address: when a link is sent, routes, requiring a verified email, and changing an address safely |
 | [Configuration files](./docs/api/configuration-files.md) | Building the plugins from a YAML, TOML, or JSON file: the factories, how values are read, the options only code can set, and the errors |
-| [Secrets](./docs/api/secrets.md) | The master secret every key comes from: choosing a source, mounting it on Kubernetes or Docker Compose, rotating it, and OAuth client secrets |
+| [Secrets](./docs/api/secrets.md) | The master secret every key comes from: choosing a source, mounting it on Kubernetes or Docker Compose, rotating it, retiring a version, and OAuth client secrets |
 | [Mail](./docs/api/mail.md) | The mail sender plugins use, and waiting or background sends |
 | [Router adapters](./docs/api/routers.md) | Mounting the routes on `net/http`, Gin, Echo, chi, or Fiber, and what is specific to each |
 | [Callers and permissions](./docs/api/callers.md) | Who a call runs for: reading the caller, naming your own code, authenticating another transport, and the permissions flows require |
@@ -290,6 +290,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [Telemetry](./docs/api/telemetry.md) | Loggers, audit, metrics, tracing, and the OpenTelemetry adapter |
 | [Command line](./docs/api/cli.md) | `behemoth generate` and `behemoth migrate`: setup, the launcher, its questions, and the draft file. `behemoth secret generate`, which prints a new master secret |
 | [Core tables](./docs/api/core-tables.md) | Writing Behemoth's tables from a plugin |
+| [Secrets in a plugin](./docs/api/plugin-secrets.md) | Sealing or hashing a secret in a plugin, and moving or dropping it when a version of the master secret retires |
 | [Supported databases](./docs/api/supported-databases.md) | The releases of PostgreSQL, MySQL, SQL Server, MongoDB, Redis, and SQLite that Behemoth supports, and running the tests against another release |
 | [MongoDB](./docs/api/mongodb.md) | What the server needs, and creating the indexes a schema declares |
 
