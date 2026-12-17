@@ -481,7 +481,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	mailer := messaging.NewMailer(cfg.Mail, tel)
 	sms := messaging.NewSMS(cfg.SMS, tel)
 	runCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
-	inst := &Instance{cancel: cancel, mail: mailer, sms: sms, plugins: booted, skipSecretVersions: app.SkipSecretVersions}
+	inst := &Instance{db: db, kv: kv, cancel: cancel, mail: mailer, sms: sms, plugins: booted, skipSecretVersions: app.SkipSecretVersions}
 
 	defer func() {
 		if err == nil {

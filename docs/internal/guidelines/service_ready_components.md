@@ -120,6 +120,8 @@ New background work that `Boot` starts joins the instance, so that one `Close` s
 
 `Close` waits until the work has stopped, or until its context ends. Its error names each part that did not finish, such as `mail queue: context deadline exceeded`, and nothing that had already stopped or had nothing to do, even when the context has already ended. An error from `Close` then means something was still running when it stopped waiting. For this, each part keeps a sign of being done that `Close` can check without blocking: the queue's count of pending messages, and the watch's `watchDone` channel. A `select` alone is not enough. Given a context that has ended and a goroutine that has not run yet, it almost always picks the context.
 
+`Instance.Ready` reports whether the instance can serve: whether the database answers, and the key-value storage when there is one. It reads through `behemoth.Database` and `KeyValueStorage`, so an adapter needs no method of its own for it. It fails from the start of `Close`, so a load balancer stops sending requests while the work drains. Core gets no health route: the application, or the service, wires `Ready` to one ([Check readiness](../../api/routers.md#check-readiness)).
+
 A platform stops a process with `SIGTERM` and kills it some seconds later. Work that has no stop is cut off there. The service's `main` will stop its listener and then call `Instance.Close` within that time, as [Shut down](../../api/routers.md#shut-down) shows a library application doing.
 
 ### Nothing that matters lives only in memory

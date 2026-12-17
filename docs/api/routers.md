@@ -77,6 +77,32 @@ The context you give `Boot` bounds `Boot` alone: the database checks and the fir
 
 [examples/quickstart](../../examples/quickstart) is a complete server that stops this way.
 
+## Check readiness
+
+`Instance.Ready` reports whether the instance can serve requests. It returns nil when the database answers, and the key-value storage when you gave `Boot` one. Behemoth adds no health route: wire `Ready` to one of your own, such as the route a Kubernetes readiness probe calls.
+
+```go
+mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := inst.Ready(ctx); err != nil {
+		log.Printf("not ready: %v", err)
+		http.Error(w, "not ready", http.StatusServiceUnavailable)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+})
+```
+
+- Give `Ready` a deadline shorter than the probe's timeout, so that a database that stops answering fails the check before the probe gives up. `Ready` adds no timeout of its own.
+- `Ready` reads one row from the database and one key from the key-value storage. A read that finds nothing is an answer. A missing table or a refused permission fails the check.
+- The error names each part that failed, such as `database: context deadline exceeded`. It can hold the text of a database error, so log it and keep it out of the response.
+- From the start of `Close`, `Ready` returns `engine.ErrInstanceClosed`, so a load balancer stops sending requests while the queues drain.
+- `Ready` doesn't check the mail and SMS senders, the OAuth providers, or the secret source. Requests can still be served while they are down.
+- Don't use `Ready` for a liveness probe. A database outage would then restart every replica, and a restart doesn't bring the database back.
+
+`Ready` logs nothing and records no metric, since a probe calls it often.
+
 ## net/http
 
 ```go
