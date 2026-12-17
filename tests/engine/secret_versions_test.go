@@ -75,12 +75,21 @@ func secrets(versions ...int) map[int]string {
 // that are about the master secret.
 func bootHolding(t *testing.T, prepared *engine.PreparedApp, db *sql.DB, current int, versions ...int) ([]telemetrytest.LogEntry, error) {
 	t.Helper()
+	_, warnings, err := bootAllowing(t, prepared, db, nil, current, versions...)
+	return warnings, err
+}
+
+// bootAllowing is bootHolding with BootConfig.AllowMissingSecretVersions
+// set to allowed. It also returns the instance.
+func bootAllowing(t *testing.T, prepared *engine.PreparedApp, db *sql.DB, allowed []int, current int, versions ...int) (*engine.Instance, []telemetrytest.LogEntry, error) {
+	t.Helper()
 	tel, rec := telemetrytest.New()
-	_, err := testutils.Boot(t, t.Context(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
-		Crypto:    crypto.Config{Secrets: crypto.StaticSecretSource{Secrets: secrets(versions...), Current: current}},
-		Telemetry: tel,
+	inst, err := testutils.Boot(t, t.Context(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
+		Crypto:                     crypto.Config{Secrets: crypto.StaticSecretSource{Secrets: secrets(versions...), Current: current}},
+		AllowMissingSecretVersions: allowed,
+		Telemetry:                  tel,
 	})
-	return aboutTheMasterSecret(rec, slog.LevelWarn), err
+	return inst, aboutTheMasterSecret(rec, slog.LevelWarn), err
 }
 
 // recorded returns the rows of secret_versions in db, by version.
@@ -179,6 +188,124 @@ func TestFailedBootRecordsNoVersion(t *testing.T) {
 	})
 	require.Error(t, err)
 	assert.Empty(t, recorded(t, prepared, db))
+}
+
+// A start without a version that secret_versions records and that isn't
+// retired fails with a configuration error that names every such version,
+// says how to retire it, and names the setting that lets a start go on
+// without it. The refused start records nothing, not even a version it
+// holds for the first time.
+func TestBootRefusesAMissingVersion(t *testing.T) {
+	prepared, err := engine.Prepare(nil, engine.PrepareConfig{})
+	require.NoError(t, err)
+	db := versionsDB(t, prepared)
+	_, err = bootHolding(t, prepared, db, 3, 1, 2, 3)
+	require.NoError(t, err)
+
+	_, err = bootHolding(t, prepared, db, 4, 3, 4)
+	require.Error(t, err)
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
+	for _, want := range []string{"secret_versions", "aren't retired: 1, 2.", "Instance.RetireVersion", "BootConfig.AllowMissingSecretVersions"} {
+		assert.Contains(t, err.Error(), want)
+	}
+	rows := recorded(t, prepared, db)
+	assert.Len(t, rows, 3, "version 4 isn't recorded")
+	assert.NotContains(t, rows, 4)
+}
+
+// A retired version may be missing: nothing depends on it. One put back in
+// the source, without being current, starts too and stays retired.
+func TestBootStartsWithoutARetiredVersion(t *testing.T) {
+	prepared, err := engine.Prepare(nil, engine.PrepareConfig{})
+	require.NoError(t, err)
+	db := versionsDB(t, prepared)
+	_, err = bootHolding(t, prepared, db, 2, 1, 2)
+	require.NoError(t, err)
+	require.NoError(t, versionsStore(prepared, db).MarkSecretVersionRetired(t.Context(), 1))
+
+	warnings, err := bootHolding(t, prepared, db, 2, 2)
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
+
+	_, err = bootHolding(t, prepared, db, 2, 1, 2)
+	require.NoError(t, err)
+	assert.NotNil(t, recorded(t, prepared, db)[1].RetiredAt)
+}
+
+// AllowMissingSecretVersions lets Boot start without the versions it lists,
+// with a Warn line at each start that names the listed versions and those
+// missing. The instance then retires the version, and a start without the
+// setting goes on. A missing version the setting doesn't list is still
+// refused, and the error names only that one.
+func TestBootStartsWithoutAnAllowedVersion(t *testing.T) {
+	prepared, err := engine.Prepare(nil, engine.PrepareConfig{})
+	require.NoError(t, err)
+	db := versionsDB(t, prepared)
+	_, err = bootHolding(t, prepared, db, 3, 1, 2, 3)
+	require.NoError(t, err)
+
+	_, _, err = bootAllowing(t, prepared, db, []int{1}, 3, 3)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "aren't retired: 2.")
+
+	inst, warnings, err := bootAllowing(t, prepared, db, []int{2, 1}, 3, 3)
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].Message, "BootConfig.AllowMissingSecretVersions is set")
+	assert.Equal(t, []int{1, 2}, warnings[0].Fields["versions"])
+	assert.Equal(t, []int{1, 2}, warnings[0].Fields["missing"])
+
+	for _, version := range []int{1, 2} {
+		_, err = inst.RetireVersion(t.Context(), version, engine.RetireOptions{})
+		require.NoError(t, err, "version %d", version)
+	}
+	warnings, err = bootHolding(t, prepared, db, 3, 3)
+	require.NoError(t, err)
+	assert.Empty(t, warnings)
+
+	_, warnings, err = bootAllowing(t, prepared, db, []int{1}, 3, 3)
+	require.NoError(t, err)
+	require.Len(t, warnings, 1, "the setting warns while it is set")
+	assert.Equal(t, []int{1}, warnings[0].Fields["versions"])
+	assert.Empty(t, warnings[0].Fields["missing"], "version 1 is retired")
+}
+
+// AllowMissingSecretVersions with a version under 1 fails Boot with a
+// configuration error, with the table off too, and records nothing.
+func TestBootRefusesAnAllowedVersionUnderOne(t *testing.T) {
+	for _, skip := range []bool{false, true} {
+		t.Run(fmt.Sprintf("skip=%v", skip), func(t *testing.T) {
+			prepared, err := engine.Prepare(nil, engine.PrepareConfig{SkipSecretVersions: skip})
+			require.NoError(t, err)
+			db := versionsDB(t, prepared)
+			_, _, err = bootAllowing(t, prepared, db, []int{0}, 1, 1)
+			require.Error(t, err)
+			assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
+			assert.Contains(t, err.Error(), "BootConfig.AllowMissingSecretVersions holds 0")
+			if !skip {
+				assert.Empty(t, recorded(t, prepared, db))
+			}
+		})
+	}
+}
+
+// With SkipSecretVersions, Boot checks no version: a start without a
+// version that an earlier start recorded goes on. Every start logs a Warn
+// line about the setting, and none about AllowMissingSecretVersions, which
+// changes nothing then.
+func TestSkippedTableChecksNoVersion(t *testing.T) {
+	prepared, err := engine.Prepare(nil, engine.PrepareConfig{})
+	require.NoError(t, err)
+	db := versionsDB(t, prepared)
+	_, err = bootHolding(t, prepared, db, 2, 1, 2)
+	require.NoError(t, err)
+	skipped, err := engine.Prepare(nil, engine.PrepareConfig{SkipSecretVersions: true})
+	require.NoError(t, err)
+
+	_, warnings, err := bootAllowing(t, skipped, db, []int{1}, 2, 2)
+	require.NoError(t, err)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].Message, "PrepareConfig.SkipSecretVersions is set")
 }
 
 // rotatingSource is a secret source whose test rotates the secrets. rotate

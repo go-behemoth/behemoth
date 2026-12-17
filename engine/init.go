@@ -277,6 +277,18 @@ type BootConfig struct {
 	// false: Boot fails.
 	AllowUnenforcedForeignKeys bool
 
+	// AllowMissingSecretVersions lists versions of the master secret that
+	// Boot may start without. Boot refuses to start when a version that the
+	// secret_versions table records, and that isn't retired, is missing
+	// from the secret source, since values may still depend on it. A
+	// listed version is let through, such as one whose secret is lost, so
+	// that the instance can start and Instance.RetireVersion can retire it.
+	// Remove the version from the list once it is retired. Boot logs a
+	// warning at each start while the list isn't empty, and fails on a
+	// version under 1. With PrepareConfig.SkipSecretVersions set, Boot
+	// checks no version, and the list changes nothing. Default empty.
+	AllowMissingSecretVersions []int
+
 	// Audit says what the audit events behemoth records hold. Zero value =
 	// every event in full, the client's IP address and user agent included.
 	// Where events go is Telemetry's audit recorder.
@@ -594,8 +606,13 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 	// After every check that needs no database, so that a configuration
 	// mistake writes nothing.
+	if err := checkAllowedMissingVersions(cfg.AllowMissingSecretVersions); err != nil {
+		return nil, err
+	}
+	var allowedMissing []int
 	if !app.SkipSecretVersions {
-		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, bootLog); err != nil {
+		allowedMissing, err = checkAndRecordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, cfg.AllowMissingSecretVersions, bootLog)
+		if err != nil {
 			return nil, err
 		}
 		// Before the watch starts, so that no rotation goes unrecorded. Its
@@ -605,7 +622,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 
 	watchable := cryptoSuite.Watchable()
-	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, cfg)
+	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, cfg, app.SkipSecretVersions, allowedMissing)
 	// Last, so that a Boot that fails has started no watch.
 	// A source that can't report new secrets doesn't get a new goroutine and
 	// its Watch would return immediately.
@@ -692,7 +709,10 @@ func bootLogger(tel *telemetry.Telemetry, w io.Writer) telemetry.Logger {
 // logBootSummary writes one Info line describing what Boot built, and one
 // Warn line per configuration that is valid but probably a mistake, or that
 // weakens a protection. It runs last, so a line means Boot succeeded.
-func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, cfg BootConfig) {
+// skipSecretVersions is PrepareConfig.SkipSecretVersions, and allowedMissing
+// the versions of the master secret that cfg.AllowMissingSecretVersions let
+// this start go on without (logSecretVersionWarnings).
+func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, cfg BootConfig, skipSecretVersions bool, allowedMissing []int) {
 	log.Info(ctx, "behemoth booted", behemoth.M{
 		"plugins":        order,
 		"routes":         routes,
@@ -746,6 +766,7 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, r
 		log.Warn(ctx, "SessionConfig.CacheFailureMode is fail_open; a revoke whose session cache write fails succeeds, and the cached copy keeps the session valid until it expires",
 			behemoth.M{"cache_ttl": ttl.String()})
 	}
+	logSecretVersionWarnings(ctx, log, skipSecretVersions, cfg.AllowMissingSecretVersions, allowedMissing)
 }
 
 // plainHTTPOrigins returns the trusted origins (trusted, as in

@@ -58,8 +58,10 @@ func newRestartingServer(t *testing.T) *restartingServer {
 }
 
 // boot starts the app with a source that holds versions, current being the
-// current version, and serves it from then on. It returns the instance and
-// what its telemetry recorded.
+// current version, and serves it from then on. Boot may start without any
+// version recorded earlier (BootConfig.AllowMissingSecretVersions), as when
+// its secret is lost. It returns the instance and what its telemetry
+// recorded.
 func (s *restartingServer) boot(t *testing.T, current int, versions ...int) (*engine.Instance, *telemetrytest.Recorder) {
 	t.Helper()
 	secrets := map[int]string{}
@@ -69,8 +71,9 @@ func (s *restartingServer) boot(t *testing.T, current int, versions ...int) (*en
 	mux := http.NewServeMux()
 	tel, rec := telemetrytest.New()
 	inst, err := testutils.Boot(t, context.Background(), s.prepared, sqliteAdapter.NewSQLiteAdapter(s.db, s.prepared.Resolver), engine.BootConfig{
-		Crypto:  crypto.Config{Secrets: crypto.StaticSecretSource{Secrets: secrets, Current: current}},
-		Session: core.SessionConfig{ExpiresIn: time.Hour},
+		Crypto:                     crypto.Config{Secrets: crypto.StaticSecretSource{Secrets: secrets, Current: current}},
+		AllowMissingSecretVersions: []int{1, 2},
+		Session:                    core.SessionConfig{ExpiresIn: time.Hour},
 		Router: httpapi.RouterConfig{
 			BaseURL: s.srv.URL,
 			Carrier: httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryCookie, CookieInsecure: true},
@@ -158,7 +161,7 @@ func TestRecoveryCodeUnderAMissingKeyVersionIsWrong(t *testing.T) {
 	ada, adaCtx, _ := first.signedIn(t, "ada@example.com")
 	_, confirmed := first.enableTOTP(t, adaCtx)
 
-	second, err := bootTwoFactorOn(t, first.db, false, opts, secretsAt(2, 2)) // a restart without version 1
+	second, err := bootTwoFactorOn(t, first.db, false, opts, secretsLosing([]int{1}, 2, 2)) // a restart without version 1
 	require.NoError(t, err)
 	// The password hash is under version 1 too, so the pending session is
 	// made here, as if the password had matched.

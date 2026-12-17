@@ -37,6 +37,16 @@ func secretsAt(current int, held ...int) func(*engine.BootConfig) {
 	}
 }
 
+// secretsLosing is secretsAt for a start without the versions in lost,
+// which secret_versions records and which aren't retired, as when their
+// secret is lost (BootConfig.AllowMissingSecretVersions).
+func secretsLosing(lost []int, current int, held ...int) func(*engine.BootConfig) {
+	return func(cfg *engine.BootConfig) {
+		secretsAt(current, held...)(cfg)
+		cfg.AllowMissingSecretVersions = lost
+	}
+}
+
 // After a rotation to version 2, the two-factor plugin moves the TOTP
 // secrets, set up and pending, to version 2, and counts and drops the
 // recovery codes under version 1 that aren't used. Then, on an app without
@@ -82,6 +92,8 @@ func TestTwoFactorMovesItsValuesOffAVersion(t *testing.T) {
 	// Sign-in on the second app moves both passwords to version 2.
 	second.pendingSignIn(t, "ada@example.com")
 	second.signIn(t, "bob@example.com")
+	_, err = second.inst.RetireVersion(ctx, 1, engine.RetireOptions{Drop: true}) // the sessions under version 1
+	require.NoError(t, err)
 
 	third, err := bootTwoFactorOn(t, first.db, false, opts, secretsAt(2, 2))
 	require.NoError(t, err)
@@ -166,7 +178,9 @@ func TestInstanceResealMovesEveryOwnersValues(t *testing.T) {
 	require.Len(t, events, 2, "no event for the dry run")
 	assert.EqualValues(t, 3, events[0].Metadata["resealed"])
 	assert.EqualValues(t, 0, events[1].Metadata["resealed"])
-	second.pendingSignIn(t, "ada@example.com") // moves the password to version 2
+	second.pendingSignIn(t, "ada@example.com")                                   // moves the password to version 2
+	_, err = second.inst.RetireVersion(ctx, 1, engine.RetireOptions{Drop: true}) // the sessions under version 1
+	require.NoError(t, err)
 
 	third, err := bootTwoFactorOn(t, first.db, false, opts, secretsAt(2, 2))
 	require.NoError(t, err)

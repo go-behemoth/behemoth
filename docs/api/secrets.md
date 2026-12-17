@@ -219,13 +219,24 @@ Removing a version's file or entry changes nothing in a running process. The ver
 
 Behemoth records each version a process holds in the core table `secret_versions`, at every start and after each rotation the process applies. The table needs a migration: see [Secret versions](core-tables.md#secret-versions).
 
+At every start, `Boot` compares the table with the source. It refuses to start while a version that the table records, and that isn't retired, is missing from the source, and its error names every such version (see [Errors](#errors)). The refused start writes nothing. Put the version back, and retire it before you remove it.
+
+To start without a version you can't put back, such as one whose secret is lost, list it in `engine.BootConfig.AllowMissingSecretVersions`:
+
+```go
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
+	Crypto:                     crypto.Config{Secrets: source},
+	AllowMissingSecretVersions: []int{1},
+})
+```
+
+The values that depended on the version are lost, as the list above describes. Retire the version with `RetireVersion`, then remove it from the list. `RetireVersion` refuses the version while values are still sealed under it, and they can't be resealed without its secret, so keep the version in the list until then. `Boot` logs a warning at every start while the list isn't empty, and fails on a version under 1.
+
 Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change loads the new secret, and can't check or open what the others produced under that version. Add a new version instead.
 
 ## Reseal, count, and retire a version
 
 The `*engine.Instance` that `Boot` returns has three methods for taking a version out of use. Call them once the rotation has reached every replica: a replica that still has the old version as current keeps writing values under it.
-
-`Experimental:` `Boot` doesn't check yet that a version missing from the source was retired, so nothing stops a start without a version that values still depend on.
 
 ### `Reseal`
 
@@ -281,6 +292,8 @@ Last, it marks the version retired in `secret_versions`. With `PrepareConfig.Ski
 - `secret source load failed; trying again at the next poll` (Warn) for a read of the directory that failed, with the error. It goes through the `Telemetry` of the `Dir`.
 - `rejected invalid secret rotation update` (Error) for a change that the process refused, with the reason, such as a version whose secret changed or a secret that is too short.
 - `the current version of the master secret was retired; its mark is removed, since new values depend on it` (Warn) when a version that `secret_versions` marks retired is current at a start, or becomes current at a rotation, with the version in `version`. Keep that version in the source.
+- `BootConfig.AllowMissingSecretVersions is set; Boot starts without the versions of the master secret it lists, although values may still depend on them. Retire each with Instance.RetireVersion, then remove it from the setting` (Warn), at every start while the list isn't empty, with the listed versions in `versions` and those missing from the source at this start in `missing`. Remove a version from the list once it is retired.
+- `PrepareConfig.SkipSecretVersions is set; Boot records no version of the master secret, and a start without a version that values still depend on goes unnoticed` (Warn), at every start with the table off.
 - `recording the versions of the master secret after a rotation failed; the next start records the versions it holds` (Error), with `versions`, `added`, `current`, and the error. The rotation stays in place.
 - `a rotation made a version of the master secret current, and removing its retired mark failed` (Error), with `version` and the error.
 - `values sealed under a version of the master secret were resealed` (Info), for each run of `Reseal`, with `version`, `current`, `dryRun`, `resealed`, `changed`, `failed`, and `left`. A run that an owner's error stopped logs `the reseal of a version of the master secret stopped on an error; running it again is safe` (Error) instead, with `stoppedAt` and the error.
@@ -312,3 +325,11 @@ Boot: the table secret_versions doesn't exist: generate and apply the migration 
 ```
 
 Apply the migration before you deploy, as [Secret versions](core-tables.md#secret-versions) describes.
+
+When the source lacks a version that `secret_versions` records and that isn't retired, `Boot` stops with a configuration error that names every such version:
+
+```text
+Boot: the secret source lacks versions of the master secret that the table secret_versions records and that aren't retired: 1. Values sealed, hashed, or signed under them may still depend on them. Put each back in the source, and retire it with Instance.RetireVersion before you remove it. To start without one, such as one whose secret is lost, list it in BootConfig.AllowMissingSecretVersions, then retire it
+```
+
+See [Keep every version](#keep-every-version).

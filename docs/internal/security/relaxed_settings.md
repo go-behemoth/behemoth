@@ -1,6 +1,6 @@
 # Relaxed settings
 
-Behemoth has no development mode. When development needs a protection relaxed, the application turns on a setting named for what it relaxes. `Boot` then logs a Warn line about it at every start. This document lists those settings, their warnings, the combinations `Boot` refuses, and the relaxations that have no warning yet. It is current as of 2026-12-12.
+Behemoth has no development mode. When development needs a protection relaxed, the application turns on a setting named for what it relaxes. `Boot` then logs a Warn line about it at every start. This document lists those settings, their warnings, the combinations `Boot` refuses, and the relaxations that have no warning yet. It is current as of 2026-12-17.
 
 `Boot` writes the warnings to the application's logger, with the component `boot`. When the application set no logger, it writes them to standard error. [`../telemetry/logging.md`](../telemetry/logging.md) gives the text of each line and its fields.
 
@@ -16,6 +16,8 @@ Each setting is off by default, so a configuration that leaves them all out keep
 | The `Disabled` field of an entry in `RateLimitConfig.Rules` | The rule counts nothing. A disabled route rule leaves its routes without a limit. | the same line, with the rule's name in `disabled` | at every start | a name no rule has |
 | `SessionConfig.CacheFailureMode` set to `core.FailOpen` | A revoke whose session cache write fails succeeds. The cached copy keeps the session valid until it expires: after `VersionedCacheTTL` (5 minutes by default) with a storage that has versions, and after `UnversionedCacheTTL` (1 minute by default) with one that has none. | `SessionConfig.CacheFailureMode is fail_open`, with the field `cache_ttl` | at a start with a key-value storage in `BootConfig.KV` | a mode `Boot` does not know |
 | `BootConfig.AllowUnenforcedForeignKeys` | `Boot` starts on a database that does not enforce foreign keys, such as SQLite opened without `_foreign_keys=on`. A session can then outlive a user deleted while signing in. | `foreign keys are not enforced` | at a start where the database's foreign key check fails | Without the setting, `Boot` fails on such a database. |
+| `PrepareConfig.SkipSecretVersions` | `Boot` records no version of the master secret, and a start without a version that values still depend on goes unnoticed. Meant for a deployment that never retires a version. See ADR-0016. | `PrepareConfig.SkipSecretVersions is set` | at every start | nothing |
+| `BootConfig.AllowMissingSecretVersions` | `Boot` starts without the versions it lists, although `secret_versions` records them and they aren't retired. Meant for a version whose secret is lost, until `Instance.RetireVersion` retires it. See ADR-0016. | `BootConfig.AllowMissingSecretVersions is set`, with the fields `versions` and `missing` | at every start while the list isn't empty and the table is on | a version under 1 |
 | An `http` origin in `RouterConfig.TrustedOrigins` | The origin check accepts requests from a page served over plain HTTP, which anyone on the network path can change. Meant for an internal host without TLS. | `RouterConfig.TrustedOrigins has plain-HTTP origins` | at a start that serves routes under a cookie delivery, with an `https` base URL. `localhost` and the loopback addresses get no warning. | nothing |
 
 ## Relaxed without a setting

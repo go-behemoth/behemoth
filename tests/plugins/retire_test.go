@@ -37,6 +37,14 @@ type retireApp struct {
 // app is that app after a restart.
 func bootRetireOn(t *testing.T, db *sql.DB, migrate bool, current int, held ...int) *retireApp {
 	t.Helper()
+	app, err := tryBootRetireOn(t, db, migrate, current, held...)
+	require.NoError(t, err)
+	return app
+}
+
+// tryBootRetireOn is bootRetireOn, returning Boot's error.
+func tryBootRetireOn(t *testing.T, db *sql.DB, migrate bool, current int, held ...int) (*retireApp, error) {
+	t.Helper()
 	app := &retireApp{twoFactorApp: &twoFactorApp{mail: &outbox{}, sms: &texts{}, db: db}, google: &fakeProvider{id: "google"}}
 	app.passwords = emailpassword.New(emailpassword.Options{Reset: emailpassword.ResetOptions{LinkURL: "https://app.example.com/auth/reset"}})
 	app.plugin = twofactor.New(twofactor.Options{Issuer: "Example"})
@@ -58,9 +66,11 @@ func bootRetireOn(t *testing.T, db *sql.DB, migrate bool, current int, held ...i
 	}
 	secretsAt(current, held...)(&cfg)
 	inst, err := testutils.Boot(t, context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), cfg)
-	require.NoError(t, err)
+	if err != nil {
+		return nil, err
+	}
 	app.inst, app.ac = inst, inst.Auth
-	return app
+	return app, nil
 }
 
 // signUpWithGoogle signs a new user up through Google, whose tokens the app
@@ -127,6 +137,9 @@ func TestRetiringAVersionEndToEnd(t *testing.T) {
 	require.Len(t, usage.Rows, 3)
 	assert.Equal(t, 3, usage.Rows[0].Count, "Ada's, Grace's, and Bob's first sessions")
 	assert.Positive(t, usage.Rows[1].Count, "Bob's reset link")
+
+	_, err = tryBootRetireOn(t, db, false, 2, 2)
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "a start without version 1 before it retires: %v", err)
 
 	_, err = second.inst.RetireVersion(ctx, 1, engine.RetireOptions{Drop: true})
 	require.NoError(t, err)

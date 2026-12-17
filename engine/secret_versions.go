@@ -3,6 +3,9 @@ package engine
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/crypto"
@@ -12,31 +15,118 @@ import (
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
-// recordSecretVersions records each version of the master secret that keys
-// holds in secret_versions (ADR-0016), then removes the retired mark of the
-// current version, if it has one. Boot calls it unless
+// checkAndRecordSecretVersions checks the versions of the master secret
+// that secret_versions records against those keys holds, then records each
+// version keys holds and removes the retired mark of the current version,
+// if it has one (ADR-0016). Boot calls it unless
 // PrepareConfig.SkipSecretVersions is set.
+//
+// A recorded version that isn't retired and that keys doesn't hold is
+// missing: values may still depend on it. Boot refuses to start with a
+// missing version, with a configuration error that names every such
+// version, unless allowed (BootConfig.AllowMissingSecretVersions) lists it.
+// It returns the missing versions that allowed let through, in order, for
+// Boot's warning. The check comes before any write, so a start it refuses
+// records nothing.
 //
 // A missing table is a configuration error that says to apply the migration
 // that creates it, or to turn the table off: recording nothing would leave
 // the table nothing to check a later start against. resolver gives the
-// table's name in the database, for the message.
-func recordSecretVersions(ctx context.Context, st *store.Store, keys crypto.KeyManager, resolver behemoth.SchemaResolver, log telemetry.Logger) error {
-	if err := st.RecordSecretVersions(ctx, keys.Versions()); err != nil {
+// table's name in the database, for the messages.
+func checkAndRecordSecretVersions(ctx context.Context, st *store.Store, keys crypto.KeyManager, resolver behemoth.SchemaResolver, allowed []int, log telemetry.Logger) ([]int, error) {
+	table := resolver.Resolve(models.SecretVersionTable)
+	rows, err := st.ListSecretVersions(ctx)
+	if err != nil {
 		if errs.IsUndefinedTable(err) {
-			return errs.NewConfigurationError("Boot", fmt.Sprintf(
+			return nil, errs.NewConfigurationError("Boot", fmt.Sprintf(
 				"the table %s doesn't exist: generate and apply the migration that creates it before this version of Behemoth starts, "+
-					"or set PrepareConfig.SkipSecretVersions to run without it", resolver.Resolve(models.SecretVersionTable)), err)
+					"or set PrepareConfig.SkipSecretVersions to run without it", table), err)
 		}
-		return fmt.Errorf("recording the versions of the master secret: %w", err)
+		return nil, fmt.Errorf("reading the versions of the master secret: %w", err)
 	}
-	return unretireCurrentVersion(ctx, st, keys.CurrentVersion(), log)
+	refused, allowedMissing := missingVersions(rows, keys.Versions(), allowed)
+	if len(refused) > 0 {
+		return nil, errs.NewConfigurationError("Boot", fmt.Sprintf(
+			"the secret source lacks versions of the master secret that the table %s records and that aren't retired: %s. "+
+				"Values sealed, hashed, or signed under them may still depend on them. Put each back in the source, and retire it with "+
+				"Instance.RetireVersion before you remove it. To start without one, such as one whose secret is lost, "+
+				"list it in BootConfig.AllowMissingSecretVersions, then retire it", table, joinVersions(refused)), nil)
+	}
+	if err := st.RecordSecretVersions(ctx, keys.Versions()); err != nil {
+		return nil, fmt.Errorf("recording the versions of the master secret: %w", err)
+	}
+	return allowedMissing, unretireCurrentVersion(ctx, st, keys.CurrentVersion(), log)
+}
+
+// missingVersions returns the versions in rows, the rows of
+// secret_versions, that aren't retired and that the key manager doesn't
+// hold. held lists the versions it holds. The missing versions that allowed
+// lists go in allowedMissing, and the others in refused, both in the order
+// of the versions, as rows are.
+func missingVersions(rows []*models.SecretVersion, held, allowed []int) (refused, allowedMissing []int) {
+	for _, row := range rows {
+		if row.RetiredAt != nil || slices.Contains(held, row.Version) {
+			continue
+		}
+		if slices.Contains(allowed, row.Version) {
+			allowedMissing = append(allowedMissing, row.Version)
+		} else {
+			refused = append(refused, row.Version)
+		}
+	}
+	return refused, allowedMissing
+}
+
+// joinVersions writes versions as "1, 3", for a message.
+func joinVersions(versions []int) string {
+	parts := make([]string, len(versions))
+	for i, v := range versions {
+		parts[i] = strconv.Itoa(v)
+	}
+	return strings.Join(parts, ", ")
+}
+
+// checkAllowedMissingVersions returns a configuration error when allowed,
+// BootConfig.AllowMissingSecretVersions, holds a version under 1, which no
+// table records. Boot calls it whether the table is on or not, so that a
+// mistake in the setting shows before the table is turned on.
+func checkAllowedMissingVersions(allowed []int) error {
+	for _, v := range allowed {
+		if v < 1 {
+			return errs.NewConfigurationError("Boot", fmt.Sprintf(
+				"BootConfig.AllowMissingSecretVersions holds %d: versions of the master secret start at 1", v), nil)
+		}
+	}
+	return nil
+}
+
+// logSecretVersionWarnings logs Boot's Warn lines about secret_versions, at
+// every start. logBootSummary calls it, so that a line means Boot
+// succeeded. It logs one line in each of these cases:
+//
+//   - skipped (PrepareConfig.SkipSecretVersions) is set: no version is
+//     recorded, and nothing checks that a missing one was retired
+//   - allowed (BootConfig.AllowMissingSecretVersions) isn't empty and the
+//     table is on: Boot starts without the versions it lists. The line
+//     names them, and the missing ones at this start (allowedMissing, as
+//     checkAndRecordSecretVersions returned them).
+func logSecretVersionWarnings(ctx context.Context, log telemetry.Logger, skipped bool, allowed, allowedMissing []int) {
+	if skipped {
+		log.Warn(ctx, "PrepareConfig.SkipSecretVersions is set; Boot records no version of the master secret, "+
+			"and a start without a version that values still depend on goes unnoticed", nil)
+		return
+	}
+	if len(allowed) > 0 {
+		log.Warn(ctx, "BootConfig.AllowMissingSecretVersions is set; Boot starts without the versions of the master secret it lists, "+
+			"although values may still depend on them. Retire each with Instance.RetireVersion, then remove it from the setting",
+			behemoth.M{"versions": slices.Sorted(slices.Values(allowed)), "missing": allowedMissing})
+	}
 }
 
 // recordOnRotation returns the function Boot gives keys.OnRotation, unless
 // PrepareConfig.SkipSecretVersions is set. After each rotation it records
 // every version keys holds, and removes the retired mark of the current
-// version, as recordSecretVersions does at Boot. Since it records every
+// version, as checkAndRecordSecretVersions does at Boot. Since it records every
 // held version, a version whose earlier write failed gets its row too.
 //
 // ctx is the instance's, so Close cancels a write that hangs. A failed
