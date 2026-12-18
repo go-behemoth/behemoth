@@ -61,6 +61,7 @@ storage/adapters/postgres       80
 storage/adapters/redis          80
 storage/adapters/sqlite         80
 storage/adapters/sqlserver      80
+storage/database                80
 store                           80
 telemetry                       80
 telemetry/adapters/otel         80
