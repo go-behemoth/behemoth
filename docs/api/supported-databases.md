@@ -17,6 +17,10 @@ Behemoth supports a release while its maker publishes security fixes for it. Whe
 
 "Tested on" lists the releases the full suite of storage and store tests ran on without a failure. The releases between a minimum and a tested release are supported but not tested one by one.
 
+## Open a database by name
+
+A program configured by a file can open PostgreSQL or MySQL by the name the file gives, with `database.Open` and the opener of the adapter module: `postgres.Opener` or `mysql.Opener`. See [Open the database](configuration-files.md#open-the-database). For the other databases, your program opens the connection and builds the adapter itself.
+
 ## SQLite
 
 SQLite has no server to install. The SQLite adapter uses the `github.com/mattn/go-sqlite3` driver, which compiles the SQLite library into your program. The adapter requires a driver release whose library has the security fixes of SQLite 3.53, so the SQLite version your program runs is the one that driver release carries, or a later one if your `go.mod` requires it.

@@ -1,0 +1,70 @@
+# Opening a database by name
+
+This document explains how a program configured by a file opens its database: `database.Open` picks an opener by the name in the file, and the opener builds the adapter and the migration backend on one connection pool. It is step 3d of the standalone service in `docs/plans.md`. The service turns a file into the `Prepare` and `Boot` calls, and a file can't hold an open `*sql.DB`. There is no ADR: the user chose to record the decisions here.
+
+The code lives in:
+
+- `storage/database/open.go`: `Opener`, `OpenInput`, `Opened`, `Config`, `Pool`, and `Open`, with the DSN redaction (`redact`, `passwordsIn`)
+- `storage/adapters/postgres/open.go`: `postgres.Opener`
+- `storage/adapters/mysql/open.go`: `mysql.Opener`
+- `tests/storage/open_test.go`: each opener against a real database, with lib/pq and pgx for PostgreSQL
+- `tests/engine/open_test.go`: `TestOpenByNameEndToEnd`, from a YAML section to a sign-in, on both databases
+
+## What happens
+
+1. The program decodes the file's `database` section into a `database.Config` with `config.Decode` and `config.With(secretsource.Decode)`.
+2. It calls `engine.Prepare`, which builds the resolver.
+3. `database.Open` checks the config and the list of openers, reads the DSN from its secret source, and calls the opener the `adapter` key names.
+4. The opener opens a `*sql.DB` with the `database/sql` driver the program named, applies the pool settings, and pings once within the context. On a failed ping it closes the pool.
+5. `database.Open` sets the backend's `Close` to nil and returns the result. On an error it removes the DSN and its password from the opener's error.
+6. The program boots on `Opened.Database`, and runs migrations on `Opened.Migration`.
+7. At shutdown it calls `Instance.Close`, then `Opened.Close`.
+
+## Decisions
+
+### The contract has a package of its own
+
+`storage/database` holds the contract. Its result holds a `migration.Backend`, and `migration` imports the root package, so the root package can't hold it. The plan put it in `storage/adapters`, which every adapter module imports already. It then imported `crypto` (for `Config.DSN`) and `migration`, and every adapter module, Redis and SQLite included, needed three to five more indirect requirements in its `go.mod`. In a package of its own, only the modules with an opener pay for it. `layout_test.go` puts it in row 7, may import `migration`, and is importable by `storage/adapters/*`.
+
+### The program names the SQL driver
+
+`postgres.Opener("pgx")` takes the name a `database/sql` driver registered. The postgres module imports no driver, as before, and the program's import of the driver registers it. The mysql module imports `github.com/go-sql-driver/mysql` for its error types, so `"mysql"` is always registered there. An opener refuses an empty name, and a name `sql.Drivers()` doesn't list, before it opens anything: `sql.Open` with an unknown name fails with a message that doesn't say to import the driver.
+
+### A list, and no registry
+
+The program builds `[]database.Opener` and passes it. Nothing registers itself from `init()`, as with the plugin factories (`core.PluginFactory`). `Open` checks the whole list, not only the opener it picks, so a mistake in the program shows at the first start whatever the file names.
+
+### The file's key is `adapter`
+
+`driver` would read as the `database/sql` driver, which only the program sets.
+
+### The DSN is a secret source, read once
+
+The DSN holds the database password, so the file names it by reference (`{file: ...}` or `{env: ...}`). `Open` reads it once. A rotated database password takes a restart, as any configuration change does in the service, where Kubernetes rolls the pods.
+
+### One ping, no retry
+
+The opener pings within the context `Open` gets, and returns the error. A database that isn't up fails the start, and the platform restarts the process. A retry loop would hide a wrong DSN behind a long wait.
+
+### No error shows the DSN or the password
+
+lib/pq quotes a URL it can't parse whole, password included: `parse "postgres://app:PASSWORD@db:x/app": invalid port`. pgx masks the password itself, and go-sql-driver/mysql quotes neither. `Open` removes them for every opener, so a third-party opener gets the same guarantee:
+
+- `passwordsIn` finds the password in a URL (as written and percent-decoded), in key-value pairs (`password=`, `pwd=`, quoted or not, also in a URL's query), and in MySQL's `user:PASSWORD@tcp(...)/db`.
+- `redact` replaces the DSN and each password, the longest first, so that one password inside another doesn't leave a piece of the longer one.
+- An error whose text it changed is a new error that doesn't wrap the original, since the original's text still holds them. An error it didn't change is wrapped, so `errors.Is` and the category still work.
+
+L86 in `docs/ongoing.md` records that a password of one or two characters also replaces unrelated text.
+
+### The caller closes the pool
+
+`Boot` takes a `Database` it doesn't own, and that doesn't change. The program closes the pool with `Opened.Close` after `Instance.Close`. The backend's `Close` is nil, whatever the opener set, so that the `cli` package, which closes the backend when a command ends, can't close the pool the instance uses.
+
+### The pool settings are data
+
+`max_open_conns`, `max_idle_conns`, `conn_max_lifetime`, and `conn_max_idle_time`, under a `pool` key. `config.Decode` has no embedded structs, and the nested key lets `Config` and `OpenInput` share one `Pool` type. A zero keeps the default of `database/sql`. `Pool.Apply` doesn't pass a zero `MaxIdleConns` on, since `SetMaxIdleConns(0)` keeps no idle connection, where the default keeps 2. A negative value is a configuration error. Each replica has its own pool, so the limits count per replica.
+
+## Not covered
+
+- SQLite, SQL Server, MongoDB, GORM, and Bun have no opener. Each gets one when the service ships it.
+- The key-value storage is step 3e of the standalone service.

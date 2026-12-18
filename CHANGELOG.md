@@ -51,6 +51,8 @@ Tags are never moved or deleted after they are pushed.
 
 ### Added
 
+- `storage/database`, a package that opens a database chosen by name. `database.Open` takes a `database.Config`, which `config.Decode` reads from a section of a configuration file, and a list of `database.Opener` values. It reads the DSN once from a secret source, such as a mounted file, and opens the database with the opener the section's `adapter` key names. It returns the adapter for `engine.Boot`, a migration backend on the same connection pool, and a `Close` for the pool. `database.Pool` holds the pool's settings. No error of `database.Open` shows the DSN or its password. See [Open the database](docs/api/configuration-files.md#open-the-database).
+- `postgres.Opener` and `mysql.Opener`, the openers of the PostgreSQL and MySQL modules, named `postgres` and `mysql`. Each takes the name of the `database/sql` driver it connects with, such as `pgx`. The postgres and mysql modules now require `github.com/golang-jwt/jwt/v5`, `golang.org/x/crypto`, `golang.org/x/sync`, and `golang.org/x/sys` indirectly, through `storage/database`.
 - The README has a quick start that you can run from an empty directory to a first sign-up and sign-in against PostgreSQL. `examples/quickstart` holds the same code, and a test fails when the README's code differs from it.
 - The [Hooks](docs/api/hooks.md#choose-what-happens-when-counting-fails) page documents what happens to a request when the storage of a rate limit can't count an attempt, or takes too long, and how to choose it for each rule.
 - The [Callers](docs/api/callers.md) page lists the permissions of the two-factor plugin: `two_factor:read`, `two_factor:manage`, and `user:reset_two_factor`.

@@ -152,6 +152,8 @@ A file follows the rules of a version's file in a directory: one newline at the 
 
 The OAuth plugin reads its client secret for each request to the provider's token or revocation endpoint, so a new secret written into the file takes effect at the next request. A new value of a variable takes a restart. A configuration file names the file or the variable under `client_secret`; see [The OAuth client secret](configuration-files.md#the-oauth-client-secret).
 
+A configuration file names the database's DSN the same way, under `dsn`. `database.Open` reads it once, so a new database password takes a restart. See [Open the database](configuration-files.md#open-the-database).
+
 A master secret in a `File` or a `Variable` can't be rotated, since it is always version 1 and a version's secret never changes. To rotate it later, move it to a directory or to `Env` as version 1, then add version 2.
 
 ## Rotate the master secret

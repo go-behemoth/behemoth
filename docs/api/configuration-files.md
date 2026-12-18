@@ -199,9 +199,117 @@ A mistake in the list of factories stops `BuildPlugins` before it builds anythin
 - two factories with one name
 - factories whose `Needs` form a cycle
 
+## Open the database
+
+`database.Open`, in the `storage/database` package, opens the database that a section of the file names. It opens it through an opener, which a storage adapter module exports. The PostgreSQL and MySQL modules have one. With any other adapter, your program opens the connection and builds the adapter itself.
+
+```yaml
+database:
+  adapter: postgres
+  dsn:
+    file: /run/secrets/database-dsn
+  pool:
+    max_open_conns: 20
+    conn_max_lifetime: 30m
+```
+
+Read the section into a `database.Config` with `config.Decode`, and pass it to `database.Open` with the list of openers your program ships:
+
+```go
+import (
+	_ "github.com/jackc/pgx/v5/stdlib"
+
+	"github.com/go-behemoth/behemoth/config"
+	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/secretsource"
+	"github.com/go-behemoth/behemoth/storage/adapters/mysql"
+	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
+	"github.com/go-behemoth/behemoth/storage/database"
+)
+
+// file.Database is the database section, as your YAML, TOML, or JSON
+// library read it.
+var cfg database.Config
+if err := config.Decode(file.Database, &cfg, config.With(secretsource.Decode)); err != nil {
+	return err
+}
+
+app, err := engine.Prepare(plugins, engine.PrepareConfig{})
+if err != nil {
+	return err
+}
+
+openers := []database.Opener{postgres.Opener("pgx"), mysql.Opener("mysql")}
+db, err := database.Open(ctx, openers, cfg, app.Resolver, nil)
+if err != nil {
+	return err
+}
+defer db.Close()
+
+inst, err := engine.Boot(ctx, app, db.Database, engine.BootConfig{ /* ... */ })
+if err != nil {
+	return err
+}
+defer inst.Close(context.Background())
+```
+
+`database.Open` takes the resolver that `Prepare` built, so call it after `Prepare`. Its last argument is a logger for the text of each statement the adapter runs, at Debug, and nil means none. Go runs deferred calls in reverse order, so the instance closes before the connection pool it uses.
+
+The section has these keys:
+
+- `adapter`: the opener's name, `postgres` or `mysql`. Required.
+- `dsn`: where the connection string is. A file names it as it names a [client secret](#the-oauth-client-secret): `file` and an absolute path, or `env` and a variable's name. The file or the variable holds the whole DSN, password included. Required.
+- `pool.max_open_conns`: the most connections the pool opens. 0, the default, means no limit.
+- `pool.max_idle_conns`: the most idle connections the pool keeps. 0 keeps the default of `database/sql`, which is 2.
+- `pool.conn_max_lifetime`: a duration, after which a connection is closed and replaced. 0 keeps connections for as long as they work.
+- `pool.conn_max_idle_time`: a duration, after which an idle connection is closed. 0 keeps idle connections.
+
+Each process has its own pool, so with three replicas the database sees up to three times `max_open_conns`.
+
+`database.Open` reads the DSN once, so a new database password takes a restart. It connects once, within `ctx`, and doesn't retry: when the database doesn't answer, it returns an error, and your platform restarts the process. It returns:
+
+- `Database`: the adapter, for `engine.Boot`
+- `Migration`: the migration backend, on the same pool, for `migration.Generate`, `migration.Migrate`, and the `cli` package. Its `Close` is nil, so a migration run leaves the pool open.
+- `Close`: closes the pool. Call it after `engine.Instance.Close`.
+
+Each opener takes the name of the `database/sql` driver it connects with:
+
+| Adapter | Opener | Driver |
+| --- | --- | --- |
+| `postgres` | `postgres.Opener(NAME)` | `"pgx"` after an import of `github.com/jackc/pgx/v5/stdlib`, or `"postgres"` after an import of `github.com/lib/pq` |
+| `mysql` | `mysql.Opener(NAME)` | `"mysql"`. The mysql module imports `github.com/go-sql-driver/mysql`, which registers it. |
+
+NAME is the name the driver registers. An opener refuses an empty name, and a name no imported driver registered.
+
+### Database errors
+
+`database.Open` returns a configuration error (`errs.CategoryConfiguration`) for a mistake in the section or in your program:
+
+```text
+database.Config.Validate: Config.Adapter is empty: name the database adapter, such as postgres
+database.Open: no opener for the adapter "postgress"; the openers are: mysql, postgres
+database.Open: the postgres DSN: secretsource.File: /run/secrets/database-dsn: no such file or directory
+database.Open: open the postgres database: postgres.Opener: no database/sql driver is registered as "pgx": import the package that registers it, such as github.com/jackc/pgx/v5/stdlib for pgx
+```
+
+A database that refuses the login, or doesn't answer, gives the driver's error:
+
+```text
+database.Open: open the postgres database: the database didn't answer: failed to connect to `user=app database=app`: db:5432 (db): failed SASL auth: FATAL: password authentication failed for user "app" (SQLSTATE 28P01)
+```
+
+No error shows the DSN or its password. Some drivers quote the DSN when they can't parse it, password included, so `database.Open` replaces both with `[redacted]` in the driver's error. An error it changed doesn't wrap the driver's error, whose text still holds them, so `errors.As` doesn't find the driver's type in it.
+
+A mistake in the list of openers stops `database.Open` whatever the file names:
+
+- an opener without a `Name` or an `Open`
+- two openers with one name
+
 ## Check a file without a database
 
 `BuildPlugins` and `engine.Prepare` need no database. To check a file before a deployment, call both. `BuildPlugins` checks the file. `Prepare` then checks the plugins together: it collects what they declare, such as tables, hook points, and rate-limit rules, and refuses a name that two plugins declare.
+
+`database.Config.Validate` checks the database section without connecting: an adapter and a DSN source are named, and no pool setting is negative. Whether an opener has the adapter's name, and whether the DSN can be read, show only in `database.Open`.
 
 ## Write a factory for your own plugin
 

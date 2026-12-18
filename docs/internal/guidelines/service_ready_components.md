@@ -15,6 +15,7 @@ The code it refers to lives in:
 - `core/mail.go`: `MailSender`, `MailMessage`
 - `crypto/`: `SecretSource`, `WatchableSecretSource`, `PollingWatcher`
 - `secretsource/`: `Dir`, `Env`, `File`, and `Variable`, the sources that read mounted files and the environment, and `Decode`, which builds a `File` or a `Variable` from a key of a configuration file
+- `storage/database/`: `Open`, which opens the database that a section of a configuration file names, through the `Opener` of a storage adapter module, such as `postgres.Opener`
 - `messaging/`: `DefaultMailer` and `DefaultSMS`, whose shared send queue (`sendqueue.go`) runs background workers
 - `store/rate_limits.go`, `store/audit.go`: the purges
 
