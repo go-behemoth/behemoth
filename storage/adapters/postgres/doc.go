@@ -6,9 +6,12 @@
 //     migration.SchemaDriver, migration.MigrationRenderer and migration.SchemaIntrospector.
 //   - MigrationBackend bundles both into the migration.Backend that migration.Generate,
 //     migration.Migrate and the behemoth CLI take.
+//   - Opener opens the connection pool and builds both on it, for a program
+//     that chooses the database by name with database.Open.
 //
-// Neither imports a database/sql driver: open the *sql.DB with lib/pq,
-// pgx/stdlib or any other PostgreSQL driver. Both take the same
-// behemoth.SchemaResolver, so application queries and migrations agree on
-// physical table and column names.
+// The package imports no database/sql driver: open the *sql.DB with lib/pq,
+// pgx/stdlib or any other PostgreSQL driver, or pass the driver's name to
+// Opener. The adapter and the driver take the same behemoth.SchemaResolver,
+// so application queries and migrations agree on physical table and column
+// names.
 package postgres

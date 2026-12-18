@@ -113,10 +113,12 @@ func waitForLogin(t *testing.T, ctx context.Context, db *sql.DB, cleanup func(),
 	}
 }
 
-// SetupPostgresTestDB creates Postgres Container and returns *sql.DB opened from the container instance
-// and a cleanup function to be called afterwards
-func SetupPostgresTestDB(t *testing.T, ctx context.Context) (db *sql.DB, cleanup func()) {
-
+// StartPostgres starts a Postgres container and returns the URL of its
+// test database, user postgres and password secret, once the server
+// accepts a login. stop terminates the container. A test that opens the
+// database itself, such as through an opener, starts it with this.
+func StartPostgres(t *testing.T, ctx context.Context) (dsn string, stop func()) {
+	t.Helper()
 	req := testcontainers.ContainerRequest{
 		Image:        PostgresImage(),
 		Env:          map[string]string{"POSTGRES_PASSWORD": "secret", "POSTGRES_DB": "testdb"},
@@ -137,23 +139,35 @@ func SetupPostgresTestDB(t *testing.T, ctx context.Context) (db *sql.DB, cleanup
 	if err != nil {
 		t.Fatal(err)
 	}
+	stop = func() { pgContainer.Terminate(ctx) }
 
 	host, _ := pgContainer.Host(ctx)
 	port, _ := pgContainer.MappedPort(ctx, "5432")
+	dsn = fmt.Sprintf("postgres://postgres:secret@%s:%s/testdb?sslmode=disable", host, port.Port())
 
-	dsn := fmt.Sprintf("postgres://postgres:secret@%s:%s/testdb?sslmode=disable", host, port.Port())
-	db, err = sql.Open("postgres", dsn)
+	probe, err := sql.Open("postgres", dsn)
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
+	defer probe.Close()
+	waitForLogin(t, ctx, probe, stop, "Postgres")
+	return dsn, stop
+}
 
-	cleanup = func() {
-		db.Close()
-		pgContainer.Terminate(ctx)
+// SetupPostgresTestDB creates Postgres Container and returns *sql.DB opened from the container instance
+// and a cleanup function to be called afterwards
+func SetupPostgresTestDB(t *testing.T, ctx context.Context) (db *sql.DB, cleanup func()) {
+	dsn, stop := StartPostgres(t, ctx)
+	db, err := sql.Open("postgres", dsn)
+	if err != nil {
+		stop()
+		t.Fatal(err)
 	}
-	waitForLogin(t, ctx, db, cleanup, "Postgres")
-
-	return db, cleanup
+	return db, func() {
+		db.Close()
+		stop()
+	}
 }
 
 func SetupPostgresTestDBWithSchema(t *testing.T, ctx context.Context, schema string) (db *sql.DB, cleanup func()) {
