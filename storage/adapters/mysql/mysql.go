@@ -6,6 +6,8 @@
 //     migration.MigrationRenderer, migration.SchemaIntrospector and migration.ColumnNormalizer.
 //   - MigrationBackend returns both as one migration.Backend, for
 //     migration.Generate, migration.Migrate and the behemoth command line.
+//   - Opener opens the connection pool and builds both on it, for a program
+//     that chooses the database by name with database.Open.
 //
 // Both take the same behemoth.SchemaResolver, so application queries and
 // migrations agree on physical table and column names.

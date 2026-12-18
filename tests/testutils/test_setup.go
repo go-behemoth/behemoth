@@ -181,8 +181,13 @@ func SetupPostgresTestDBWithSchema(t *testing.T, ctx context.Context, schema str
 	return db, cleanup
 }
 
-func SetupMySQLTestDB(t *testing.T, ctx context.Context) (db *sql.DB, cleanup func()) {
-
+// StartMySQL starts a MySQL container and returns the DSN of its test
+// database, user root and password secret, in the form of
+// github.com/go-sql-driver/mysql, once the server accepts a login. stop
+// terminates the container. A test that opens the database itself, such as
+// through an opener, starts it with this.
+func StartMySQL(t *testing.T, ctx context.Context) (dsn string, stop func()) {
+	t.Helper()
 	mysqlContainer, err := mysql.Run(ctx,
 		MySQLImage(),
 		mysql.WithDatabase("testdb"),
@@ -192,24 +197,38 @@ func SetupMySQLTestDB(t *testing.T, ctx context.Context) (db *sql.DB, cleanup fu
 	if err != nil {
 		t.Fatal(err)
 	}
+	stop = func() { _ = mysqlContainer.Terminate(ctx) }
 
-	connStr, err := mysqlContainer.ConnectionString(ctx, "tls=false")
+	dsn, err = mysqlContainer.ConnectionString(ctx, "tls=false")
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
 
-	db, err = sql.Open("mysql", connStr)
+	probe, err := sql.Open("mysql", dsn)
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
+	defer probe.Close()
+	waitForLogin(t, ctx, probe, stop, "MySQL")
+	return dsn, stop
+}
 
-	cleanup = func() {
+// SetupMySQLTestDB creates a MySQL container and returns a *sql.DB opened
+// on its test database, and a cleanup function that closes it and stops
+// the container.
+func SetupMySQLTestDB(t *testing.T, ctx context.Context) (db *sql.DB, cleanup func()) {
+	dsn, stop := StartMySQL(t, ctx)
+	db, err := sql.Open("mysql", dsn)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	return db, func() {
 		_ = db.Close()
-		_ = mysqlContainer.Terminate(ctx)
+		stop()
 	}
-	waitForLogin(t, ctx, db, cleanup, "MySQL")
-
-	return db, cleanup
 }
 
 func SetupMySQLTestDBWithSchema(t *testing.T, ctx context.Context, schema string) (db *sql.DB, cleanup func()) {
