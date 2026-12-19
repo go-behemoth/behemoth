@@ -46,28 +46,29 @@ const (
 // read without end.
 var ErrTooLarge = errors.New("outbound: the answer is longer than the limit")
 
-// Options configures a client. The zero value gives the defaults.
+// Options configures a client. The zero value gives the defaults. A
+// configuration file can hold it as a section.
 type Options struct {
 	// Timeout bounds one call, the answer's body included. Zero means
 	// DefaultTimeout.
-	Timeout time.Duration
+	Timeout time.Duration `config:"timeout"`
 
 	// FollowRedirects lets the client follow a redirect. False, the
 	// default, returns the redirect as the answer: a request that carries a
 	// credential, such as a client secret, reaches the URL it names and no
 	// other.
-	FollowRedirects bool
+	FollowRedirects bool `config:"follow_redirects"`
 
 	// UserAgent is sent with every request that has none. Empty means
 	// DefaultUserAgent.
-	UserAgent string
+	UserAgent string `config:"user_agent"`
 
 	// Transport carries the requests, for an outbound proxy, a CA bundle of
 	// the application's own, or a test server. Nil means a copy of
 	// http.DefaultTransport, which takes the proxy from the environment
 	// (HTTPS_PROXY, HTTP_PROXY, NO_PROXY) and trusts the system's CAs, as
-	// Go's own client does.
-	Transport http.RoundTripper
+	// Go's own client does. Only code can set it.
+	Transport http.RoundTripper `config:"-"`
 
 	// Not built: an address guard that refuses private, loopback, and
 	// link-local addresses, for URLs that come from a configuration file;

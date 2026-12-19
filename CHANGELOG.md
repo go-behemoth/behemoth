@@ -51,6 +51,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Added
 
+- A configuration file can hold the settings of `BootConfig`. `core.SessionConfig`, `core.TokenConfig`, `core.RateLimitConfig`, `core.AuditConfig`, `httpapi.RouterConfig`, `crypto.JWTConfig`, `crypto.Params`, `crypto.PasswordLimit`, and `outbound.Options` have `config` tags, so `config.Decode` fills each from a section. See [Set Boot's options](docs/api/configuration-files.md#set-boots-options).
 - `BootConfig.Purge`, which makes an instance remove old rows on a timer until `Instance.Close`. `engine.PurgeConfig` sets the interval and how long ended sessions, ended tokens, and audit events are kept, and can be a section of a configuration file. Without an interval, nothing changes: the application calls `Store.Purge`. The `behemoth booted` log line has a new field, `purge_interval`. See [Purge on a timer](docs/api/core-tables.md#purge-on-a-timer).
 - `errs.IsDeadlock`, which reports whether the database ended a statement to break a deadlock, and `errs.NewDeadlock` for an adapter of your own. The PostgreSQL, MySQL, SQL Server, GORM, and Bun adapters report a deadlock this way. A client still gets the code `database_error`. `adapters.Deadlock` and `adapters.SentinelDeadlock` classify one in an adapter.
 - `messaging.MailPoster` and `messaging.SMSPoster`, a `core.MailSender` and a `core.SMSSender` that need no code of yours. They post each message as JSON to a URL, where a service of yours writes and delivers it. The requests are signed in the Standard Webhooks format, so a receiver in another language can check them with that project's libraries. `messaging.PostOptions` can be a section of a configuration file, with the keys `url`, `secret`, and `timeout`. See [Post messages to a URL](docs/api/message-posting.md).
@@ -117,6 +118,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Changed
 
+- `Boot` returns a configuration error for a token kind in `TokenConfig.TTLOverrides` that no plugin in use declares, and for a negative lifetime. An unknown kind used to be ignored, and a negative lifetime gave tokens that never expired. It also refuses a kind other than `internal` and `external` in `JWTConfig.Audiences` and `JWTConfig.TTL`, which used to be ignored.
 - A plugin's `Init` calls its `Options.Validate` first, so it reports a wrong option before a missing service, such as a mail sender. The message of such an error now starts with the plugin's name and `Options.Validate`, as in `magiclink.Options.Validate`. The rest of its text is the same.
 - The [OAuth plugin](docs/api/oauth.md) is no longer experimental. Sign-in, linking and unlinking provider accounts, listing them, and stored provider tokens with refresh and revocation are all built. As in the rest of Behemoth, its API can change until `v1.0.0`.
 - `VerifyOptions.Leeway` over five minutes is a configuration error.

@@ -305,6 +305,126 @@ A mistake in the list of openers stops `database.Open` whatever the file names:
 - an opener without a `Name` or an `Open`
 - two openers with one name
 
+## Set Boot's options
+
+Most of the settings of `engine.BootConfig` are structs that a section of the file can fill. Choose the sections' names yourself, and give each struct a field in a struct of your own:
+
+```go
+var file struct {
+	Session       core.SessionConfig   `config:"session"`
+	Token         core.TokenConfig     `config:"token"`
+	RateLimit     core.RateLimitConfig `config:"rate_limit"`
+	Audit         core.AuditConfig     `config:"audit"`
+	Router        httpapi.RouterConfig `config:"router"`
+	JWT           crypto.JWTConfig     `config:"jwt"`
+	Password      crypto.Params        `config:"password"`
+	PasswordLimit crypto.PasswordLimit `config:"password_limit"`
+	Outbound      outbound.Options     `config:"outbound"`
+}
+// sections is the file, as your YAML, TOML, or JSON library read it.
+if err := config.Decode(sections, &file); err != nil {
+	return err
+}
+
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
+	Crypto: crypto.Config{
+		Secrets:       SECRET_SOURCE,
+		Password:      &file.Password,
+		PasswordLimit: file.PasswordLimit,
+	},
+	Session:   file.Session,
+	Token:     file.Token,
+	RateLimit: file.RateLimit,
+	Audit:     file.Audit,
+	Router:    file.Router,
+	JWT:       file.JWT,
+	Outbound:  file.Outbound,
+})
+```
+
+`SECRET_SOURCE` is your `crypto.SecretSource`; see [Secrets](secrets.md). `config.Decode` refuses a key that the struct doesn't have, so `sections` holds these sections and no others.
+
+```yaml
+session:
+  expires_in: 24h
+  capture_ip_and_agent: true
+token:
+  ttl_overrides:
+    magic_link: 10m
+rate_limit:
+  timeout: 250ms
+  rules:
+    core.signin.address:
+      limit: {max: 20, window: 1m}
+router:
+  base_url: https://auth.example.com
+  trusted_origins: [https://app.example.com]
+  carrier:
+    cookie_same_site: strict
+jwt:
+  audiences:
+    external: [https://api.example.com]
+password_limit:
+  max_concurrent: 4
+```
+
+A section that the file leaves out keeps every default. The sections have these keys:
+
+| Struct | Keys | What they mean |
+| --- | --- | --- |
+| `core.SessionConfig` | `expires_in`, `pending_expires_in`, `update_age`, `fresh_age`, `max_concurrent`, `evict_oldest_on_limit`, `unversioned_cache_ttl`, `versioned_cache_ttl`, `cache_failure_mode`, `capture_ip_and_agent` | [Sessions](sessions.md#configuration) |
+| `core.TokenConfig` | `ttl_overrides`, a map from a token kind to a duration | [Token lifetimes](#token-lifetimes) |
+| `core.RateLimitConfig` | `failure_mode`, `timeout`, and `rules`, a map from a rule's name to `limit`, `disabled`, `failure_mode`, and `timeout` | [Change or turn off a rule](hooks.md#change-a-rule-by-its-name) |
+| `core.AuditConfig` | `omit_ip_and_agent` | [Audit](telemetry.md#audit) |
+| `httpapi.RouterConfig` | `base_path`, `base_url`, `trusted_origins`, `trusted_proxies`, `client_ip_header`, `request_id_header`, `carrier` | [Router settings](#router-settings) |
+| `httpapi.TokenCarrierConfig`, under `carrier` | `delivery`, `cookie_name`, `cookie_domain`, `cookie_same_site`, `cookie_insecure` | [Sessions](sessions.md#configuration) |
+| `crypto.JWTConfig` | `issuer`, `audiences`, `ttl`, `jwks_path` | [Session tokens](session-tokens.md#setup) |
+| `crypto.Params` | `memory_kib`, `iterations`, `parallelism`, `salt_length`, `key_length` | [Passwords](emailpassword.md) |
+| `crypto.PasswordLimit` | `max_concurrent`, `max_wait` | [Bound the password hashes that run at once](emailpassword.md#bound-the-password-hashes-that-run-at-once) |
+| `outbound.Options` | `timeout`, `follow_redirects`, `user_agent` | [Outbound calls](outbound.md#setup) |
+
+Some values have a fixed set of names:
+
+- `failure_mode` and `cache_failure_mode`: `fail_closed` or `fail_open`
+- `delivery`: `cookie`, `header`, `body`, or `both`
+- `cookie_same_site`: `lax`, `strict`, or `none`
+- the keys of `audiences` and `ttl` in `crypto.JWTConfig`: `external`, for session tokens, or `internal`
+
+`config.Decode` reads these names as text. `Boot` checks them, and returns a configuration error for one it doesn't know:
+
+```text
+Boot: TokenConfig.TTLOverrides names the kind "magic_lnk", which no plugin in use declares
+Boot: JWTConfig.Audiences names the kind "externl"; the kinds are "internal" and "external"
+Boot: SessionConfig.CacheFailureMode is "open"; use "fail_closed" or "fail_open"
+```
+
+`memory_kib` is in KiB, so 64 MiB is `65536`.
+
+`RouterConfig.ErrorMapper` and `outbound.Options.Transport` have no key, since only code can set them.
+
+### Router settings
+
+The section of `httpapi.RouterConfig` has these keys:
+
+- `base_path`: the path the routes are mounted under. The default is `/api/auth`.
+- `base_url`: the origin a browser reaches Behemoth at, such as `https://auth.example.com`, without the base path. Set it in production: the [origin check](sessions.md#cross-site-requests) accepts requests from it.
+- `trusted_origins`: the other origins that a redirect may go to and that may send requests which change something, such as your front end's. Each is a scheme, a host, and an optional port, and is matched exactly.
+- `trusted_proxies`: the CIDR blocks of the proxies that may name the client's address, such as `10.0.0.0/8`. Without any, the address is the one that connected.
+- `client_ip_header`: the header those proxies put the address in. The default is `X-Forwarded-For`.
+- `request_id_header`: the header that carries a [request's ID](telemetry.md#request-ids). The default is `X-Request-ID`.
+- `carrier`: how the session token travels, and the session cookie. [Sessions](sessions.md#configuration) lists its keys.
+
+### Token lifetimes
+
+`ttl_overrides` replaces the lifetime that a plugin gives its tokens. Its keys are the token kinds of the plugins in the file:
+
+- `password_reset`: the link of a [password reset](emailpassword.md)
+- `magic_link`: a [magic link](magiclink.md)
+- `email_verification`, `email_change`, and `email_change_revert`: the links of the [email verification](emailverification.md) plugin
+- `oauth_state`: a started [OAuth](oauth.md) sign-in
+
+`Boot` refuses a kind that no plugin in use declares. `password_reset` needs a `reset.link_url` in the `emailpassword` section, and the two kinds of an email change need a `change_link_url` in the `emailverification` section. Each plugin has an option for the same lifetime, such as `ttl` in the `magiclink` section, and the override takes precedence. A lifetime of `0s` means that the tokens never expire, and `Boot` refuses a negative one.
+
 ## Post mail and SMS messages
 
 `messaging.MailPoster` and `messaging.SMSPoster` post each message to a URL, so a program needs no code to send mail or SMS. A section for each sets its `messaging.PostOptions`:
@@ -374,7 +494,7 @@ Pass `purge` to `engine.Boot` as `BootConfig.Purge`. Without an `interval`, the 
 
 `database.Config.Validate` checks the database section without connecting: an adapter and a DSN source are named, and no pool setting is negative. Whether an opener has the adapter's name, and whether the DSN can be read, show only in `database.Open`.
 
-`messaging.PostOptions.Validate` checks a mail or SMS section without a request: the URL is one a message may go to, a secret source is named, and the timeout is not negative. `engine.PurgeConfig.Validate` checks a purge section the same way.
+`messaging.PostOptions.Validate` checks a mail or SMS section without a request: the URL is one a message may go to, a secret source is named, and the timeout is not negative. `engine.PurgeConfig.Validate` checks a purge section the same way. `core.SessionConfig`, `httpapi.TokenCarrierConfig`, `crypto.JWTConfig`, and `outbound.Options` have a `Validate` too. The names of rate-limit rules and token kinds are checked only by `Boot`, against what the plugins declare.
 
 ## Write a factory for your own plugin
 

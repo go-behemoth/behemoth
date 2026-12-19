@@ -279,7 +279,8 @@ type Dispatcher interface {
 }
 
 // AuditConfig configures the audit events behemoth records. It is
-// BootConfig.Audit. The zero value records every event in full.
+// BootConfig.Audit. The zero value records every event in full. A
+// configuration file can hold it as a section.
 type AuditConfig struct {
 	// OmitIPAndAgent leaves the client's IP address and user agent out of
 	// the audit events behemoth records. False, the default, records both.
@@ -287,7 +288,7 @@ type AuditConfig struct {
 	// the same for session rows: the audit log serves an investigation, a
 	// session row a user's list of devices, and an application may keep
 	// the address in one and not the other.
-	OmitIPAndAgent bool
+	OmitIPAndAgent bool `config:"omit_ip_and_agent"`
 }
 
 // AuditSpec marks a hook point as audited: every dispatch of the point

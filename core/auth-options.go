@@ -31,16 +31,17 @@ const (
 
 // SessionConfig configures the session manager. The zero value works: a
 // field left at zero takes the default named on it (WithDefaults), or means
-// what its comment says zero means.
+// what its comment says zero means. A configuration file can hold it as a
+// section.
 //
 // How the session token travels over HTTP, and the session cookie, are the
 // token carrier's settings (httpapi.RouterConfig.Carrier).
 type SessionConfig struct {
 	// ExpiresIn is how long an active session lasts. Default 7 days.
-	ExpiresIn time.Duration
+	ExpiresIn time.Duration `config:"expires_in"`
 	// PendingExpiresIn is how long a session that waits for a second factor
 	// lasts. Default 10 minutes.
-	PendingExpiresIn time.Duration
+	PendingExpiresIn time.Duration `config:"pending_expires_in"`
 	// UpdateAge turns the rolling expiration on: a session in use is
 	// extended by ExpiresIn once less than UpdateAge is left of it. Zero,
 	// the default, means a session is not extended and ends ExpiresIn after
@@ -52,20 +53,20 @@ type SessionConfig struct {
 	// authenticator extends the session there (Authenticator, Touch). With
 	// a cookie delivery that response sets the cookie again, so that it
 	// expires with the extended session.
-	UpdateAge time.Duration
+	UpdateAge time.Duration `config:"update_age"`
 	// FreshAge is how long after a sign-in a session counts as fresh
 	// (SessionManager.IsFresh). Default DefaultFreshAge, 15 minutes.
-	FreshAge time.Duration
+	FreshAge time.Duration `config:"fresh_age"`
 	// MaxConcurrent limits the sessions a user can use at once: active ones
 	// that have not expired. A session that waits for a second factor does
 	// not count. Zero, the default, means no limit.
-	MaxConcurrent int
+	MaxConcurrent int `config:"max_concurrent"`
 	// EvictOldestOnLimit decides what happens at the limit: true ends the
 	// user's oldest active session to make room, false refuses the new
 	// session. A sign-in whose session waits for a second factor makes room
 	// only once the second factor has passed (SessionManager.Promote).
 	// Without eviction it is refused at once.
-	EvictOldestOnLimit bool
+	EvictOldestOnLimit bool `config:"evict_oldest_on_limit"`
 	// UnversionedCacheTTL is how long a session stays in the session cache
 	// (BootConfig.KV) when the key-value storage can't order its writes:
 	// it doesn't implement VersionedCache. A revoke that races a cache
@@ -73,7 +74,7 @@ type SessionConfig struct {
 	// Default DefaultUnversionedCacheTTL, one minute. With a storage that
 	// implements VersionedCache, such as the Redis adapter,
 	// VersionedCacheTTL applies instead.
-	UnversionedCacheTTL time.Duration
+	UnversionedCacheTTL time.Duration `config:"unversioned_cache_ttl"`
 	// VersionedCacheTTL is how long a copy of an active or pending session
 	// stays in the session cache when the key-value storage orders its
 	// writes: it implements VersionedCache, as the Redis adapter does. A
@@ -83,7 +84,7 @@ type SessionConfig struct {
 	// minutes. A revoked copy and the gone value of a deleted session keep
 	// their own lifetimes, so that they outlive every older copy. See
 	// ADR-0014.
-	VersionedCacheTTL time.Duration
+	VersionedCacheTTL time.Duration `config:"versioned_cache_ttl"`
 	// CacheFailureMode decides what Revoke and RevokeAllForUser report when
 	// they have revoked a session's row but can't write the session cache.
 	// Another replica may then still read the active copy from the cache.
@@ -97,9 +98,13 @@ type SessionConfig struct {
 	//
 	// Either way the row is revoked: a lookup that reads the database
 	// refuses the session. Validate refuses any other value. See ADR-0014.
-	CacheFailureMode  FailureMode
-	SecondaryStorage  behemoth.KeyValueStorage // nil = DB-only, no cache layer
-	CaptureIPAndAgent bool
+	CacheFailureMode FailureMode `config:"cache_failure_mode"`
+	// SecondaryStorage does nothing. The session cache is the key-value
+	// storage in BootConfig.KV.
+	SecondaryStorage behemoth.KeyValueStorage `config:"-"`
+	// CaptureIPAndAgent records the client's IP address and user agent on
+	// each session. False, the default, records neither.
+	CaptureIPAndAgent bool `config:"capture_ip_and_agent"`
 }
 
 // WithDefaults returns c with every field left at zero set to its default.

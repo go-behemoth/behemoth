@@ -39,8 +39,15 @@ type TokenKindDef struct {
 	Owner      string // plugin name, or "core"
 }
 
+// TokenConfig configures the token manager. It is BootConfig.Token. The zero
+// value gives each kind the lifetime its plugin declares. A configuration
+// file can hold it as a section.
 type TokenConfig struct {
-	TTLOverrides map[models.TokenKind]time.Duration // overrides TokenKindDef.DefaultTTL per kind
+	// TTLOverrides is how long a token of each kind it names is valid. It
+	// replaces the kind's declared lifetime (TokenKindDef.DefaultTTL). Zero
+	// means that the kind's tokens don't expire. Boot fails on a negative
+	// lifetime, and on a kind that neither core nor a plugin declares.
+	TTLOverrides map[models.TokenKind]time.Duration `config:"ttl_overrides"`
 }
 
 // TokenCatalog holds the token kinds that plugins declare.

@@ -27,10 +27,15 @@ import (
 
 // RouterConfig configures the HTTP side of behemoth: where the routes are
 // mounted, how errors are answered, which origins and proxies are trusted,
-// and how the session token travels. It is BootConfig.Router.
+// and how the session token travels. It is BootConfig.Router. A
+// configuration file can hold it as a section.
 type RouterConfig struct {
-	BasePath    string      // default "/api/auth"
-	ErrorMapper ErrorMapper // default DefaultErrorMapper{}
+	// BasePath is the path the routes are mounted under. Default
+	// "/api/auth".
+	BasePath string `config:"base_path"`
+	// ErrorMapper turns an error into a response. Default
+	// DefaultErrorMapper{}. Only code can set it.
+	ErrorMapper ErrorMapper `config:"-"`
 	// BaseURL is the origin a browser reaches behemoth at, such as
 	// "https://auth.example.com": a scheme, a host and an optional port,
 	// without BasePath. The origin check (OriginCheck) accepts a
@@ -39,7 +44,7 @@ type RouterConfig struct {
 	// without Carrier.CookieInsecure, and on an https one with it. Empty =
 	// the check compares a request's Origin with its Host header instead,
 	// which fails behind a proxy that rewrites Host; set it in production.
-	BaseURL string
+	BaseURL string `config:"base_url"`
 	// TrustedOrigins are the origins a browser may be redirected to, such as
 	// "https://app.example.com": a scheme, a host and an optional port,
 	// matched exactly. Boot builds AuthContext.Origins from them and fails
@@ -52,24 +57,26 @@ type RouterConfig struct {
 	// entries other than localhost and the loopback addresses, at each
 	// start that serves routes under a cookie delivery. Anyone on the
 	// network path can change a page served over plain HTTP.
-	TrustedOrigins []string
+	TrustedOrigins []string `config:"trusted_origins"`
 
 	// TrustedProxies are the CIDR blocks (load balancers, reverse proxies)
 	// allowed to set ClientIPHeader. Empty = the direct peer is the client.
-	TrustedProxies []string
-	ClientIPHeader string // default "X-Forwarded-For"
+	TrustedProxies []string `config:"trusted_proxies"`
+	// ClientIPHeader is the header a trusted proxy puts the client's address
+	// in. Default "X-Forwarded-For".
+	ClientIPHeader string `config:"client_ip_header"`
 
 	// RequestIDHeader is the header a request's ID is read from and echoed
 	// in. A request without a usable value gets a generated ID. Default
 	// "X-Request-ID".
-	RequestIDHeader string
+	RequestIDHeader string `config:"request_id_header"`
 
 	// Carrier is where the session token travels over HTTP, and the
 	// attributes of the session cookie. The router builds its TokenCarrier
 	// from it and hands it to every handler as RequestContext.TokenCarrier.
 	// The zero value is an HttpOnly, Secure, SameSite=Lax cookie named
 	// DefaultSessionCookieName.
-	Carrier TokenCarrierConfig
+	Carrier TokenCarrierConfig `config:"carrier"`
 }
 
 // Router is behemoth's route table. Boot mounts the plugins' routes and

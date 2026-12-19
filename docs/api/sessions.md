@@ -18,28 +18,30 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 
 `BootConfig.Session`, a `core.SessionConfig`:
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `ExpiresIn` | 7 days | How long a session lasts. |
-| `PendingExpiresIn` | 10 minutes | How long a session lasts while it waits for a second factor. |
-| `UpdateAge` | 0, off | Rolling expiration: a session in use is extended by `ExpiresIn` once less than `UpdateAge` is left of it. At zero a session ends `ExpiresIn` after its sign-in, however much it is used. Keep it well below `ExpiresIn`: a value that is not smaller extends the session, with a database write, on every request. See [Rolling expiration](#rolling-expiration). |
-| `FreshAge` | 15 minutes | How long after a sign-in a session counts as fresh. See [Fresh sessions](#fresh-sessions). |
-| `MaxConcurrent` | 0, no limit | Sessions a user can use at once: active sessions that have not expired. A session that waits for a second factor doesn't count. |
-| `EvictOldestOnLimit` | false | At the limit, end the user's oldest active session to make room. A sign-in that waits for a second factor makes room once the second factor passes. When false, a sign-in at the limit is refused with `401` and the code `session_limit_reached`, before its second factor when it needs one. |
-| `CaptureIPAndAgent` | false | Record the client's IP address and user agent on the session. |
-| `UnversionedCacheTTL` | 1 minute | How long a session stays in the session cache when the key-value storage can't order the cache's writes. See [The session cache](#the-session-cache). |
-| `VersionedCacheTTL` | 5 minutes | How long a session that is not revoked stays in the session cache when the key-value storage orders the cache's writes, as the Redis adapter does. See [The session cache](#the-session-cache). |
-| `CacheFailureMode` | `core.FailClosed` | What a revoke does when it can't write the session cache. `core.FailClosed` returns an error, which a route answers with `503`. `core.FailOpen` succeeds, and `Boot` logs a warning at each start while it is set. See [When the session cache is down](#when-the-session-cache-is-down). |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `ExpiresIn` | `expires_in` | 7 days | How long a session lasts. |
+| `PendingExpiresIn` | `pending_expires_in` | 10 minutes | How long a session lasts while it waits for a second factor. |
+| `UpdateAge` | `update_age` | 0, off | Rolling expiration: a session in use is extended by `ExpiresIn` once less than `UpdateAge` is left of it. At zero a session ends `ExpiresIn` after its sign-in, however much it is used. Keep it well below `ExpiresIn`: a value that is not smaller extends the session, with a database write, on every request. See [Rolling expiration](#rolling-expiration). |
+| `FreshAge` | `fresh_age` | 15 minutes | How long after a sign-in a session counts as fresh. See [Fresh sessions](#fresh-sessions). |
+| `MaxConcurrent` | `max_concurrent` | 0, no limit | Sessions a user can use at once: active sessions that have not expired. A session that waits for a second factor doesn't count. |
+| `EvictOldestOnLimit` | `evict_oldest_on_limit` | false | At the limit, end the user's oldest active session to make room. A sign-in that waits for a second factor makes room once the second factor passes. When false, a sign-in at the limit is refused with `401` and the code `session_limit_reached`, before its second factor when it needs one. |
+| `CaptureIPAndAgent` | `capture_ip_and_agent` | false | Record the client's IP address and user agent on the session. |
+| `UnversionedCacheTTL` | `unversioned_cache_ttl` | 1 minute | How long a session stays in the session cache when the key-value storage can't order the cache's writes. See [The session cache](#the-session-cache). |
+| `VersionedCacheTTL` | `versioned_cache_ttl` | 5 minutes | How long a session that is not revoked stays in the session cache when the key-value storage orders the cache's writes, as the Redis adapter does. See [The session cache](#the-session-cache). |
+| `CacheFailureMode` | `cache_failure_mode` | `core.FailClosed` | What a revoke does when it can't write the session cache. `core.FailClosed` returns an error, which a route answers with `503`. `core.FailOpen` succeeds, and `Boot` logs a warning at each start while it is set. See [When the session cache is down](#when-the-session-cache-is-down). |
 
 `BootConfig.Router.Carrier`, a `httpapi.TokenCarrierConfig`:
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `Delivery` | `httpapi.DeliveryCookie` | Where the token travels. See [Token delivery](#token-delivery). |
-| `CookieName` | `session_token` | The cookie's name, for the deliveries that use one. |
-| `CookieDomain` | empty | The cookie's `Domain` attribute, a host name such as `example.com`. Empty sends the cookie only to the host that set it. See [Cookie attributes](#cookie-attributes). |
-| `CookieSameSite` | `httpapi.SameSiteLax` | The cookie's `SameSite` attribute: `httpapi.SameSiteLax`, `httpapi.SameSiteStrict`, or `httpapi.SameSiteNone`. |
-| `CookieInsecure` | false | Leaves `Secure` off the cookie, for development over plain HTTP, `localhost` included. Needs an `http` `RouterConfig.BaseURL`. `Boot` logs a warning while it is set. See [Cookie attributes](#cookie-attributes). |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `Delivery` | `delivery` | `httpapi.DeliveryCookie` | Where the token travels. See [Token delivery](#token-delivery). |
+| `CookieName` | `cookie_name` | `session_token` | The cookie's name, for the deliveries that use one. |
+| `CookieDomain` | `cookie_domain` | empty | The cookie's `Domain` attribute, a host name such as `example.com`. Empty sends the cookie only to the host that set it. See [Cookie attributes](#cookie-attributes). |
+| `CookieSameSite` | `cookie_same_site` | `httpapi.SameSiteLax` | The cookie's `SameSite` attribute: `httpapi.SameSiteLax`, `httpapi.SameSiteStrict`, or `httpapi.SameSiteNone`. |
+| `CookieInsecure` | `cookie_insecure` | false | Leaves `Secure` off the cookie, for development over plain HTTP, `localhost` included. Needs an `http` `RouterConfig.BaseURL`. `Boot` logs a warning while it is set. See [Cookie attributes](#cookie-attributes). |
+
+A configuration file can set the fields that have a file key: see [Set Boot's options](configuration-files.md#set-boots-options).
 
 A negative duration, a `Delivery` or `CacheFailureMode` that is not one of its values, and a cookie setting that can't work are configuration errors from `Boot`. See [Cookie attributes](#cookie-attributes) for the cookie settings `Boot` refuses.
 

@@ -21,18 +21,26 @@ import (
 )
 
 // Params holds the Argon2id configuration. A zero field takes the value of
-// DefaultParams, so a Params that sets only Memory is complete.
+// DefaultParams, so a Params that sets only Memory is complete. A
+// configuration file can hold it as a section.
 //
 // NewArgon2idHasher refuses, as a configuration error, a SaltLength or a
 // KeyLength under 16 bytes, and a Memory under 8 KiB per lane
 // (Parallelism), the least Argon2id allows. These floors apply to the
 // hasher's own params: a stored hash made with other params still verifies.
 type Params struct {
-	Memory      uint32 // KiB
-	Iterations  uint32
-	Parallelism uint8
-	SaltLength  uint32 // bytes
-	KeyLength   uint32 // bytes
+	// Memory is what one hash holds while it runs, in KiB. Its key in a
+	// configuration file names the unit, since a value meant as MiB would
+	// give a weak hash.
+	Memory uint32 `config:"memory_kib"`
+	// Iterations is the number of passes over the memory.
+	Iterations uint32 `config:"iterations"`
+	// Parallelism is the number of lanes, which are computed at once.
+	Parallelism uint8 `config:"parallelism"`
+	// SaltLength is the length of the random salt, in bytes.
+	SaltLength uint32 `config:"salt_length"`
+	// KeyLength is the length of the hash, in bytes.
+	KeyLength uint32 `config:"key_length"`
 }
 
 // DefaultParams provides reasonable interactive defaults
@@ -105,17 +113,18 @@ func (p *Params) withDefaults() (*Params, error) {
 // context ends while it waits returns the context's error. A hash that has
 // started runs to the end.
 //
-// The bound holds per process: each replica of a deployment has its own.
+// The bound holds per process: each replica of a deployment has its own. A
+// configuration file can hold it as a section.
 type PasswordLimit struct {
 	// MaxConcurrent is how many hashes made with the hasher's Params may run
 	// at once. Zero means runtime.GOMAXPROCS(0) when the hasher is built.
 	// Verifying a stored hash that was made with more memory than
 	// Params.Memory counts for more than one hash, so the memory the running
 	// hashes hold stays within MaxConcurrent × Params.Memory.
-	MaxConcurrent int
+	MaxConcurrent int `config:"max_concurrent"`
 
 	// MaxWait is how long a call waits for its turn. Zero means two seconds.
-	MaxWait time.Duration
+	MaxWait time.Duration `config:"max_wait"`
 }
 
 const defaultPasswordMaxWait = 2 * time.Second

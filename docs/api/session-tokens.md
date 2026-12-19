@@ -30,14 +30,16 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `Issuer` | `RouterConfig.BaseURL` | The `iss` of every token. One of the two is required once an external audience is named. |
-| `Audiences[crypto.JWTExternal]` | none | The services a token may be issued for. The first is the default. Without any, session tokens are off and neither route is mounted. |
-| `TTL[crypto.JWTExternal]` | 15 minutes | How long a token is valid. |
-| `JWKSPath` | `/.well-known/jwks.json` | Where the keys are published, outside the router's base path. |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `Issuer` | `issuer` | `RouterConfig.BaseURL` | The `iss` of every token. One of the two is required once an external audience is named. |
+| `Audiences[crypto.JWTExternal]` | `audiences.external` | none | The services a token may be issued for. The first is the default. Without any, session tokens are off and neither route is mounted. |
+| `TTL[crypto.JWTExternal]` | `ttl.external` | 15 minutes | How long a token is valid. |
+| `JWKSPath` | `jwks_path` | `/.well-known/jwks.json` | Where the keys are published, outside the router's base path. |
 
-`Boot` returns a configuration error for an external audience without an issuer, an empty audience, a negative lifetime, and a key set path that does not start with `/`.
+A configuration file can set the fields that have a file key: see [Set Boot's options](configuration-files.md#set-boots-options).
+
+`Boot` returns a configuration error for an external audience without an issuer, an empty audience, a kind other than `crypto.JWTExternal` and `crypto.JWTInternal`, a negative lifetime, and a key set path that does not start with `/`.
 
 The signing keys are derived from your master secret (`crypto.Config.Secrets`), one per secret version. There is nothing to create or store. When you rotate the secret, keep every older version in the source: a token signed with a version that is gone no longer verifies, and [What a missing version takes with it](secrets.md#what-a-missing-version-takes-with-it) lists what else such a version takes with it.
 

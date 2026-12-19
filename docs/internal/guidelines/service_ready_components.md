@@ -10,6 +10,7 @@ The code it refers to lives in:
 - `engine/instance.go`: `Instance`, which stops what `Boot` started
 - `engine/build_plugins.go`: `BuildPlugins`, which builds plugins from the sections of a configuration file
 - `config/`: `Decode`, which fills an options struct from one section, and `Keys`, which lists the struct's keys
+- `core/auth-options.go`, `core/token.go`, `core/ratelimit.go`, `core/plugins.go`, `httpapi/router.go`, `httpapi/token_carrier.go`, `crypto/`, `outbound/`: the settings structs of `BootConfig`, whose fields have `config` tags
 - `core/factory.go`: `PluginFactory` and `FactoryInput`
 - `plugins/*`: each plugin's `Options`, `Options.Validate`, `New`, `Factory`, and `Init`
 - `core/mail.go`: `MailSender`, `MailMessage`
@@ -64,6 +65,9 @@ A new option of a plugin follows these rules:
 - A check that needs neither the `AuthContext` nor I/O goes in `Options.Validate`. The plugin's factory calls it, so `engine.BuildPlugins` reports a wrong value in a file without a database. A check of a service, such as the mail sender, or of something loaded, such as a client secret, stays in `Init`.
 - The plugin's saved list of keys, in `options_keys_test.go`, gets the new key. The test fails until it does. apidiff doesn't see tags, so this test is what shows a changed key in review.
 - The options table on the plugin's page in `docs/api/` gives the key in its *File key* column.
+- A settings struct of `BootConfig`, such as `core.SessionConfig`, follows the same rules. Its package's `config_keys_test.go` holds the saved list, and `docs/api/configuration-files.md` lists the keys.
+- A number whose unit isn't clear from its name has the unit in its key. `crypto.Params.Memory` is in KiB and its key is `memory_kib`, since `memory: 64`, meant as MiB, would give a weak hash and no error.
+- The keys of a map are names that `config.Decode` can't check, such as a token kind or a rate-limit rule. `Boot` or `Validate` refuses a name that nothing has, so that a typo in a file doesn't turn into a setting that does nothing.
 - A key that has shipped keeps its name. Renaming it breaks every file that sets it, as renaming a body key breaks a client ([`http_contract.md`](http_contract.md)).
 
 [ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md) has the reasoning.

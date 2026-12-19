@@ -95,10 +95,10 @@ func (m SameSiteMode) HTTP() http.SameSite {
 type TokenCarrierConfig struct {
 	// Delivery is where the session token travels: how a sign-in hands it
 	// to the client and where a request carries it. Default DeliveryCookie.
-	Delivery TokenDelivery
+	Delivery TokenDelivery `config:"delivery"`
 	// CookieName is the name of the session cookie, for the deliveries that
 	// use one. Default DefaultSessionCookieName.
-	CookieName string
+	CookieName string `config:"cookie_name"`
 	// CookieDomain is the session cookie's Domain attribute: a host name
 	// such as "example.com", which makes the browser send the cookie to
 	// that host and its subdomains. Empty, the default, sets no Domain, and
@@ -106,13 +106,13 @@ type TokenCarrierConfig struct {
 	// server-rendered front end on a sibling subdomain has to receive the
 	// cookie. Changing it on a running deployment leaves the old cookie in
 	// browsers next to the new one, until it expires or the user signs out.
-	CookieDomain string
+	CookieDomain string `config:"cookie_domain"`
 	// CookieSameSite is the session cookie's SameSite attribute. Default
 	// SameSiteLax. SameSiteNone is for a front end on another site: the
 	// browser then sends the cookie with cross-site requests, and the
 	// origin check is the only thing that refuses a forged one, so Boot
 	// requires RouterConfig.BaseURL with it.
-	CookieSameSite SameSiteMode
+	CookieSameSite SameSiteMode `config:"cookie_same_site"`
 	// CookieInsecure leaves the Secure attribute off the session cookie,
 	// for development over plain HTTP, localhost included. False, the
 	// default, sets Secure. Validate refuses it together with SameSiteNone,
@@ -121,7 +121,7 @@ type TokenCarrierConfig struct {
 	// refuses it with an https base URL or without one. Boot also logs a
 	// warning while it is set, at each start that serves routes under a
 	// cookie delivery.
-	CookieInsecure bool
+	CookieInsecure bool `config:"cookie_insecure"`
 }
 
 // WithDefaults returns c with every field left at zero set to its default.

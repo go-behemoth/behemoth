@@ -16,12 +16,14 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `Timeout` | 10 seconds | How long one call may take, reading the answer included. |
-| `FollowRedirects` | `false` | Whether the client follows a redirect. Without it, the redirect is the answer. |
-| `UserAgent` | `behemoth` | The `User-Agent` of a request that sets none. |
-| `Transport` | a copy of `http.DefaultTransport` | What carries the requests. Set it for a proxy or certificate authorities of your own. The default takes the proxy from `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`, and trusts the system's certificate authorities. |
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `Timeout` | `timeout` | 10 seconds | How long one call may take, reading the answer included. |
+| `FollowRedirects` | `follow_redirects` | `false` | Whether the client follows a redirect. Without it, the redirect is the answer. |
+| `UserAgent` | `user_agent` | `behemoth` | The `User-Agent` of a request that sets none. |
+| `Transport` | none | a copy of `http.DefaultTransport` | What carries the requests. Set it for a proxy or certificate authorities of your own. The default takes the proxy from `HTTPS_PROXY`, `HTTP_PROXY`, and `NO_PROXY`, and trusts the system's certificate authorities. |
+
+A configuration file can set the fields that have a file key: see [Set Boot's options](configuration-files.md#set-boots-options).
 
 `Boot` returns a configuration error for a negative `Timeout`.
 

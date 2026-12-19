@@ -267,7 +267,10 @@ type BootConfig struct {
 	// a value it doesn't know. It logs a warning at each start while KV is
 	// set and Session.CacheFailureMode is core.FailOpen.
 	Session core.SessionConfig
-	Token   core.TokenConfig
+	// Token changes how long the tokens of a kind are valid, such as a magic
+	// link's. Boot fails on a negative lifetime, and on a kind that is not
+	// declared.
+	Token core.TokenConfig
 
 	// AllowUnenforcedForeignKeys lets Boot start on a database that does not
 	// enforce the foreign keys its tables declare, which SQLite does not
@@ -535,6 +538,9 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	ac.Store = store.New(db, store.WithHooks(dispatch.NewDataHooks(ac)), store.WithSchema(app.Resolver),
 		store.WithEncryptor(cryptoSuite.AtRest), store.WithSealPurposes(purposes...), store.WithTelemetry(tel))
 	ac.Codes = auth.NewCodeManager(ac.Store, cryptoSuite)
+	if err := checkTokenConfig(app.Tokens, cfg.Token); err != nil {
+		return nil, err
+	}
 	ac.TokenManager = auth.NewDefaultTokenManager(ac.Store, kv, app.Tokens, cryptoSuite, dispatcher, cfg.Token, ac)
 	if err := cfg.Session.Validate(); err != nil {
 		return nil, errs.NewConfigurationError("Boot", err.Error(), err)
@@ -1246,6 +1252,23 @@ func CoreDeclareRateLimitRules(ic *core.PluginInitContext) error {
 	} {
 		if err := ic.RateLimits.DeclareHookRateLimitRule(rule); err != nil {
 			return err
+		}
+	}
+	return nil
+}
+
+// checkTokenConfig checks the token config (cfg) against the declared kinds
+// (catalog). It returns a configuration error for a kind that is not
+// declared, such as a mistyped one, whose lifetime would change nothing. It
+// also returns one for a negative lifetime, which the token manager would
+// take as no expiry.
+func checkTokenConfig(catalog core.TokenCatalog, cfg core.TokenConfig) error {
+	for _, kind := range slices.Sorted(maps.Keys(cfg.TTLOverrides)) {
+		if _, declared := catalog.Lookup(kind); !declared {
+			return errs.NewConfigurationError("Boot", fmt.Sprintf("TokenConfig.TTLOverrides names the kind %q, which no plugin in use declares", kind), nil)
+		}
+		if ttl := cfg.TTLOverrides[kind]; ttl < 0 {
+			return errs.NewConfigurationError("Boot", fmt.Sprintf("TokenConfig.TTLOverrides[%q] is negative: %s", kind, ttl), nil)
 		}
 	}
 	return nil

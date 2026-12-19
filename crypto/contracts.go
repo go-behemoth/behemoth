@@ -194,20 +194,26 @@ const (
 	JWTExternal JWTKind = "external"
 )
 
+// known reports whether k is one of the kinds above.
+func (k JWTKind) known() bool { return k == JWTInternal || k == JWTExternal }
+
+// JWTConfig configures the JWTs behemoth issues. It is BootConfig.JWT. A
+// configuration file can hold it as a section, where the keys of audiences
+// and ttl are the kinds: internal and external.
 type JWTConfig struct {
 	// Issuer is the iss of every token, and what Verify expects.
-	Issuer string
+	Issuer string `config:"issuer"`
 	// Audiences are, per kind, the audiences a token may be issued for. The
 	// first is the one a token gets when its request names none. Verify
 	// accepts a token whose aud names any of them.
-	Audiences map[JWTKind][]string
+	Audiences map[JWTKind][]string `config:"audiences"`
 	// TTL is, per kind, how long a token is valid.
-	TTL map[JWTKind]time.Duration
+	TTL map[JWTKind]time.Duration `config:"ttl"`
 
 	// JWKSPath is where the public keyset is served. Defaults to the
-	// standards convention (RFC 8615 well-known URI) so external verifiers
-	// can find it without out-of-band configuration.
-	JWKSPath string // default "/.well-known/jwks.json"
+	// standards convention (RFC 8615 well-known URI), DefaultJWKSPath, so
+	// external verifiers can find it without out-of-band configuration.
+	JWKSPath string `config:"jwks_path"`
 }
 
 // DefaultJWTTTL is how long a token is valid when JWTConfig.TTL names no
@@ -242,16 +248,22 @@ func (c JWTConfig) WithDefaults() JWTConfig {
 // one external audience.
 func (c JWTConfig) ExternalEnabled() bool { return len(c.Audiences[JWTExternal]) > 0 }
 
-// Validate reports what in c can't work: a negative lifetime, an empty
-// audience, external tokens without an issuer, and a key set path that is
-// not absolute.
+// Validate reports what in c can't work: a kind other than JWTInternal and
+// JWTExternal, a negative lifetime, an empty audience, external tokens
+// without an issuer, and a key set path that is not absolute.
 func (c JWTConfig) Validate() error {
 	for kind, d := range c.TTL {
+		if !kind.known() {
+			return fmt.Errorf("JWTConfig.TTL names the kind %q; the kinds are %q and %q", kind, JWTInternal, JWTExternal)
+		}
 		if d < 0 {
 			return fmt.Errorf("JWTConfig.TTL[%s] is negative: %s", kind, d)
 		}
 	}
 	for kind, audiences := range c.Audiences {
+		if !kind.known() {
+			return fmt.Errorf("JWTConfig.Audiences names the kind %q; the kinds are %q and %q", kind, JWTInternal, JWTExternal)
+		}
 		for i, a := range audiences {
 			if a == "" {
 				return fmt.Errorf("JWTConfig.Audiences[%s][%d] is empty", kind, i)

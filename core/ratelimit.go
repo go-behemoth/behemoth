@@ -103,19 +103,20 @@ const DefaultRateLimitTimeout = 500 * time.Millisecond
 // RateLimitConfig changes the declared rate-limit rules by name, and says
 // what a rule does when a count fails or is slow. The zero value checks
 // every rule as declared, waits up to DefaultRateLimitTimeout for each
-// count, and refuses a request whose count failed or timed out.
+// count, and refuses a request whose count failed or timed out. A
+// configuration file can hold it as a section.
 type RateLimitConfig struct {
 	// FailureMode is the mode of every rule whose RuleConfig sets none.
 	// Empty means FailClosed, and Boot fails on a value it doesn't know.
-	FailureMode FailureMode
+	FailureMode FailureMode `config:"failure_mode"`
 	// Timeout is how long a count may take, for every rule whose RuleConfig
 	// sets none. Zero means DefaultRateLimitTimeout, and Boot then logs a
 	// warning: measure the counter storage's latency under load and set a
 	// value above it. A negative value fails Boot.
-	Timeout time.Duration
+	Timeout time.Duration `config:"timeout"`
 	// Rules changes the rules it names, route and hook rules alike, core's
 	// and the plugins'. Boot fails on a name no rule has.
-	Rules map[string]RuleConfig
+	Rules map[string]RuleConfig `config:"rules"`
 }
 
 // RuleConfig changes the rate-limit rule that its key in
@@ -125,16 +126,16 @@ type RuleConfig struct {
 	// Limit replaces the rule's declared limit. The rule keeps its key, its
 	// algorithm and its point; only the numbers change. Boot fails on a
 	// Limit that is not zero and lacks a positive Max or Window.
-	Limit Limit
+	Limit Limit `config:"limit"`
 	// Disabled turns the rule off: nothing is counted for it. A disabled
 	// route rule leaves its routes without a limit, as a rule declared
 	// with Disabled does.
-	Disabled bool
+	Disabled bool `config:"disabled"`
 	// FailureMode replaces RateLimitConfig.FailureMode for the rule.
-	FailureMode FailureMode
+	FailureMode FailureMode `config:"failure_mode"`
 	// Timeout replaces RateLimitConfig.Timeout for the rule. A negative
 	// value fails Boot.
-	Timeout time.Duration
+	Timeout time.Duration `config:"timeout"`
 }
 
 // RateLimitRule is a rule that a transport applies itself, such as an HTTP
