@@ -196,3 +196,77 @@ func TestGenerateRejectsInlineIndexes(t *testing.T) {
 		}
 	}
 }
+
+// The question about a rename goes from the column that exists to the one that
+// is declared, in both of its options that change something.
+func TestARenameGoesFromTheExistingColumnToTheDeclaredOne(t *testing.T) {
+	column := func(name string) schema.Column {
+		return schema.Column{Name: name, Type: schema.ColTypeString, Length: 64, Nullable: true}
+	}
+	declared := declaredRegistry(t, withColumns(runUsers, column("handle")))
+	report := RunIntrospectionFromSnapshotDiff(snapshotAsRegistry(SchemaSnapshot{Tables: map[string]schema.Table{
+		"users": withColumns(runUsers, column("nick")),
+	}}), declared)
+	plan, issues, err := BuildPlan(report, declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Operations) != 0 || len(issues) != 1 {
+		t.Fatalf("operations = %+v, issues = %+v; want one question", plan.Operations, issues)
+	}
+	issue := issues[0]
+	if issue.ID != "rename_column_users_nick_to_handle" || issue.Description != `Column "nick" appears renamed to "handle".` || issue.Options[0].Label != "Rename nick -> handle" {
+		t.Errorf("issue = %s, %s, %s", issue.ID, issue.Description, issue.Options[0].Label)
+	}
+	if op := issue.Options[0].Operations[0]; op.ColumnName != "nick" || op.NewColumnName != "handle" {
+		t.Errorf("rename: %s to %s, want nick to handle", op.ColumnName, op.NewColumnName)
+	}
+	if ops := issue.Options[1].Operations; len(ops) != 2 || ops[0].ColumnName != "nick" || ops[1].Column.Name != "handle" {
+		t.Errorf("drop and add: %+v, want nick dropped and handle added", ops)
+	}
+}
+
+// The generator sorts operations by ID where nothing else orders them, so an
+// index or a foreign key needs an edge to each column operation it depends on.
+func TestIndexesAndForeignKeysAreOrderedAroundTheirColumns(t *testing.T) {
+	column := func(name string) *schema.Column {
+		return &schema.Column{Name: name, Type: schema.ColTypeString, Length: 36}
+	}
+	index := func(columns ...string) *schema.Index { return &schema.Index{Name: "x", Columns: columns} }
+	key := func(column, ref string) *schema.ForeignKey {
+		return &schema.ForeignKey{Name: "f", Columns: []string{column}, RefTable: "authors", RefColumns: []string{ref}}
+	}
+	// The IDs sort against the order each case needs.
+	for name, tc := range map[string][]SchemaOperation{
+		"an index is dropped before its renamed column":       {{ID: "2", Kind: OpDropIndex, Table: "books", IndexName: "x", Index: index("isbn", "nick")}, {ID: "1", Kind: OpRenameColumn, Table: "books", ColumnName: "nick", NewColumnName: "handle"}},
+		"an index is dropped before its dropped column":       {{ID: "2", Kind: OpDropIndex, Table: "books", IndexName: "x", Index: index("nick")}, {ID: "1", Kind: OpDropColumn, Table: "books", ColumnName: "nick"}},
+		"an index is dropped before its altered column":       {{ID: "2", Kind: OpDropIndex, Table: "books", IndexName: "x", Index: index("nick")}, {ID: "1", Kind: OpAlterColumn, Table: "books", Column: column("nick")}},
+		"an index is added after its renamed column":          {{ID: "2", Kind: OpRenameColumn, Table: "books", ColumnName: "nick", NewColumnName: "handle"}, {ID: "1", Kind: OpAddIndex, Table: "books", Index: index("handle")}},
+		"an index is added after its new column":              {{ID: "2", Kind: OpAddColumn, Table: "books", Column: column("handle")}, {ID: "1", Kind: OpAddIndex, Table: "books", Index: index("handle")}},
+		"an index is added after its altered column":          {{ID: "2", Kind: OpAlterColumn, Table: "books", Column: column("handle")}, {ID: "1", Kind: OpAddIndex, Table: "books", Index: index("handle")}},
+		"an index is dropped before its new definition":       {{ID: "2", Kind: OpDropIndex, Table: "books", IndexName: "x", Index: index("isbn")}, {ID: "1", Kind: OpAddIndex, Table: "books", Index: index("title")}},
+		"a foreign key is dropped before its dropped column":  {{ID: "2", Kind: OpDropForeignKey, Table: "books", ForeignKeyName: "f", ForeignKey: key("author_id", "id")}, {ID: "1", Kind: OpDropColumn, Table: "books", ColumnName: "author_id"}},
+		"a foreign key is dropped before the column it names": {{ID: "2", Kind: OpDropForeignKey, Table: "books", ForeignKeyName: "f", ForeignKey: key("author_id", "code")}, {ID: "1", Kind: OpDropColumn, Table: "authors", ColumnName: "code"}},
+		"a foreign key is added after its new column":         {{ID: "2", Kind: OpAddColumn, Table: "books", Column: column("author_id")}, {ID: "1", Kind: OpAddForeignKey, Table: "books", ForeignKey: key("author_id", "id")}},
+		"a foreign key is added after the column it names":    {{ID: "2", Kind: OpAddColumn, Table: "authors", Column: column("code")}, {ID: "1", Kind: OpAddForeignKey, Table: "books", ForeignKey: key("author_id", "code")}},
+		"a foreign key is dropped before its new definition":  {{ID: "2", Kind: OpDropForeignKey, Table: "books", ForeignKeyName: "f", ForeignKey: key("author_id", "id")}, {ID: "1", Kind: OpAddForeignKey, Table: "books", ForeignKey: key("author_id", "id")}},
+	} {
+		m, err := (&DefaultMigrationGenerator{}).Generate(&ResolvedOperationSet{Operations: tc}, "0001")
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		if m.Up[0].ID != "2" || m.Up[1].ID != "1" {
+			t.Errorf("%s: order = %s, %s", name, m.Up[0].ID, m.Up[1].ID)
+		}
+	}
+
+	// Operations on another table's columns are left in the order of their IDs.
+	m, err := (&DefaultMigrationGenerator{}).Generate(&ResolvedOperationSet{Operations: []SchemaOperation{
+		{ID: "2", Kind: OpAddColumn, Table: "authors", Column: column("handle")},
+		{ID: "1", Kind: OpAddIndex, Table: "books", Index: index("handle")},
+	}}, "0001")
+	if err != nil || m.Up[0].ID != "1" {
+		t.Errorf("another table: order starts with %+v, err = %v; want 1", m, err)
+	}
+}

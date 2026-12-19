@@ -125,8 +125,11 @@ func TestNormalizedDeclarationPairsRenames(t *testing.T) {
 		t.Fatal(err)
 	}
 	renames := normalized.Tables["files"].Renames
-	if len(renames) != 1 || renames[0].From.Name != "payload" || renames[0].To.Name != "content" {
-		t.Errorf("with a normalizer: renames = %+v, want payload paired with content", renames)
+	if len(renames) == 1 && renames[0].To.Type != schema.ColTypeBlob {
+		t.Errorf("To.Type = %s, want the original declaration (blob)", renames[0].To.Type)
+	}
+	if len(renames) != 1 || renames[0].From.Name != "content" || renames[0].To.Name != "payload" {
+		t.Errorf("with a normalizer: renames = %+v, want content, the live column, renamed to payload, the declared one", renames)
 	}
 }
 

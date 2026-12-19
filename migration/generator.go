@@ -89,6 +89,7 @@ type planNode struct {
 // Rule 3 (STRUCTURAL): DropForeignKey must run before its RefTable's DropTable, if both are in this plan
 // Rule 4 (EXPLICIT): SchemaOperation.DependsOn for operations with no structural signal.
 // Rule 5 (EXPLICIT): CustomMigration.DependsOn.
+// Rule 6 (STRUCTURAL): an index or foreign key is dropped before its columns change, and added after they do (orderAroundColumns).
 func buildDependencyGraph(plan *ResolvedOperationSet) (map[string][]string, map[string]planNode, error) {
 	nodeByID := map[string]planNode{}
 	createTableID := map[string]string{} // table -> its CreateTable op ID, if created in this plan
@@ -183,6 +184,8 @@ func buildDependencyGraph(plan *ResolvedOperationSet) (map[string][]string, map[
 		}
 	}
 
+	orderAroundColumns(plan.Operations, addEdge)
+
 	graphMap := map[string][]string{}
 	for id := range nodeByID {
 		graphMap[id] = nil // ensure isolated nodes still appear
@@ -193,6 +196,74 @@ func buildDependencyGraph(plan *ResolvedOperationSet) (map[string][]string, map[
 	}
 
 	return graphMap, nodeByID, nil
+}
+
+// orderAroundColumns adds the edges that order the index and foreign key
+// operations of a plan (ops) around the column operations they depend on:
+//
+//   - An index or a foreign key is dropped before one of its columns is
+//     altered, renamed, or dropped. A database drops an index with its
+//     column, so the other order fails on an index that is already gone.
+//   - It is added after one of its columns is added, altered, or renamed.
+//   - When its definition changes and its name stays, the old one is dropped
+//     before the new one is added.
+//
+// Drops therefore come first, then columns, then adds, so these edges form no
+// cycle.
+func orderAroundColumns(ops []SchemaOperation, addEdge func(from, to string)) {
+	type object struct{ kind, table, name string }
+	dropped := map[object]string{} // index, foreign key or column -> the operation that drops it, or changes the column
+	added := map[object]string{}   // column -> the operation after which it has its declared name and definition
+
+	for _, op := range ops {
+		switch op.Kind {
+		case OpAddColumn:
+			if op.Column != nil {
+				added[object{"column", op.Table, op.Column.Name}] = op.ID
+			}
+		case OpAlterColumn:
+			if op.Column != nil {
+				dropped[object{"column", op.Table, op.Column.Name}] = op.ID
+				added[object{"column", op.Table, op.Column.Name}] = op.ID
+			}
+		case OpRenameColumn:
+			dropped[object{"column", op.Table, op.ColumnName}] = op.ID
+			added[object{"column", op.Table, op.NewColumnName}] = op.ID
+		case OpDropColumn:
+			dropped[object{"column", op.Table, op.ColumnName}] = op.ID
+		case OpDropIndex:
+			dropped[object{"index", op.Table, op.IndexName}] = op.ID
+		case OpDropForeignKey:
+			dropped[object{"foreign key", op.Table, op.ForeignKeyName}] = op.ID
+		}
+	}
+
+	dropBefore := func(id, table string, columns []string) {
+		for _, column := range columns {
+			addEdge(id, dropped[object{"column", table, column}])
+		}
+	}
+	addAfter := func(id, table string, columns []string) {
+		for _, column := range columns {
+			addEdge(added[object{"column", table, column}], id)
+		}
+	}
+	for _, op := range ops {
+		switch {
+		case op.Kind == OpDropIndex && op.Index != nil:
+			dropBefore(op.ID, op.Table, op.Index.Columns)
+		case op.Kind == OpAddIndex && op.Index != nil:
+			addAfter(op.ID, op.Table, op.Index.Columns)
+			addEdge(dropped[object{"index", op.Table, op.Index.Name}], op.ID)
+		case op.Kind == OpDropForeignKey && op.ForeignKey != nil:
+			dropBefore(op.ID, op.Table, op.ForeignKey.Columns)
+			dropBefore(op.ID, op.ForeignKey.RefTable, op.ForeignKey.RefColumns)
+		case op.Kind == OpAddForeignKey && op.ForeignKey != nil:
+			addAfter(op.ID, op.Table, op.ForeignKey.Columns)
+			addAfter(op.ID, op.ForeignKey.RefTable, op.ForeignKey.RefColumns)
+			addEdge(dropped[object{"foreign key", op.Table, op.ForeignKey.Name}], op.ID)
+		}
+	}
 }
 
 // computeDown walks sortedIDs in reverse and inverts each step.

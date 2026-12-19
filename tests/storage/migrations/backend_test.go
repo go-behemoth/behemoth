@@ -324,6 +324,42 @@ func migrationPipeline(t *testing.T, db *sql.DB, d backendDialect, dropAll func(
 		requireColumnLength(t, ctx, backend, "notes", "title", 32)
 	})
 
+	// A column with an index is renamed, which keeps its data, and dropped.
+	// The index is changed under the same name along the way.
+	t.Run("RenamedAndDroppedColumn", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		dir := filepath.Join(t.TempDir(), "migrations")
+		nick := schema.Column{Name: "nick", Type: schema.ColTypeString, Length: 40, Nullable: true}
+		run := func(answers map[string]string, columns ...schema.Column) *engine.PreparedApp {
+			t.Helper()
+			notes := notesTable(64, columns...)
+			for _, column := range columns {
+				notes.Indexes = append(notes.Indexes, schema.Index{Name: "idx_notes_extra", Columns: []string{column.Name, "title"}})
+			}
+			app := prepareNotesApp(t, dir, migration.PathManaged, notes)
+			file := migration.NewFilePresenter(migration.DraftPath(app.Migration))
+			file.Given = answers
+			res, err := migration.Generate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true, Presenter: file})
+			require.NoError(t, err)
+			require.Equal(t, migration.StatusGenerated, res.Status, res.Message)
+			res, err = migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true})
+			require.NoError(t, err)
+			require.Equal(t, migration.StatusApplied, res.Status, res.Message)
+			return app
+		}
+		run(nil, nick)
+		insertNote(t, ctx, db, d, "nick", "ada")
+
+		renamed := nick
+		renamed.Name = "handle"
+		app := run(map[string]string{"rename_column_notes_nick_to_handle": "Rename nick -> handle"}, renamed)
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		requireNoteValue(t, ctx, db, d, "handle", "ada")
+
+		app = run(map[string]string{"drop_column_notes_handle": "Drop column handle"})
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+	})
+
 	t.Run("Baseline", func(t *testing.T) {
 		require.NoError(t, dropAll(ctx))
 		// The tables exist already: the application applied them with its
@@ -381,6 +417,26 @@ func migrationPipeline(t *testing.T, db *sql.DB, d backendDialect, dropAll func(
 		require.Equal(t, cli.ExitOK, code, "stdout: %s\nstderr: %s", stdout, stderr)
 		assert.Contains(t, stdout, "No schema changes detected.")
 	})
+}
+
+// insertNote inserts a user and one of their notes, with value in column.
+func insertNote(t *testing.T, ctx context.Context, db *sql.DB, d backendDialect, column, value string) {
+	t.Helper()
+	exec := func(query string) {
+		_, err := db.ExecContext(ctx, query)
+		require.NoError(t, err, query)
+	}
+	exec(fmt.Sprintf("INSERT INTO %s (id, email, email_verified, created_at, updated_at) VALUES ('u1', 'ada@example.com', false, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)", d.quote("users")))
+	exec(fmt.Sprintf("INSERT INTO %s (id, user_id, title, body, created_at, %s) VALUES ('n1', 'u1', 't', 'b', CURRENT_TIMESTAMP, '%s')", d.quote("notes"), d.quote(column), value))
+}
+
+// requireNoteValue reads column back from the note insertNote inserted.
+func requireNoteValue(t *testing.T, ctx context.Context, db *sql.DB, d backendDialect, column, want string) {
+	t.Helper()
+	var got sql.NullString
+	query := fmt.Sprintf("SELECT %s FROM %s WHERE id = 'n1'", d.quote(column), d.quote("notes"))
+	require.NoError(t, db.QueryRowContext(ctx, query).Scan(&got))
+	require.Equal(t, want, got.String, column)
 }
 
 // migrationWithoutFolder runs the managed path without a migrations folder

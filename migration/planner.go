@@ -344,11 +344,8 @@ func planIndexes(table string, findings []IndexFinding) []PlannedOperation {
 			})
 
 		case IdxDiffers:
-			// Drop-then-recreate: emit both halves. Generate's dependency
-			// graph will naturally order the drop before the add for the
-			// SAME index name via ordinary same-table/registration-order
-			// resolution. no special edge is needed here since both target
-			// the same table.
+			// Dropped and created again. The generator's dependency graph
+			// runs the drop first (orderAroundColumns).
 			liveIdx, declaredIdx := *f.Live, *f.Declared
 			ops = append(ops,
 				PlannedOperation{Operation: SchemaOperation{
@@ -520,7 +517,10 @@ func indexFKsByName(indexes []schema.ForeignKey) map[string]schema.ForeignKey {
 	return fkMap
 }
 
+// renamePair is an existing column (From) and the declared column it may have
+// been renamed to (To).
 type renamePair struct{ From, To schema.Column }
+
 type ambiguousGroup struct {
 	ID       string
 	Declared []schema.Column
@@ -551,7 +551,7 @@ func matchRenameCandidates(declared, other []schema.Column, normalize func(schem
 		case 0:
 			unmatchedDeclared = append(unmatchedDeclared, d)
 		case 1:
-			pairs = append(pairs, renamePair{From: d, To: candidates[0]})
+			pairs = append(pairs, renamePair{From: candidates[0], To: d})
 			usedOther[candidates[0].Name] = true
 		default:
 			// AMBIGUOUS: e.g. two dropped columns and two added columns all

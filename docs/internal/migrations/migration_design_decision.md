@@ -945,6 +945,7 @@ Structural edges follow these rules:
 - **Rule 3:** `OpDropForeignKey` must precede its `RefTable`'s `OpDropTable`, if both exist within this same set.
 - **Rule 4:** Explicitly declared dependencies in `SchemaOperation.DependsOn` are added.
 - **Rule 5:** Explicitly declared dependencies in `CustomMigration.DependsOn` are added (see *Custom Migrations*).
+- **Rule 6:** An index or a foreign key is dropped before one of its columns is altered, renamed, or dropped, and added after one is added, altered, or renamed. When its definition changes under the same name, the drop runs before the add (`orderAroundColumns`). Without this rule the alphabetical order decides. It runs `add_index` before `rename_column`, and `drop_column` before `drop_index`, and the database refuses both.
 
 ##### Dependency ordering / deferred constraint creation problem
 
