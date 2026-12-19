@@ -288,7 +288,7 @@ plugins:
         client_secret: GOCSPX-written-into-the-file
 `,
 			opts: []config.Option{config.With(secretsource.Decode)},
-			want: "BuildPlugins: oauth.providers[0].client_secret: want {file: <path>} or {env: <variable>}, got a string",
+			want: "BuildPlugins: oauth.providers[0].client_secret: want {file: <path>}, {dir: <path>} or {env: <variable>}, got a string",
 			path: "oauth.providers[0].client_secret",
 		},
 		"a client secret written under env": {
@@ -303,7 +303,7 @@ plugins:
           env: GOCSPX-written-into-the-file
 `,
 			opts: []config.Option{config.With(secretsource.Decode)},
-			want: "BuildPlugins: oauth.providers[0].client_secret: want a variable's name under env, got a string with a character other than an ASCII letter, a digit or an underscore",
+			want: "BuildPlugins: oauth.providers[0].client_secret: want a variable's name under env, got a string that has a character other than an ASCII letter, a digit or an underscore",
 			path: "oauth.providers[0].client_secret",
 		},
 	} {

@@ -3,8 +3,11 @@ package engine_test
 import (
 	"context"
 	"database/sql"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
@@ -24,7 +27,9 @@ import (
 	"github.com/go-behemoth/behemoth/outbound"
 	"github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
+	"github.com/go-behemoth/behemoth/secretsource"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
 
@@ -271,4 +276,68 @@ func tryBoot(t *testing.T, s bootSections, mux *http.ServeMux) (*engine.Instance
 		cfg.HTTP = nethttp.New(mux)
 	}
 	return testutils.Boot(t, t.Context(), app, sqliteAdapter.NewSQLiteAdapter(db, app.Resolver), cfg)
+}
+
+// A secrets section gives the master secret to Boot, and a rotation in the
+// directory it names reaches the running instance.
+func TestBootReadsTheMasterSecretFromAFile(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "."+name), []byte(content+"\n"), 0o600))
+		require.NoError(t, os.Rename(filepath.Join(dir, "."+name), filepath.Join(dir, name)))
+	}
+	write("1", testSecret)
+	write("current", "1")
+
+	var file struct {
+		Secrets secretsource.Config `config:"secrets"`
+	}
+	var raw map[string]any
+	require.NoError(t, yaml.Unmarshal(fmt.Appendf(nil, "secrets: {dir: %q, interval: 5ms}", dir), &raw))
+	require.NoError(t, config.Decode(raw, &file))
+
+	tel, rec := telemetrytest.New()
+	source, err := file.Secrets.Source(tel)
+	require.NoError(t, err)
+	app, err := engine.Prepare(nil, engine.PrepareConfig{})
+	require.NoError(t, err)
+	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "app.db")+"?_foreign_keys=on")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	testutils.MigrateApp(t, db, app)
+	_, err = testutils.Boot(t, t.Context(), app, sqliteAdapter.NewSQLiteAdapter(db, app.Resolver), engine.BootConfig{
+		Crypto:    crypto.Config{Secrets: source, Password: &crypto.Params{Memory: 8, Iterations: 1, Parallelism: 1}},
+		Telemetry: tel,
+	})
+	require.NoError(t, err)
+
+	// applied reports whether a rotation with current as its current version
+	// is in the log.
+	applied := func(current int) func() bool {
+		return func() bool {
+			for _, line := range rec.Logger.At(slog.LevelInfo) {
+				if line.Message == "secret rotation applied" && line.Fields["newCurrent"] == current {
+					return true
+				}
+			}
+			return false
+		}
+	}
+	write("2", strings.Repeat("5c", 32))
+	require.Eventually(t, applied(1), 5*time.Second, 5*time.Millisecond, "version 2 is staged")
+	write("current", "2")
+	require.Eventually(t, applied(2), 5*time.Second, 5*time.Millisecond, "version 2 is current")
+
+	// The section's Source gave the directory Boot's telemetry, so a read
+	// that fails shows in the log.
+	write("notes", "not a version")
+	require.Eventually(t, func() bool {
+		for _, line := range rec.Logger.At(slog.LevelWarn) {
+			if strings.HasPrefix(line.Message, "secret source load failed") {
+				return true
+			}
+		}
+		return false
+	}, 5*time.Second, 5*time.Millisecond)
 }

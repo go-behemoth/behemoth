@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"database/sql/driver"
 	"errors"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -268,6 +270,28 @@ func TestConfigDecodesFromAFileSection(t *testing.T) {
 		Pool:    database.Pool{MaxOpenConns: 20, MaxIdleConns: 5, ConnMaxLifetime: time.Hour, ConnMaxIdleTime: 5 * time.Minute},
 	}, cfg)
 	assert.NoError(t, cfg.Validate())
+}
+
+// A DSN in a directory with versions is the current version's, not the one
+// with the highest number.
+func TestOpenReadsTheCurrentVersionOfADirectory(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{"1": "postgres://old", "2": "postgres://staged", "current": "1\n"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content), 0o600))
+	}
+	var cfg database.Config
+	require.NoError(t, config.Decode(map[string]any{
+		"adapter": "postgres", "dsn": map[string]any{"dir": dir},
+	}, &cfg, config.With(secretsource.Decode)))
+
+	for _, want := range []string{"postgres://old", "postgres://staged"} {
+		var got database.OpenInput
+		openers := []database.Opener{recordingOpener("postgres", &got, new(int), nil, errors.New("not opened"))}
+		_, err := database.Open(t.Context(), openers, cfg, nil, nil)
+		require.ErrorContains(t, err, "not opened")
+		assert.Equal(t, want, got.DSN)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "current"), []byte("2\n"), 0o600))
+	}
 }
 
 // TestConfigKeys compares the keys of database.Config in a

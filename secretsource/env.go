@@ -21,15 +21,15 @@ import (
 type Env struct {
 	// Secrets names the variable that holds the versions, such as
 	// BEHEMOTH_SECRETS. Required.
-	Secrets string
+	Secrets string `config:"secrets"`
 
 	// Current names the variable that holds the current version, such as
 	// BEHEMOTH_SECRET_CURRENT. Required.
-	Current string
+	Current string `config:"current"`
 
 	// Lookup reads a variable. Nil means os.LookupEnv. A test sets it to give
-	// each case its own values.
-	Lookup func(name string) (string, bool)
+	// each case its own values. Only code can set it.
+	Lookup func(name string) (string, bool) `config:"-"`
 }
 
 // Load reads both variables. An error names the variable, and the entry's

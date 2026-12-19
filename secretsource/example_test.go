@@ -33,5 +33,5 @@ func ExampleDecode() {
 	fmt.Println(config.Decode(section, &opts, config.With(secretsource.Decode)))
 	// Output:
 	// secretsource.File /run/secrets/google-client-secret
-	// client_secret: want {file: <path>} or {env: <variable>}, got a string
+	// client_secret: want {file: <path>}, {dir: <path>} or {env: <variable>}, got a string
 }

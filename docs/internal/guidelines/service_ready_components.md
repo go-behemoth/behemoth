@@ -15,7 +15,7 @@ The code it refers to lives in:
 - `plugins/*`: each plugin's `Options`, `Options.Validate`, `New`, `Factory`, and `Init`
 - `core/mail.go`: `MailSender`, `MailMessage`
 - `crypto/`: `SecretSource`, `WatchableSecretSource`, `PollingWatcher`
-- `secretsource/`: `Dir`, `Env`, `File`, and `Variable`, the sources that read mounted files and the environment, and `Decode`, which builds a `File` or a `Variable` from a key of a configuration file
+- `secretsource/`: `Dir`, `Env`, `File`, and `Variable`, the sources that read mounted files and the environment, `Config`, the section of a configuration file that names the master secret's source, and `Decode`, which builds the source of a single secret from a key
 - `messaging/post.go`: `MailPoster` and `SMSPoster`, the senders that post each message to a URL, and `PostOptions`, their section of a configuration file
 - `webhook/`: the signature of those posts. `Poster` makes it, and `Verify` checks it
 - `storage/database/`: `Open`, which opens the database that a section of a configuration file names, through the `Opener` of a storage adapter module, such as `postgres.Opener`
@@ -171,7 +171,7 @@ The framework and storage adapters are modules of their own, and the root `go.mo
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
 - `emailpassword.Options.ValidatePassword` and `ValidateEmail` are functions, and their common uses have no data form yet. "A configuration file can't turn on a breached-password check" and "A configuration file can't limit sign-up to some email domains".
-- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions. `crypto.Config.Secrets` is a Go value. The sources of `secretsource` read mounted files and the environment, and an OAuth provider's `client_secret` names one through `secretsource.Decode`, but no key of a configuration file names the master secret's source yet. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "Outside the plugins, an application configures behemoth with Go values only".
+- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "Outside the plugins, an application configures behemoth with Go values only".
 - The mail and SMS queues are in memory and do not retry. `Instance.Close` sends what is queued at shutdown, but the messages queued in a replica that is killed are lost. "The background mail queue is in memory and does not retry".
 
 ## Design decisions

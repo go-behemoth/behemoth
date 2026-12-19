@@ -10,8 +10,10 @@
 //     "1:<hex>,2:<hex>", and the current version from another.
 //   - File and Variable each hold one secret, as version 1.
 //
-// Decode builds a File or a Variable from a key of a configuration file, such
-// as an OAuth provider's client_secret, for config.With.
+// A configuration file names a source in one of two ways. Config is the
+// section that says where the master secret is, in a Dir or an Env. Decode,
+// for config.With, builds the source of a single secret from a key such as an
+// OAuth provider's client_secret: a File, a Dir or a Variable.
 //
 // A source reads at each Load and at no other time, and returns what it read.
 // The key manager checks a master secret's encoding and length. A source's

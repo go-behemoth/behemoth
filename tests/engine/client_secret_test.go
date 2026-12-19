@@ -100,6 +100,17 @@ type roundTripFunc func(*http.Request) (*http.Response, error)
 
 func (fn roundTripFunc) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
 
+// redeem begins a sign-in with the provider and redeems its code, which the
+// provider refuses.
+func redeem(t *testing.T, signIns *oauth.Plugin, provider string) {
+	t.Helper()
+	ctx := context.Background()
+	begun, err := signIns.Begin(ctx, oauth.BeginRequest{Provider: provider})
+	require.NoError(t, err)
+	_, err = signIns.Complete(ctx, oauth.CompleteRequest{Provider: provider, Code: "code-1", State: begun.State, Binding: begun.Binding})
+	require.Error(t, err, "the provider refuses every code")
+}
+
 // TestBuildPluginsReadsTheClientSecrets builds Google and GitHub from a
 // configuration file, whose client_secret keys need
 // config.With(secretsource.Decode). Google's secret is in a file and
@@ -132,25 +143,52 @@ plugins:
 	bootBuilt(t, plugins)
 	signIns := built[*oauth.Plugin](t, plugins)
 
-	// redeem begins a sign-in with the provider and redeems its code, which
-	// the provider refuses.
-	redeem := func(provider string) {
-		t.Helper()
-		ctx := context.Background()
-		begun, err := signIns.Begin(ctx, oauth.BeginRequest{Provider: provider})
-		require.NoError(t, err)
-		_, err = signIns.Complete(ctx, oauth.CompleteRequest{Provider: provider, Code: "code-1", State: begun.State, Binding: begun.Binding})
-		require.Error(t, err, "the provider refuses every code")
-	}
-	redeem("google")
-	redeem("github")
+	redeem(t, signIns, "google")
+	redeem(t, signIns, "github")
 	assert.Equal(t, []string{"google-secret-1", "github-secret-1"}, endpoints.received())
 
 	// The plugin loads the secret for each token request, so a new one in
 	// the file needs no restart.
 	require.NoError(t, os.WriteFile(googleSecret, []byte("google-secret-2\n"), 0o600))
-	redeem("google")
+	redeem(t, signIns, "google")
 	assert.Equal(t, []string{"google-secret-1", "github-secret-1", "google-secret-2"}, endpoints.received())
+}
+
+// TestAClientSecretInADirectory reads Google's secret from a directory with
+// versions. A provider takes one secret, so each request carries the current
+// version, and a staged one waits until current names it.
+func TestAClientSecretInADirectory(t *testing.T) {
+	endpoints := newTokenEndpoints(t)
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600))
+	}
+	write("1", "google-secret-1")
+	write("current", "1")
+
+	plugins, err := engine.BuildPlugins(
+		[]core.PluginFactory{oauth.Factory(func(o *oauth.Options) { o.HTTPClient = endpoints.client() })},
+		sections(t, fmt.Sprintf(`
+plugins:
+  oauth:
+    callback_url: https://app.example.com/auth/oauth/callback
+    providers:
+      - kind: google
+        client_id: google-client
+        client_secret: {dir: %q}
+`, dir)),
+		config.With(secretsource.Decode))
+	require.NoError(t, err)
+	bootBuilt(t, plugins)
+	signIns := built[*oauth.Plugin](t, plugins)
+
+	redeem(t, signIns, "google")
+	write("2", "google-secret-2")
+	redeem(t, signIns, "google")
+	write("current", "2")
+	redeem(t, signIns, "google")
+	assert.Equal(t, []string{"google-secret-1", "google-secret-1", "google-secret-2"}, endpoints.received())
 }
 
 // TestBootRefusesAMissingClientSecret names a file that doesn't exist.

@@ -282,7 +282,7 @@ When the sender reads its secret from one file or one variable, the receiver hol
 2. Replace the sender's secret. A new secret in a file signs from the next message, and a new value of a variable takes a restart.
 3. Once every replica of the sender has the new secret, remove the old one from the receiver.
 
-When the sender reads a `secretsource.Dir`, the sender holds both, and the receiver needs only one at a time. The sender signs each request under every version in the directory:
+When the sender reads a `secretsource.Dir`, which a configuration file names with `secret: {dir: <path>}`, the sender holds both, and the receiver needs only one at a time. The sender signs each request under every version in the directory:
 
 1. Add the new secret to the directory as the next version, such as `2`. Wait until every replica of the sender reads it.
 2. Replace the receiver's secret with the new one.

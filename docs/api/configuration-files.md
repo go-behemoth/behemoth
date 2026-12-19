@@ -111,7 +111,11 @@ factories := []core.PluginFactory{
 
 `oauth.ProviderConfig.ClientSecret` has the key `client_secret`, and holds a `crypto.SecretSource`. A file sets it when your program passes `config.With(secretsource.Decode)` to `BuildPlugins`. Without a `config.With` for `crypto.SecretSource`, a `client_secret` key fails, and the file can configure only OpenID Connect providers that are public clients.
 
-Under `client_secret`, the file says where the secret is: in a file, with the key `file` and the file's absolute path, or in an environment variable, with the key `env` and the variable's name. A name holds only ASCII letters, digits, and underscores, and doesn't start with a digit.
+Under `client_secret`, the file says where the secret is, with one of these keys:
+
+- `file`: the absolute path of a file that holds the secret
+- `dir`: the absolute path of a directory that holds the secret's versions
+- `env`: the name of an environment variable that holds the secret. A name holds only ASCII letters, digits, and underscores, and doesn't start with a digit.
 
 ```yaml
 plugins:
@@ -137,19 +141,19 @@ import (
 plugins, err := engine.BuildPlugins(factories, file.Plugins, config.With(secretsource.Decode))
 ```
 
-The file and the variable hold the secret and nothing else. One newline at the end of the file is removed. The file's mode must not let other users read it: set `0400`, or `0440` with a group the process is in. Windows has no such mode, and the check is skipped there. [One secret: `File` and `Variable`](secrets.md#one-secret-file-and-variable) covers the two sources these keys give.
+The file and the variable hold the secret and nothing else. One newline at the end of the file is removed. The file's mode must not let other users read it: set `0400`, or `0440` with a group the process is in. Windows has no such mode, and the check is skipped there. A directory is laid out as [Read a directory](secrets.md#read-a-directory) describes, with one file per version and `current`, and the plugin uses the current version. [One secret: `File` and `Variable`](secrets.md#one-secret-file-and-variable) covers the other two.
 
-The plugin reads the secret when it starts, and again for each request to the provider's token or revocation endpoint, so a new secret in the file takes effect without a restart. A missing file, a file that other users can read, and an unset variable stop `engine.Boot` with an error that names them:
+The plugin reads the secret when it starts, and again for each request to the provider's token or revocation endpoint, so a new secret in the file, or a new `current` in the directory, takes effect without a restart. A missing file, a file that other users can read, and an unset variable stop `engine.Boot` with an error that names them:
 
 ```text
 plugin "oauth" Init failed: oauth.Init: Options.Providers[1].ClientSecret: client secret: secretsource.Variable: GITHUB_CLIENT_SECRET is not set
 ```
 
-`BuildPlugins` refuses any other value under `client_secret`: a string, such as the secret itself written into the file, a relative path under `file`, and a name with any other character under `env`. These checks catch most secrets written in the wrong place, and the errors don't show the value:
+`BuildPlugins` refuses any other value under `client_secret`: a string, such as the secret itself written into the file, a relative path under `file` or `dir`, and a name with any other character under `env`. These checks catch most secrets written in the wrong place, and the errors don't show the value:
 
 ```text
-BuildPlugins: oauth.providers[0].client_secret: want {file: <path>} or {env: <variable>}, got a string
-BuildPlugins: oauth.providers[0].client_secret: want a variable's name under env, got a string with a character other than an ASCII letter, a digit or an underscore
+BuildPlugins: oauth.providers[0].client_secret: want {file: <path>}, {dir: <path>} or {env: <variable>}, got a string
+BuildPlugins: oauth.providers[0].client_secret: want a variable's name under env, got a string that has a character other than an ASCII letter, a digit or an underscore
 ```
 
 A secret made only of letters, digits, and underscores, starting with a letter, passes as a name. Written under `env`, it shows in the error of the plugin's first load, as the name of a variable that is not set.
@@ -258,7 +262,7 @@ defer inst.Close(context.Background())
 The section has these keys:
 
 - `adapter`: the opener's name, `postgres` or `mysql`. Required.
-- `dsn`: where the connection string is. A file names it as it names a [client secret](#the-oauth-client-secret): `file` and an absolute path, or `env` and a variable's name. The file or the variable holds the whole DSN, password included. Required.
+- `dsn`: where the connection string is. A file names it as it names a [client secret](#the-oauth-client-secret): `file` or `dir` and an absolute path, or `env` and a variable's name. The secret is the whole DSN, password included. Required.
 - `pool.max_open_conns`: the most connections the pool opens. 0, the default, means no limit.
 - `pool.max_idle_conns`: the most idle connections the pool keeps. 0 keeps the default of `database/sql`, which is 2.
 - `pool.conn_max_lifetime`: a duration, after which a connection is closed and replaced. 0 keeps connections for as long as they work.
@@ -311,6 +315,7 @@ Most of the settings of `engine.BootConfig` are structs that a section of the fi
 
 ```go
 var file struct {
+	Secrets       secretsource.Config  `config:"secrets"`
 	Session       core.SessionConfig   `config:"session"`
 	Token         core.TokenConfig     `config:"token"`
 	RateLimit     core.RateLimitConfig `config:"rate_limit"`
@@ -326,9 +331,13 @@ if err := config.Decode(sections, &file); err != nil {
 	return err
 }
 
+source, err := file.Secrets.Source(tel)
+if err != nil {
+	return err
+}
 inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: crypto.Config{
-		Secrets:       SECRET_SOURCE,
+		Secrets:       source,
 		Password:      &file.Password,
 		PasswordLimit: file.PasswordLimit,
 	},
@@ -339,12 +348,15 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Router:    file.Router,
 	JWT:       file.JWT,
 	Outbound:  file.Outbound,
+	Telemetry: tel,
 })
 ```
 
-`SECRET_SOURCE` is your `crypto.SecretSource`; see [Secrets](secrets.md). `config.Decode` refuses a key that the struct doesn't have, so `sections` holds these sections and no others.
+`tel` is your `*telemetry.Telemetry`, which the secret source logs a failed read through. `config.Decode` refuses a key that the struct doesn't have, so `sections` holds these sections and no others.
 
 ```yaml
+secrets:
+  dir: /run/secrets/behemoth
 session:
   expires_in: 24h
   capture_ip_and_agent: true
@@ -368,10 +380,11 @@ password_limit:
   max_concurrent: 4
 ```
 
-A section that the file leaves out keeps every default. The sections have these keys:
+`secrets` is required. Any other section that the file leaves out keeps every default. The sections have these keys:
 
 | Struct | Keys | What they mean |
 | --- | --- | --- |
+| `secretsource.Config` | `dir`, `interval`, `env.secrets`, `env.current` | [The master secret](#the-master-secret) |
 | `core.SessionConfig` | `expires_in`, `pending_expires_in`, `update_age`, `fresh_age`, `max_concurrent`, `evict_oldest_on_limit`, `unversioned_cache_ttl`, `versioned_cache_ttl`, `cache_failure_mode`, `capture_ip_and_agent` | [Sessions](sessions.md#configuration) |
 | `core.TokenConfig` | `ttl_overrides`, a map from a token kind to a duration | [Token lifetimes](#token-lifetimes) |
 | `core.RateLimitConfig` | `failure_mode`, `timeout`, and `rules`, a map from a rule's name to `limit`, `disabled`, `failure_mode`, and `timeout` | [Change or turn off a rule](hooks.md#change-a-rule-by-its-name) |
@@ -401,6 +414,37 @@ Boot: SessionConfig.CacheFailureMode is "open"; use "fail_closed" or "fail_open"
 `memory_kib` is in KiB, so 64 MiB is `65536`.
 
 `RouterConfig.ErrorMapper` and `outbound.Options.Transport` have no key, since only code can set them.
+
+### The master secret
+
+The section of `secretsource.Config` says where the [master secret](secrets.md) is. Name a directory or two environment variables:
+
+```yaml
+secrets:
+  dir: /run/secrets/behemoth
+  interval: 1m
+```
+
+```yaml
+secrets:
+  env:
+    secrets: BEHEMOTH_SECRETS
+    current: BEHEMOTH_SECRET_CURRENT
+```
+
+- `dir`: the absolute path of a directory with one file per version and `current`, laid out as [Read a directory](secrets.md#read-a-directory) describes.
+- `interval`: how often the directory is read again, 30 seconds by default. It goes with `dir` only.
+- `env.secrets` and `env.current`: the names of the variables that hold the versions and the current version's number, in the form that [Read the environment](secrets.md#read-the-environment) describes.
+
+`Config.Source` checks the section and returns the source. It reads nothing, so a program can check a file on a machine without the secrets. `engine.Boot` makes the first read, and stops when the directory or a variable is missing.
+
+`Source` returns a configuration error when the section names no source or both, or when a path is relative or a name can't be a variable's. The error leaves the value out, since the secret could have been written there by mistake:
+
+```text
+secretsource.Config: it names no source: set Dir, or the two names in Env
+secretsource.Config: Dir is not an absolute path
+secretsource.Config: Env.Secrets is not a variable's name: it has a character other than an ASCII letter, a digit or an underscore
+```
 
 ### Router settings
 
@@ -461,7 +505,7 @@ if err := mail.CheckSecret(ctx); err != nil {
 A section has these keys:
 
 - `url`: where the messages go, an `https` URL, or `http` to a loopback address. Required.
-- `secret`: where the signing secret is. A file names it as it names a [client secret](#the-oauth-client-secret): `file` and an absolute path, or `env` and a variable's name. Required.
+- `secret`: where the signing secret is. A file names it as it names a [client secret](#the-oauth-client-secret): `file` or `dir` and an absolute path, or `env` and a variable's name. With `dir`, the sender signs under every version in the directory, so you can [rotate the secret](message-posting.md#rotate-the-signing-secret) on one side at a time. Required.
 - `timeout`: a duration, how long one request may take. The default is 15 seconds.
 
 `PostOptions.HTTPClient` has no key, since only code can set it. [Post messages to a URL](message-posting.md) covers the secret's form, the requests, and the service that receives them.

@@ -129,6 +129,17 @@ The first variable holds the versions, each as its number and its secret: `1:<he
 
 A process's environment doesn't change while it runs, so `Env` is read once, at `Boot`, and a new version takes a restart. In a test, set `Lookup` to give each case its own variables.
 
+## Name the source in a configuration file
+
+`secretsource.Config` is a section of a configuration file that names a `Dir` or an `Env`:
+
+```yaml
+secrets:
+  dir: /run/secrets/behemoth
+```
+
+[The master secret](configuration-files.md#the-master-secret) lists its keys, and shows how to pass the source to `engine.Boot`.
+
 ## One secret: `File` and `Variable`
 
 `File` reads one file, and `Variable` one environment variable, as version 1. They suit a secret without versions, such as an OAuth client secret:
@@ -150,7 +161,7 @@ providers := []oauth.ProviderConfig{
 
 A file follows the rules of a version's file in a directory: one newline at the end is removed, and a mode that lets other users read it is refused.
 
-The OAuth plugin reads its client secret for each request to the provider's token or revocation endpoint, so a new secret written into the file takes effect at the next request. A new value of a variable takes a restart. A configuration file names the file or the variable under `client_secret`; see [The OAuth client secret](configuration-files.md#the-oauth-client-secret).
+The OAuth plugin reads its client secret for each request to the provider's token or revocation endpoint, so a new secret written into the file takes effect at the next request. A new value of a variable takes a restart. A configuration file names the file, the variable, or a directory with versions under `client_secret`; see [The OAuth client secret](configuration-files.md#the-oauth-client-secret).
 
 A configuration file names the database's DSN the same way, under `dsn`. `database.Open` reads it once, so a new database password takes a restart. See [Open the database](configuration-files.md#open-the-database).
 

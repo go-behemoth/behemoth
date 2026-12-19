@@ -11,7 +11,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -396,6 +398,62 @@ func TestPostOptionsDecodeFromAFileSection(t *testing.T) {
 		Timeout: 10 * time.Second,
 	}, opts)
 	assert.NoError(t, opts.Validate())
+}
+
+// A signing secret in a directory is rotated without a refused message: while
+// the directory holds both versions, a receiver with either one accepts what
+// both senders post.
+func TestPostersSignUnderEachVersionOfADirectory(t *testing.T) {
+	const newSecret = "whsec_AAECAwQFBgcICQoLDA0ODxAREhMUFRYX"
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600))
+	}
+	write("1", signingSecret)
+	write("current", "1")
+
+	var accepts []string // which of the two secrets each request is signed with
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, _ := io.ReadAll(r.Body)
+		found := ""
+		for name, secret := range map[string]string{"old ": signingSecret, "new ": newSecret} {
+			if webhook.Verify(r.Header, body, time.Now(), secret) == nil {
+				found += name
+			}
+		}
+		accepts = append(accepts, found)
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	t.Cleanup(srv.Close)
+
+	var opts messaging.PostOptions
+	require.NoError(t, config.Decode(map[string]any{
+		"url": srv.URL, "secret": map[string]any{"dir": dir},
+	}, &opts, config.With(secretsource.Decode)))
+	mail, err := messaging.NewMailPoster(opts, publicView(), nil)
+	require.NoError(t, err)
+	sms, err := messaging.NewSMSPoster(opts, publicView(), nil)
+	require.NoError(t, err)
+	// signed posts one mail and one SMS, and checks which secrets verify both.
+	signed := func(step string, old, renewed bool) {
+		t.Helper()
+		accepts = nil
+		require.NoError(t, mail.Send(t.Context(), mailOf(core.MailMagicLink)), step)
+		require.NoError(t, sms.Send(t.Context(), smsOf(core.SMSSignIn)), step)
+		require.Len(t, accepts, 2, step)
+		for _, found := range accepts {
+			assert.Equal(t, old, strings.Contains(found, "old "), "%s: the old secret", step)
+			assert.Equal(t, renewed, strings.Contains(found, "new "), "%s: the new secret", step)
+		}
+	}
+	signed("before the rotation", true, false)
+	write("2", newSecret)
+	signed("version 2 staged", true, true)
+	write("current", "2")
+	signed("version 2 current", true, true)
+	require.NoError(t, os.Remove(filepath.Join(dir, "1")))
+	signed("version 1 removed", false, true)
 }
 
 // TestPostOptionsKeys compares the keys of PostOptions in a configuration

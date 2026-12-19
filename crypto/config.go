@@ -12,7 +12,8 @@ import (
 // individual hashers, signers and encryptors themselves.
 type Config struct {
 	// Secrets supplies the master secret(s) every purpose-specific key is
-	// derived from. Required.
+	// derived from. Required. A configuration file names them with the
+	// section secretsource.Config.
 	Secrets    SecretSource
 	KeyManager KeyManagerConfig
 
