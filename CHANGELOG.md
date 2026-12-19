@@ -156,6 +156,7 @@ Tags are never moved or deleted after they are pushed.
 - A `Boot` that fails stops what it started before it returns: it starts no secret watch, and closes the mail and SMS queues once the messages queued during `Boot` are sent. It used to leave the secret watch running until its context ended, and the queues open.
 - `messaging.DefaultMailer.Close` and `messaging.DefaultSMS.Close` return nil when no message is queued or being sent, even when their context has already ended. With such a context they almost always returned its error, even for a queue that never held a message. These are the methods that `Mailer.Close` and `SMS.Close` ran, and that `engine.Instance.Close` calls now.
 - `engine.Boot` fails on a `RateLimitConfig.FailureMode` it does not know, such as `"fail-closed"`. A check with such a mode used to let the request through when its count failed, as `core.FailOpen` does.
+- The error of a call that fails in `outbound.Do`, `GetJSON`, or `PostForm` names the URL without its query, as their other errors do. It quoted the whole URL, and a query can hold a secret.
 
 ### Security
 

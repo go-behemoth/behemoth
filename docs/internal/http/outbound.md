@@ -39,7 +39,7 @@ Non-goals:
 | a span, `behemoth.outbound.request`, with `method`, `host`, and `status` | `roundTripper` | see [The span](#the-span) |
 | a bounded answer, 1 MiB by default | `ReadLimited` | a hostile or broken service can't make behemoth read without end |
 | no retry | nothing retries | an authorization code works once |
-| errors name the scheme, the host, and the path | `describe` | a query can hold a secret. `url.Redacted` hides a password only, not a query. |
+| errors name the scheme, the host, and the path | `describe`, and `Do` drops the `*url.Error` of a failed call | a query can hold a secret, and `*url.Error` quotes the whole URL. `url.Redacted` hides a password only, not a query. |
 | the caller's request is not changed | `req.Clone` in `RoundTrip` | the `http.RoundTripper` contract |
 
 `ReadLimited` reads one byte more than the limit, and returns `ErrTooLarge` when it gets it. A truncated answer is never returned: cut at the limit, a JSON document can still parse, with fields missing.

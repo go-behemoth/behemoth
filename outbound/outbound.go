@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"sync"
 	"time"
 
@@ -166,10 +167,16 @@ func ReadLimited(r io.Reader, limit int64) ([]byte, error) {
 // Do sends req with client and returns the answer's status and its body,
 // read up to limit (zero means DefaultMaxBody). An answer with any status
 // is returned without an error: the caller decides what a status means.
-// The body is closed.
+// The body is closed. An error names the URL without its query, which may hold
+// a secret.
 func Do(client *http.Client, req *http.Request, limit int64) (status int, body []byte, err error) {
 	resp, err := client.Do(req)
 	if err != nil {
+		// The client's *url.Error quotes the whole URL, with the query that
+		// describe leaves out.
+		if urlErr, ok := errors.AsType[*url.Error](err); ok {
+			err = urlErr.Err
+		}
 		return 0, nil, fmt.Errorf("%s %s: %w", req.Method, describe(req), err)
 	}
 	defer resp.Body.Close()

@@ -2,6 +2,7 @@ package outbound_test
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -222,6 +223,23 @@ func TestPostForm(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "c 1", form.Get("code"))
 }
+
+// The error of a call that fails names the URL without its query, which may
+// hold a secret, and keeps its cause.
+func TestDoLeavesTheQueryOutOfAnError(t *testing.T) {
+	cause := errors.New("the line is cut")
+	client := outbound.NewClient(outbound.Options{Transport: failingTransport{cause}}, nil)
+	req, err := http.NewRequest(http.MethodPost, "https://hooks.example.com/mail?sig=s3cret", nil)
+	require.NoError(t, err)
+
+	_, _, err = outbound.Do(client, req, 0)
+	assert.EqualError(t, err, "POST https://hooks.example.com/mail: the line is cut")
+	assert.ErrorIs(t, err, cause)
+}
+
+type failingTransport struct{ err error }
+
+func (f failingTransport) RoundTrip(*http.Request) (*http.Response, error) { return nil, f.err }
 
 // Every call is a span with the method, the host and the status, which
 // ends when the body is closed. A call that fails marks it failed.
