@@ -85,7 +85,8 @@ type MailPoster struct{ *poster }
 type SMSPoster struct{ *poster }
 
 // NewMailPoster returns a MailPoster for opts, or the error of
-// opts.Validate. It makes no call.
+// opts.Validate. It makes no call and doesn't load the secret: call
+// CheckSecret before engine.Boot, so that a missing secret stops the start.
 //
 // public decides which of the user's columns a message holds. Build it from
 // the schema that engine.Prepare returns, before engine.Boot:
@@ -149,6 +150,24 @@ func (p *SMSPoster) Send(ctx context.Context, msg core.SMSMessage) error {
 		Metadata:  object(msg.Metadata),
 	})
 	if err != nil {
+		return fmt.Errorf("messaging.SMSPoster: %w", err)
+	}
+	return nil
+}
+
+// CheckSecret loads the signing secret and reports whether Send can sign with
+// it: an error means a missing secret, or one that webhook.ParseSecret
+// refuses. It posts nothing.
+func (p *MailPoster) CheckSecret(ctx context.Context) error {
+	if err := p.webhook.CheckSecret(ctx); err != nil {
+		return fmt.Errorf("messaging.MailPoster: %w", err)
+	}
+	return nil
+}
+
+// CheckSecret does what [MailPoster.CheckSecret] does.
+func (p *SMSPoster) CheckSecret(ctx context.Context) error {
+	if err := p.webhook.CheckSecret(ctx); err != nil {
 		return fmt.Errorf("messaging.SMSPoster: %w", err)
 	}
 	return nil

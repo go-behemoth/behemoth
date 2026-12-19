@@ -58,6 +58,15 @@ func NewPoster(rawURL string, secret crypto.SecretSource, client *http.Client) (
 	return &Poster{url: rawURL, name: u.String(), secret: secret, client: &own}, nil
 }
 
+// CheckSecret loads the secret and returns the error that Post would return
+// for it: one the source reports, or a version in a form ParseSecret refuses.
+// It posts nothing. A program calls it at start, so that a missing or
+// mistyped secret stops the start and not the first message.
+func (p *Poster) CheckSecret(ctx context.Context) error {
+	_, err := p.keys(ctx)
+	return err
+}
+
 // Post sends body, which is JSON, as a new message with an id of its own. It
 // returns nil once the receiver answers with a 2xx status. Any other answer,
 // a redirect included, is an error that names the status. No error holds any

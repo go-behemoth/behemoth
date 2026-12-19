@@ -155,6 +155,7 @@ func TestPosterRefusesAnUnusableSecret(t *testing.T) {
 
 	err := r.poster(t, failingSource{unreadable}).Post(context.Background(), []byte(messageBody))
 	assert.ErrorIs(t, err, unreadable)
+	assert.Equal(t, err, r.poster(t, failingSource{unreadable}).CheckSecret(context.Background()))
 
 	err = r.poster(t, secrets(3, map[int]string{1: secretOf(1)})).Post(context.Background(), []byte(messageBody))
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
@@ -165,6 +166,16 @@ func TestPosterRefusesAnUnusableSecret(t *testing.T) {
 	assert.ErrorContains(t, err, "version 2 of the signing secret")
 	assert.NotContains(t, err.Error(), "s3cret")
 
+	assert.Empty(t, r.requests())
+}
+
+// CheckSecret accepts a secret that Post can sign with, and posts nothing.
+func TestPosterCheckSecret(t *testing.T) {
+	r := newReceiver(t, status(http.StatusOK))
+	assert.NoError(t, r.poster(t, oneSecret()).CheckSecret(context.Background()))
+	err := r.poster(t, secrets(1, map[int]string{1: "pasted-s3cret"})).CheckSecret(context.Background())
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	assert.NotContains(t, err.Error(), "s3cret")
 	assert.Empty(t, r.requests())
 }
 

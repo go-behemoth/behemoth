@@ -308,6 +308,27 @@ func TestPostersReportAMessageTheyCannotBuild(t *testing.T) {
 	assert.Empty(t, r.bodies)
 }
 
+// CheckSecret reports a secret the posts can't be signed with, before any
+// message.
+func TestPostersCheckTheSecret(t *testing.T) {
+	r := newReceiver(t, http.StatusOK)
+	ctx := context.Background()
+	assert.NoError(t, r.mail(t).CheckSecret(ctx))
+	assert.NoError(t, r.sms(t).CheckSecret(ctx))
+
+	opts := r.options()
+	opts.Secret = secretsource.Variable{Name: "UNSET_WEBHOOK_SECRET", Lookup: func(string) (string, bool) { return "", false }}
+	mail, err := messaging.NewMailPoster(opts, publicView(), nil)
+	require.NoError(t, err, "the constructor doesn't load the secret")
+	err = mail.CheckSecret(ctx)
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	assert.ErrorContains(t, err, "messaging.MailPoster: webhook.Poster: load the signing secret: secretsource.Variable: UNSET_WEBHOOK_SECRET is not set")
+	sms, err := messaging.NewSMSPoster(opts, publicView(), nil)
+	require.NoError(t, err)
+	assert.ErrorContains(t, sms.CheckSecret(ctx), "messaging.SMSPoster: webhook.Poster: load the signing secret")
+	assert.Empty(t, r.bodies)
+}
+
 // Validate and both constructors report each problem, without the URL.
 func TestPostOptionsValidate(t *testing.T) {
 	valid := messaging.PostOptions{URL: "https://messages.example.com/mail?key=in-query", Secret: source(signingSecret)}
