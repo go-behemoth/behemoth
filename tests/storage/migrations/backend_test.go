@@ -489,6 +489,87 @@ func migrationWithoutFolder(t *testing.T, db *sql.DB, d backendDialect, dropAll 
 		requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 64)
 	})
 
+	// A rollback to a setup without a plugin leaves the plugin's columns and
+	// their data, and the upgrade after it finds them. Dropping them, and a
+	// column that blocks inserts, takes an answer.
+	t.Run("RollbackAndUpgrade", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		password := emailpassword.New(emailpassword.Options{})
+		badge := schema.Column{Name: "badge", Type: schema.ColTypeInteger}
+		older := prepareApp(t, noFolder, notesTable(64), password)
+		newer := prepareApp(t, noFolder, notesTable(64, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}))
+		answer := func(app *engine.PreparedApp, answers map[string]string) (*migration.RunResult, error) {
+			return migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true, Answers: answers})
+		}
+		undeclared := func(res *migration.RunResult) []string {
+			ids := []string{}
+			for _, q := range res.Undeclared {
+				ids = append(ids, q.ID)
+			}
+			return ids
+		}
+		left := []string{"drop_column_notes_pinned", "drop_column_users_display_username", "drop_column_users_username"}
+
+		requireStatus(t, newer, migration.StatusApplied)
+		insertNote(t, ctx, db, d, "pinned", "1")
+		_, err := db.ExecContext(ctx, "UPDATE "+d.quote("users")+" SET username = 'ada'")
+		require.NoError(t, err)
+
+		res, err := migrate(t, older, true)
+		require.NoError(t, err)
+		require.Equal(t, left, undeclared(res))
+		res = requireStatus(t, newer, migration.StatusNoChanges)
+		require.Empty(t, undeclared(res))
+		var name string
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT username FROM "+d.quote("users")).Scan(&name))
+		require.Equal(t, "ada", name, "the rollback lost a username")
+		requireLiveMatches(t, ctx, newer, ownBackend(d, db, newer.Resolver))
+
+		// The answer drops the column in the database too.
+		res, err = answer(older, map[string]string{left[1]: "Drop column display_username", left[2]: "Drop column username"})
+		require.NoError(t, err)
+		require.Equal(t, left[:1], undeclared(res))
+		require.Error(t, db.QueryRowContext(ctx, "SELECT username FROM "+d.quote("users")).Scan(&name))
+		// The plugin comes back: its columns are added again, without data.
+		requireStatus(t, newer, migration.StatusApplied)
+		requireLiveMatches(t, ctx, newer, ownBackend(d, db, newer.Resolver))
+
+		// A column that blocks inserts stops the run, and the database agrees.
+		require.NoError(t, dropAll(ctx))
+		requireStatus(t, prepareApp(t, noFolder, notesTable(64, badge, pinned), password), migration.StatusApplied)
+		blocked := prepareApp(t, noFolder, notesTable(64, pinned), password)
+		res, err = answer(blocked, nil)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationUnresolvedIssues), "%v", err)
+		require.Len(t, res.Questions, 1)
+		require.Equal(t, "drop_column_notes_badge", res.Questions[0].ID)
+		_, err = answer(blocked, map[string]string{"drop_column_notes_badge": "Drop column badge"})
+		require.NoError(t, err)
+		insertNote(t, ctx, db, d, "pinned", "1")
+		requireLiveMatches(t, ctx, blocked, ownBackend(d, db, blocked.Resolver))
+	})
+
+	// A column that stays can look like the old name of a new one. Both are
+	// kept, also when the new one has an index.
+	t.Run("KeepAnOldColumnNextToANewOne", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		password := emailpassword.New(emailpassword.Options{})
+		nick := schema.Column{Name: "nick", Type: schema.ColTypeString, Length: 40, Nullable: true}
+		handle := nick
+		handle.Name = "handle"
+		requireStatus(t, prepareApp(t, noFolder, notesTable(64, nick), password), migration.StatusApplied)
+		insertNote(t, ctx, db, d, "nick", "ada")
+
+		notes := notesTable(64, handle)
+		notes.Indexes = append(notes.Indexes, schema.Index{Name: "idx_notes_handle", Columns: []string{"handle"}})
+		app := prepareApp(t, noFolder, notes, password)
+		res, err := migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true, Leave: []string{"rename_column_notes_nick_to_handle"}})
+		require.NoError(t, err)
+		require.Equal(t, migration.StatusApplied, res.Status, res.Message)
+		requireNoteValue(t, ctx, db, d, "nick", "ada")
+		requireNoteValue(t, ctx, db, d, "handle", "")
+		requireStatus(t, app, migration.StatusNoChanges)
+	})
+
 	t.Run("AfterAFolder", func(t *testing.T) {
 		require.NoError(t, dropAll(ctx))
 		folder := prepareNotesApp(t, filepath.Join(t.TempDir(), "migrations"), migration.PathManaged, notesTable(64))

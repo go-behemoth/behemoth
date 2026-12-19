@@ -178,24 +178,292 @@ func TestNoFolderIgnoresOtherTables(t *testing.T) {
 	}
 }
 
-// A change that can lose data has no answer, so the run stops and the
-// database stays as it was.
-func TestNoFolderStopsOnAnOpenQuestion(t *testing.T) {
-	db := newMemoryDatabase()
-	r := newNoFolderRun(t, db, withColumns(runUsers, nickname))
-	r.migrate(true)
+// before stores tables as the database's state, as of migration 0001.
+func (r managedRun) before(tables ...schema.Table) {
+	live := map[string]schema.Table{}
+	for _, table := range tables {
+		live[table.Name] = table
+	}
+	r.db.live, r.db.ledger = live, []MigrationLedgerEntry{{ID: "0001"}}
+	r.db.snapshot = &SchemaSnapshot{Version: "0001", Tables: live}
+	r.db.applied = nil
+}
 
+func (r managedRun) migrateWith(opts RunOptions) (*RunResult, error) {
+	opts.Confirm = true
+	return Migrate(context.Background(), r.cfg, r.declared, r.db.backend(), opts)
+}
+
+func questionIDs(questions []Question) []string {
+	ids := make([]string, len(questions))
+	for i, q := range questions {
+		ids[i] = q.ID
+	}
+	return ids
+}
+
+func columnNames(table schema.Table) string {
+	names := make([]string, len(table.Columns))
+	for i, c := range table.Columns {
+		names[i] = c.Name
+	}
+	return strings.Join(names, " ")
+}
+
+func named(name string, column schema.Column) schema.Column {
+	column.Name = name
+	return column
+}
+
+// A change that can lose data stops the run until it has an answer. An answer
+// holds for one run, and Leave for every run.
+func TestNoFolderQuestions(t *testing.T) {
+	const id = "alter_column_users_nickname"
 	shorter := nickname
 	shorter.Length = 16
-	r.declared = Declared{Schemas: declaredRegistry(t, withColumns(runUsers, shorter))}
-	_, err := Migrate(context.Background(), r.cfg, r.declared, db.backend(), RunOptions{Confirm: true})
-	if !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || !strings.Contains(err.Error(), "alter_column_users_nickname") {
-		t.Errorf("err = %v, want it to name the open question", err)
+
+	for name, tc := range map[string]struct {
+		opts    RunOptions
+		applied bool // the column is altered
+		open    bool
+	}{
+		"no answer":                       {open: true},
+		"apply":                           {opts: RunOptions{Answers: map[string]string{id: " apply ALTER"}}, applied: true},
+		"leave it, for this run":          {opts: RunOptions{Answers: map[string]string{id: "Leave as-is"}}},
+		"leave it, for every run":         {opts: RunOptions{Leave: []string{"alter_column_users_email", id}}},
+		"another question is left":        {opts: RunOptions{Leave: []string{"alter_column_users_email"}}, open: true},
+		"an answer comes before the list": {opts: RunOptions{Answers: map[string]string{id: "Apply alter"}, Leave: []string{id}}, applied: true},
+	} {
+		db := newMemoryDatabase()
+		r := newNoFolderRun(t, db, withColumns(runUsers, shorter))
+		r.before(withColumns(runUsers, nickname))
+		res, err := r.migrateWith(tc.opts)
+
+		if tc.open {
+			if !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || res == nil || res.Status != StatusOpenQuestions || len(db.applied) != 0 {
+				t.Errorf("%s: result = %+v, err = %v, applied = %v; want a stop", name, res, err, db.applied)
+				continue
+			}
+			if len(res.Questions) != 1 || res.Questions[0].ID != id || !slices.Equal(res.Questions[0].Options, []string{"Apply alter", "Leave as-is"}) || !res.Questions[0].Open() {
+				t.Errorf("%s: questions = %+v, want the open one with its options", name, res.Questions)
+			}
+			continue
+		}
+		if err != nil || len(res.Questions) != 0 {
+			t.Errorf("%s: result = %+v, err = %v", name, res, err)
+			continue
+		}
+		if got := db.live["users"].Columns[2].Length == 16; got != tc.applied || (res.Status == StatusApplied) != tc.applied {
+			t.Errorf("%s: status = %s, altered = %v; want altered %v", name, res.Status, got, tc.applied)
+		}
+		requireNoFiles(t)
 	}
-	if !slices.Equal(db.applied, []string{"0001"}) {
-		t.Errorf("applied = %v, want nothing after 0001", db.applied)
+}
+
+// The questions come in the order of their IDs, whatever the order of the
+// tables.
+func TestNoFolderListsQuestionsInOrder(t *testing.T) {
+	var before, after []schema.Table
+	want := []string{}
+	for _, name := range []string{"a", "b", "c", "d", "e", "f"} {
+		table := schema.Table{Name: name, Columns: []schema.Column{{Name: "id", Type: schema.ColTypeString, Length: 36, PrimaryKey: true}}}
+		before = append(before, withColumns(table, schema.Column{Name: "badge", Type: schema.ColTypeInteger}))
+		after = append(after, table)
+		want = append(want, "drop_column_"+name+"_badge")
 	}
-	requireNoFiles(t)
+	r := newNoFolderRun(t, newMemoryDatabase(), after...)
+	r.before(before...)
+	res, err := r.migrateWith(RunOptions{})
+	if err == nil || !slices.Equal(questionIDs(res.Questions), want) {
+		t.Errorf("questions = %v, err = %v; want %v", questionIDs(res.Questions), err, want)
+	}
+}
+
+// An answer that settles nothing is refused, so a mistyped one is noticed.
+// An ID in Leave can outlive its question.
+func TestNoFolderRefusesAnAnswerThatAnswersNothing(t *testing.T) {
+	db := newMemoryDatabase()
+	r := newNoFolderRun(t, db, withColumns(runUsers, nickname), planAuthors)
+	r.before(withColumns(runUsers, nickname))
+	_, err := r.migrateWith(RunOptions{Answers: map[string]string{"drop_column_users_nickname": "Drop column nickname"}})
+	if !errs.IsCode(err, errs.CodeMigrationInvalidAnswer) || !strings.Contains(err.Error(), "it raises none") || len(db.applied) != 0 {
+		t.Errorf("err = %v, applied = %v; want the answer refused and nothing applied", err, db.applied)
+	}
+	if res, err := r.migrateWith(RunOptions{Leave: []string{"drop_column_users_nickname"}}); err != nil || res.Status != StatusApplied {
+		t.Errorf("Leave: result = %+v, err = %v; want the ID ignored", res, err)
+	}
+}
+
+// A column that nothing declares anymore stays without a question, and is
+// reported until somebody drops it. One that makes every insert fail is a
+// question, which only an answer for the run settles.
+func TestNoFolderKeepsUndeclaredColumns(t *testing.T) {
+	autoInc := true
+	for name, tc := range map[string]struct {
+		column schema.Column
+		blocks bool
+	}{
+		"nullable":                             {column: schema.Column{Nullable: true}},
+		"a default":                            {column: schema.Column{Default: "none"}},
+		"a default of one database":            {column: schema.Column{Overrides: map[string]schema.ColumnOverride{"postgres": {Default: "now()"}}}},
+		"numbered by the database":             {column: schema.Column{AutoInc: true}},
+		"numbered by one database":             {column: schema.Column{Overrides: map[string]schema.ColumnOverride{"postgres": {AutoInc: &autoInc}}}},
+		"NOT NULL and no default":              {column: schema.Column{}, blocks: true},
+		"NOT NULL, with an unrelated override": {column: schema.Column{Overrides: map[string]schema.ColumnOverride{"postgres": {Type: schema.ColTypeText}}}, blocks: true},
+	} {
+		const id = "drop_column_users_badge"
+		tc.column.Name, tc.column.Type = "badge", schema.ColTypeInteger
+		setup := func() managedRun {
+			r := newNoFolderRun(t, newMemoryDatabase(), runUsers, planAuthors)
+			r.before(withColumns(runUsers, tc.column))
+			return r
+		}
+
+		for leave, opts := range map[string]RunOptions{"no answer": {}, "in Leave": {Leave: []string{id}}} {
+			r := setup()
+			res, err := r.migrateWith(opts)
+			if tc.blocks {
+				if !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || !slices.Equal(questionIDs(res.Questions), []string{id}) || len(r.db.applied) != 0 {
+					t.Errorf("%s, %s: result = %+v, err = %v, applied = %v; want a stop", name, leave, res, err, r.db.applied)
+				} else if !strings.Contains(res.Questions[0].Description, "every insert into users fails") {
+					t.Errorf("%s: description = %q, want the consequence of leaving it", name, res.Questions[0].Description)
+				}
+				continue
+			}
+			// The run goes on with the rest, and reports the column again
+			// when there is nothing left to do.
+			if err != nil || res.Status != StatusApplied || !slices.Equal(questionIDs(res.Undeclared), []string{id}) {
+				t.Errorf("%s, %s: result = %+v, err = %v; want the new table created and badge reported", name, leave, res, err)
+				continue
+			}
+			res, err = r.migrateWith(opts)
+			if err != nil || res.Status != StatusNoChanges || !slices.Equal(questionIDs(res.Undeclared), []string{id}) {
+				t.Errorf("%s, %s, again: result = %+v, err = %v; want no changes and badge reported", name, leave, res, err)
+			}
+			if got := columnNames(r.db.live["users"]); got != "id email badge" {
+				t.Errorf("%s, %s: columns = %s", name, leave, got)
+			}
+		}
+
+		// Both kinds can be answered, and neither way is taken for granted.
+		r := setup()
+		res, err := r.migrateWith(RunOptions{Answers: map[string]string{id: "Leave as-is"}})
+		if err != nil || res.Status != StatusApplied || !slices.Equal(questionIDs(res.Undeclared), []string{id}) || columnNames(r.db.live["users"]) != "id email badge" {
+			t.Errorf("%s, left: result = %+v, err = %v", name, res, err)
+		}
+		r = setup()
+		res, err = r.migrateWith(RunOptions{Answers: map[string]string{id: "Drop column badge"}})
+		if err != nil || res.Status != StatusApplied || len(res.Undeclared) != 0 || columnNames(r.db.live["users"]) != "id email" {
+			t.Errorf("%s, dropped: result = %+v, err = %v, columns = %s", name, res, err, columnNames(r.db.live["users"]))
+		}
+	}
+}
+
+// A column that went undeclared comes back with its data when it is declared
+// again: the run has nothing to do.
+func TestNoFolderRollsBackAndForward(t *testing.T) {
+	db := newMemoryDatabase()
+	r := newNoFolderRun(t, db, withColumns(runUsers, nickname))
+	newer := r.declared
+	older := Declared{Schemas: declaredRegistry(t, runUsers)}
+	r.migrate(true)
+	for _, declared := range []Declared{older, newer, older, newer} {
+		r.declared = declared
+		if res := r.migrate(true); res.Status != StatusNoChanges {
+			t.Fatalf("status = %s, want %s", res.Status, StatusNoChanges)
+		}
+	}
+}
+
+// An undeclared column can look like the old name of a new one. The question
+// has an option that keeps both, in place of one that would leave the
+// declared column out of the database.
+func TestNoFolderRenameQuestion(t *testing.T) {
+	const id = "rename_column_users_nickname_to_handle"
+	required := nickname
+	required.Nullable = false
+
+	for name, tc := range map[string]struct {
+		old     schema.Column
+		opts    RunOptions
+		columns string // "" = the run stops
+		left    []string
+	}{
+		"no answer":          {old: nickname},
+		"rename":             {old: nickname, opts: RunOptions{Answers: map[string]string{id: "Rename nickname -> handle"}}, columns: "id email handle"},
+		"drop and add":       {old: nickname, opts: RunOptions{Answers: map[string]string{id: "Drop old, add new independently"}}, columns: "id email handle"},
+		"keep and add":       {old: nickname, opts: RunOptions{Answers: map[string]string{id: "Keep nickname, add handle"}}, columns: "id email nickname handle", left: []string{"drop_column_users_nickname"}},
+		"left for every run": {old: nickname, opts: RunOptions{Leave: []string{id}}, columns: "id email nickname handle", left: []string{"drop_column_users_nickname"}},
+		"left for every run, but it blocks inserts": {old: required, opts: RunOptions{Leave: []string{id}}},
+	} {
+		db := newMemoryDatabase()
+		r := newNoFolderRun(t, db, withColumns(runUsers, named("handle", tc.old)))
+		r.before(withColumns(runUsers, tc.old))
+		res, err := r.migrateWith(tc.opts)
+		if tc.columns == "" {
+			if !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || !slices.Equal(questionIDs(res.Questions), []string{id}) || len(db.applied) != 0 {
+				t.Errorf("%s: result = %+v, err = %v, applied = %v; want a stop", name, res, err, db.applied)
+				continue
+			}
+			if want := []string{"Rename nickname -> handle", "Drop old, add new independently", "Keep nickname, add handle"}; !slices.Equal(res.Questions[0].Options, want) {
+				t.Errorf("%s: options = %q, want %q", name, res.Questions[0].Options, want)
+			}
+			if got := strings.Contains(res.Questions[0].Description, "every insert into users fails"); got == tc.old.Nullable {
+				t.Errorf("%s: description = %q", name, res.Questions[0].Description)
+			}
+			continue
+		}
+		if err != nil || res.Status != StatusApplied {
+			t.Errorf("%s: result = %+v, err = %v", name, res, err)
+			continue
+		}
+		got := strings.Fields(columnNames(db.live["users"]))
+		want := strings.Fields(tc.columns)
+		slices.Sort(got)
+		slices.Sort(want)
+		if !slices.Equal(got, want) || !slices.Equal(questionIDs(res.Undeclared), append([]string{}, tc.left...)) {
+			t.Errorf("%s: columns = %v, undeclared = %v; want %v, %v", name, got, questionIDs(res.Undeclared), want, tc.left)
+		}
+		if res, err := r.migrateWith(RunOptions{}); err != nil || res.Status != StatusNoChanges {
+			t.Errorf("%s, again: result = %+v, err = %v; want no changes", name, res, err)
+		}
+	}
+}
+
+// Several old columns can match one new column. The question's ID doesn't
+// name them, so Leave can't settle it for later runs.
+func TestNoFolderAmbiguousRenameQuestion(t *testing.T) {
+	const id = "rename_group_users_group_1"
+	setup := func() managedRun {
+		r := newNoFolderRun(t, newMemoryDatabase(), withColumns(runUsers, named("handle", nickname)))
+		r.before(withColumns(runUsers, nickname, named("alias", nickname)))
+		return r
+	}
+	r := setup()
+	res, err := r.migrateWith(RunOptions{Leave: []string{id}})
+	if !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || !slices.Equal(questionIDs(res.Questions), []string{id}) {
+		t.Fatalf("in Leave: result = %+v, err = %v; want a stop", res, err)
+	}
+	if want := []string{"Fall back to independent add/drop for all involved", "Keep the old columns, add the new ones"}; !slices.Equal(res.Questions[0].Options, want) {
+		t.Errorf("options = %q, want %q", res.Questions[0].Options, want)
+	}
+	// None of the old columns blocks inserts, so the question says nothing
+	// about them.
+	if strings.Contains(res.Questions[0].Description, "NOT NULL") {
+		t.Errorf("description = %q, want no warning about inserts", res.Questions[0].Description)
+	}
+
+	res, err = r.migrateWith(RunOptions{Answers: map[string]string{id: "Keep the old columns, add the new ones"}})
+	if err != nil || columnNames(r.db.live["users"]) != "id email nickname alias handle" ||
+		!slices.Equal(questionIDs(res.Undeclared), []string{"drop_column_users_alias", "drop_column_users_nickname"}) {
+		t.Errorf("kept: result = %+v, err = %v, columns = %s", res, err, columnNames(r.db.live["users"]))
+	}
+
+	r = setup()
+	res, err = r.migrateWith(RunOptions{Answers: map[string]string{id: "Fall back to independent add/drop for all involved"}})
+	if err != nil || columnNames(r.db.live["users"]) != "id email handle" || len(res.Undeclared) != 0 {
+		t.Errorf("dropped: result = %+v, err = %v, columns = %s", res, err, columnNames(r.db.live["users"]))
+	}
 }
 
 type failingRenderer struct{ scriptRenderer }

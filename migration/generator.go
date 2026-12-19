@@ -645,31 +645,13 @@ func buildMigrationPlan(
 	if err != nil {
 		return nil, nil, err
 	}
-	custom, err := pendingCustomMigrations(cfg, declared.Custom)
+	plan, issues, err := BuildPlan(report, declared.Schemas)
 	if err != nil {
 		return nil, nil, err
 	}
-	return planNext(ctx, report, declared.Schemas, custom, previousID, deps, interactive)
-}
-
-// planNext turns the differences in report into the migration that follows
-// previousID, with the custom migrations that have not run yet (custom). It
-// returns the same values as buildMigrationPlan, and reads no file of its
-// own: deps.Presenter may.
-func planNext(
-	ctx context.Context,
-	report *IntrospectionReport,
-	current schema.Registry,
-	custom []CustomMigration,
-	previousID string,
-	deps GenerateDeps,
-	interactive bool,
-) (*Migration, []string, error) {
-	plan, issues, err := BuildPlan(report, current)
-	if err != nil {
+	if plan.Custom, err = pendingCustomMigrations(cfg, declared.Custom); err != nil {
 		return nil, nil, err
 	}
-	plan.Custom = custom
 	resolved, err := ResolveIssues(ctx, plan, issues, deps.Presenter, interactive)
 	if err != nil {
 		return nil, nil, err

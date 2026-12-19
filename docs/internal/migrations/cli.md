@@ -67,13 +67,13 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 `generate` and `migrate` are each a `command` value, and run the same steps (`command.exec`):
 
-1. Parse `-confirm`, and `-no-input` and `-answer` for `generate`, the command that can raise questions (`asks`). An unknown flag, a malformed or repeated `-answer` (`answers.Set`), or a stray argument ends with the usage and exit code 2.
+1. Parse `-confirm` and `-answer`, and `-no-input` for `generate`, the command that asks its questions in a terminal (`asks`). An unknown flag, a malformed or repeated `-answer` (`answers.Set`), or a stray argument ends with the usage and exit code 2.
 2. Call the `PrepareFunc`.
-3. Ask the command whether it applies to `app.Migration.Path` (`refuse`), before the database is opened. `generate` always does. `migrate` refuses `PathGenerateOnly`, with a message that names `generate`.
+3. Ask the command whether it applies to `app.Migration` (`refuse`), before the database is opened. `generate` refuses `NoFolder`, and `migrate` refuses `PathGenerateOnly`. Each message names the other command. `migrate` also refuses `-answer` for an application with a migrations folder.
 4. Call the `BackendFunc`, and call the backend's `Close` when the command ends.
-5. For `generate`, put the draft's `FilePresenter` in `RunOptions.Presenter`, with the `-answer` values as its `Given` answers. Without `-no-input`, and with someone to answer on `stdin` (`answerer`), put a `PromptPresenter` over it instead. Its questions go to stderr.
+5. For `generate`, put the draft's `FilePresenter` in `RunOptions.Presenter`, with the `-answer` values as its `Given` answers. Without `-no-input`, and with someone to answer on `stdin` (`answerer`), put a `PromptPresenter` over it instead. Its questions go to stderr. For `migrate`, put the `-answer` values in `RunOptions.Answers`.
 6. Call `migration.Generate` or `migration.Migrate`. Warnings of the managed path go to stderr through a text logger.
-7. Print core's message, then one line per operation of the migration (`describe`), then the answers read from the draft file.
+7. Print core's message, then one line per operation of the migration (`describe`), then the answers read from the draft file. With `NoFolder`, print the script and the undeclared columns instead of the answers.
 
 Exit codes are 0 when the command ran, with or without changes, 1 when it failed or stopped on an open question, and 2 for a usage error.
 
@@ -197,7 +197,7 @@ An error on stderr holds no part of the secret, and a failed read prints nothing
 
 **Decision:** the third. It needed the managed path's single entry point split in `core` (see the design document, *Generating and applying are separate entry points on the managed path*). `migrate` refuses `PathGenerateOnly` before the database is opened: such an application applies the files with its own tool.
 
-For an application with `MigrationConfig.NoFolder`, the roles change: `generate` refuses to run before the database is opened, and `migrate` plans and applies ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)). `report` then prints `RunResult.Script`, which no file holds, and doesn't look for a draft.
+For an application with `MigrationConfig.NoFolder`, the roles change: `generate` refuses to run before the database is opened, and `migrate` plans and applies ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)). `report` then prints `RunResult.Script`, which no file holds, and the columns of `RunResult.Undeclared`, and doesn't look for a draft. `migrate` takes `-answer` for such an application, as `RunOptions.Answers`, and asks nothing in a terminal: `PromptPresenter` saves its answers to a draft. With a folder it refuses `-answer`, since `generate` raises the questions there.
 
 ## `Backend` is a struct, and its constructor sets `Close`
 

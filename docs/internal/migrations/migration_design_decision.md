@@ -1139,14 +1139,15 @@ Both commands start by reading the run state (`DetermineRunState`): whether the 
 
 ### The managed path without a folder
 
-`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first step is built, and this section describes it.
+`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first two steps are built, and this section describes them.
 
 With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`migration/without_folder.go`), which writes no file:
 
 1. `startingSnapshot` reads the ledger and the snapshot, and decides where the run starts (the table below).
-2. `RunIntrospectionFromSnapshotDiff` and `planNext` plan the difference between the snapshot and the declaration, as `generateNext` does with a folder. An open question stops the run.
-3. `renderMigrationDDL` renders the script into `RunResult.Script`. A failure stops the run, because no file shows the SQL.
-4. With `Confirm`, `Runner.Apply` applies the migration and records it.
+2. `RunIntrospectionFromSnapshotDiff` and `BuildPlan` plan the difference between the snapshot and the declaration, as `generateNext` does with a folder.
+3. `keepUndeclaredColumns` changes the questions about columns that nothing declares anymore, and `ResolveIssues` settles them with `givenAnswers`, a presenter that keeps nothing. An open question stops the run.
+4. `renderMigrationDDL` renders the script into `RunResult.Script`. A failure stops the run, because no file shows the SQL.
+5. With `Confirm`, `Runner.Apply` applies the migration and records it.
 
 | Ledger rows | Snapshot | Declared tables that exist | `Migrate` |
 | --- | --- | --- | --- |
@@ -1159,7 +1160,21 @@ With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`mi
 
 `[Convention]` `ValidateMigrationConfig` refuses `NoFolder` with a `FolderPath`, with `PathGenerateOnly`, and with custom migrations. `Prepare`, `Generate`, and `Migrate` call it. `NewMigrationConfig` leaves `FolderPath` empty when `NoFolder` is set, where it otherwise becomes the working directory. The entry points that bring their own dependencies (`RunManagedGenerate`, `RunManagedApply`, `RunGenerateCLI`) refuse `NoFolder`, since each of them reads a folder.
 
-`[Known limitation]` A question can't be answered yet, so a change that raises one can't be applied on this path. Two runs at once do no harm, but the one that loses fails, and `tables_without_ledger` can also mean that another run is creating the tables. Both are later steps of the ADR.
+`RunOptions.Answers` settles a question for one run, and `RunOptions.Leave` for every run. What `Leave` may settle depends on the question (`keepRule`):
+
+| Question | Without an answer | `Leave` |
+| --- | --- | --- |
+| Undeclared column, inserts work without it | stays, and is listed in `RunResult.Undeclared` | not needed |
+| Undeclared column that blocks inserts (`blocksInserts`) | the run stops | refused |
+| Narrowing change | the run stops | leaves the column as it is |
+| Possible rename of one column | the run stops | keeps the old column and adds the new one, unless the old one blocks inserts |
+| Possible rename within a group | the run stops | refused, since the ID doesn't name the columns |
+
+`[Convention, important]` `Leave` never drops, renames, or narrows. Its values can live in a configuration file, where they outlast the change they were written for.
+
+`[Convention]` A stopped run returns both an error, `unresolved_issues`, and a result with the status `open_questions` and the questions. Every other error of `Migrate` has no result.
+
+`[Known limitation]` Two runs at once do no harm, but the one that loses fails, and `tables_without_ledger` can also mean that another run is creating the tables. That is the next step of the ADR.
 
 ### Path II: generate-only
 

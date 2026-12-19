@@ -587,7 +587,7 @@ func TestGenerateWithAnswerFlags(t *testing.T) {
 }
 
 // A malformed or repeated -answer is a usage error, found before the
-// database is opened. migrate asks nothing, so it has no -answer.
+// database is opened.
 func TestAnswerFlagUsage(t *testing.T) {
 	for name, tc := range map[string]struct {
 		args     []string
@@ -596,7 +596,7 @@ func TestAnswerFlagUsage(t *testing.T) {
 		"no equals sign": {[]string{"generate", "-answer", "alter_column_notes_id"}, `"alter_column_notes_id" is not ID=LABEL`},
 		"empty label":    {[]string{"generate", "-answer", "alter_column_notes_id= "}, "is not ID=LABEL"},
 		"answered twice": {[]string{"generate", "-answer", "a=Apply alter", "-answer", "a=Leave as-is"}, "a is answered twice"},
-		"on migrate":     {[]string{"migrate", "-answer", "a=Apply alter"}, "flag provided but not defined: -answer"},
+		"on migrate":     {[]string{"migrate", "-answer", "a"}, "is not ID=LABEL"},
 	} {
 		f := newFixture(t)
 		code, _, stderr := f.run(tc.args...)
@@ -611,6 +611,73 @@ func TestAnswerFlagUsage(t *testing.T) {
 	f := newFixture(t)
 	if code, _, stderr := f.run("generate", "-h"); code != ExitOK || !strings.Contains(stderr, "-answer ID=LABEL") {
 		t.Errorf("generate -h: exit code = %d, stderr = %q; want -answer described", code, stderr)
+	}
+}
+
+// With a migrations folder, generate raises the questions. An answer for
+// migrate would be dropped without a word, so it is refused.
+func TestMigrateRefusesAnAnswerWithAFolder(t *testing.T) {
+	f := newFixture(t)
+	f.path = migration.PathManaged
+	code, _, stderr := f.run("migrate", "-answer", "a=Apply alter")
+	if code != ExitFailure || !strings.Contains(stderr, `"behemoth generate" raises the questions`) || f.opened != 0 {
+		t.Errorf("exit code = %d, stderr = %q, database opened %d time(s); want a refusal that names generate", code, stderr, f.opened)
+	}
+}
+
+// Without a folder, migrate lists its questions, takes an answer for one run,
+// and reports the columns that nothing declares.
+func TestMigrateWithoutAFolderAnswersQuestions(t *testing.T) {
+	f := newFixture(t)
+	f.noFolder = true
+	t.Chdir(t.TempDir())
+	if code, _, stderr := f.run("migrate", "-confirm"); code != ExitOK {
+		t.Fatalf("first run: exit code = %d, stderr = %q", code, stderr)
+	}
+	// The database holds a wider body and two columns from a plugin that is
+	// gone.
+	notes := f.tables["notes"]
+	notes.Columns = []schema.Column{
+		notes.Columns[0],
+		{Name: "body", Type: schema.ColTypeText, Nullable: true},
+		{Name: "badge", Type: schema.ColTypeInteger, Nullable: true},
+		{Name: "rank", Type: schema.ColTypeInteger, Default: 0},
+	}
+	f.tables["notes"] = notes
+
+	// Someone could answer here, and migrate still asks nothing.
+	code, stdout, stderr := f.runWith(strings.NewReader("1\n"), "migrate", "-confirm")
+	if code != ExitFailure || stdout != "" || len(f.ledger) != 1 {
+		t.Fatalf("open question: exit code = %d, stdout = %q, stderr = %q, ledger = %v; want a stop", code, stdout, stderr, f.ledger)
+	}
+	for _, want := range []string{
+		"behemoth migrate: 1 question has no answer:", "  alter_column_notes_body\n", `"chosen": 0  Apply alter`,
+		"Answer with -answer, such as -answer 'alter_column_notes_body=Leave as-is'. An answer holds for one run.",
+	} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("open question: stderr = %q, want %q in it", stderr, want)
+		}
+	}
+
+	code, stdout, stderr = f.run("migrate", "-confirm", "-answer", "alter_column_notes_body=Apply alter", "-answer", "drop_column_notes_rank=Drop column rank")
+	if code != ExitOK || len(f.ledger) != 2 {
+		t.Fatalf("answered: exit code = %d, stdout = %q, stderr = %q, ledger = %v", code, stdout, stderr, f.ledger)
+	}
+	for _, want := range []string{
+		"alter column notes.body", "drop column notes.rank", `notes: Column "badge" exists in the database but is no longer declared.`,
+		"-answer 'drop_column_notes_badge=Drop column badge'",
+	} {
+		if !strings.Contains(stdout, want) {
+			t.Errorf("answered: stdout = %q, want %q in it", stdout, want)
+		}
+	}
+	if strings.Contains(stdout, `Column "rank"`) {
+		t.Errorf("answered: stdout = %q lists the dropped column as one that stays", stdout)
+	}
+
+	code, _, stderr = f.run("migrate", "-answer", "drop_column_notes_rank=Drop column rank")
+	if code != ExitFailure || !strings.Contains(stderr, "names a question this run does not raise") {
+		t.Errorf("a used answer: exit code = %d, stderr = %q; want it refused", code, stderr)
 	}
 }
 

@@ -73,10 +73,7 @@ func (p *FilePresenter) Present(ctx context.Context, issues []PlanIssue, priorDe
 		}
 
 		seen[issue.ID] = true
-		var labels []string
-		for _, o := range issue.Options {
-			labels = append(labels, o.Label)
-		}
+		labels := optionLabels(issue)
 
 		if prior, ok := existingByID[issue.ID]; ok {
 			// Identity Stability: prior decision found for this stable ID.
@@ -105,20 +102,13 @@ func (p *FilePresenter) Present(ctx context.Context, issues []PlanIssue, priorDe
 		// hint for whoever answers, not an answer: a run with nobody to ask
 		// stops on the question (Collect skips it, ResolveIssues fails
 		// closed), as the design document asks of an unattended run.
-		out.Entries = append(out.Entries,
-			draftEntry{
-				ID:          issue.ID,
-				Table:       issue.Table,
-				Description: issue.Description,
-				Options:     labels,
-				Default:     issue.Default,
-			})
+		out.Entries = append(out.Entries, openEntry(issue))
 	}
 
 	// Entries whose ID no longer appears in `issues` are dropped
 	_ = seen
 
-	refused := p.applyGiven(out.Entries)
+	refused := applyGiven(out.Entries, p.Given)
 	if err := p.writeDraft(out); err != nil {
 		return err
 	}
@@ -128,18 +118,19 @@ func (p *FilePresenter) Present(ctx context.Context, issues []PlanIssue, priorDe
 	return nil
 }
 
-// applyGiven writes the given answers into entries, and returns one line per
-// answer it refused, in the order of their question IDs.
-func (p *FilePresenter) applyGiven(entries []draftEntry) []string {
-	ids := make([]string, 0, len(p.Given))
-	for id := range p.Given {
+// applyGiven writes the answers (given, option labels by question ID) into
+// entries. It returns one line for each answer it refused, in the order of
+// their question IDs.
+func applyGiven(entries []draftEntry, given map[string]string) []string {
+	ids := make([]string, 0, len(given))
+	for id := range given {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
 
 	var refused []string
 	for _, id := range ids {
-		label := strings.TrimSpace(p.Given[id])
+		label := strings.TrimSpace(given[id])
 		i := slices.IndexFunc(entries, func(e draftEntry) bool { return e.ID == id })
 		if i < 0 {
 			raised := make([]string, len(entries))
@@ -163,6 +154,25 @@ func (p *FilePresenter) applyGiven(entries []draftEntry) []string {
 		e.Stale, e.StaleNote = false, ""
 	}
 	return refused
+}
+
+// openEntry is issue as a draft entry without an answer.
+func openEntry(issue PlanIssue) draftEntry {
+	return draftEntry{
+		ID:          issue.ID,
+		Table:       issue.Table,
+		Description: issue.Description,
+		Options:     optionLabels(issue),
+		Default:     issue.Default,
+	}
+}
+
+func optionLabels(issue PlanIssue) []string {
+	var labels []string
+	for _, o := range issue.Options {
+		labels = append(labels, o.Label)
+	}
+	return labels
 }
 
 func quoteAll(labels []string) string {

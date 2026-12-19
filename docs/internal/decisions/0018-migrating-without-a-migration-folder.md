@@ -87,14 +87,14 @@ type MigrationConfig struct {
 type RunOptions struct {
 	// ...
 	Answers map[string]string // for this run: option labels, by question ID
-	Leave   []string          // question IDs whose lasting answer is "Leave as-is"
+	Leave   []string          // question IDs that every run answers with the option that loses nothing
 }
 
 type RunResult struct {
 	// ...
 	Script     string     // the migration's SQL
 	Questions  []Question // the questions that have no answer
-	Undeclared []string   // columns that stay although nothing declares them
+	Undeclared []Question // for each column that stays although nothing declares it, the question that drops it
 }
 ```
 
@@ -113,11 +113,13 @@ type RunResult struct {
 
 Another run can also finish, or be halfway, while this one is still working out where to start. It then sees a ledger and a snapshot that disagree for a moment. On MySQL, it can also see new tables with no ledger row yet, which looks like a run that stopped partway. Before it refuses for either reason, the run has to make sure that no other one holds the migration lock.
 
-**Questions.** An open question stops the run, as today, and the result lists it with its options. `Answers` settles one run, and an answer to a question that the run doesn't raise is an error. `Leave` is for answers that a configuration file keeps. It can only leave things as they are, and an ID that the run doesn't raise is ignored.
+**Questions.** An open question stops the run, as today, and the result lists it with its options. `Answers` settles one run, and an answer to a question that the run doesn't raise is an error. `Leave` is for answers that a configuration file keeps. It can only leave things as they are, and an ID that the run doesn't raise is ignored. The result comes with the error: its status is `open_questions`, and `Questions` holds the open ones.
+
+**A possible rename.** A column that stays can look like the old name of a new one, when the two have the same type and length. With a folder, the question offers a rename, a drop and an add, or "Leave as-is", which leaves the declared column out of the database. Without a folder, the last option becomes "Keep `<old>`, add `<new>`", and `Leave` picks it. The question has to stay: adding the new column without a word would make a real rename look like lost data.
 
 **Columns that nothing declares anymore.** They stay, and the result lists them in `Undeclared`. They raise no question unless `Answers` asks for the drop, as in `drop_column_users_username` with the label `Drop column username`. With a folder, each of these columns is a question, as today.
 
-One kind of column is the exception: `NOT NULL`, without a default, and not numbered by the database itself. Nothing fills it anymore, so every insert into its table would fail. It stays a question, and the question says so. "Leave as-is" is then accepted from `Answers` and not from `Leave`, so that a configuration file can't settle it for good. The definition comes from the snapshot.
+One kind of column is the exception: `NOT NULL`, without a default, and not numbered by the database itself. Nothing fills it anymore, so every insert into its table would fail. It stays a question, and the question says so. "Leave as-is" is then accepted from `Answers` and not from `Leave`, so that a configuration file can't settle it for good. The same goes for the old column of a possible rename. A group of columns that could each be the old name also needs an answer for the run, because its question's ID (`rename_group_users_group_1`) doesn't name them. The definition comes from the snapshot.
 
 **Check at start.** A new function compares the declared tables with the live database through the `SchemaIntrospector`, and returns the declared tables and columns that are missing. It changes nothing and works on both paths. The service's `serve` refuses to start while something is missing.
 
@@ -129,7 +131,7 @@ Options A and B keep the file, and with it the two refusals that a deployment ru
 
 Leaving undeclared columns meets driver 3 and breaks no other. Nothing is lost by a column that stays. Dropped tables already work this way, and so does `generate_only`, which ignores extra columns. The alternative is to stop on each one. A rollback would then need an answer that the older file can't hold, because nobody knew the question when the file was written.
 
-`Leave` holds no other answer because a lasting answer outlives its question. A question's ID names only the column, such as `alter_column_users_plan`. An "Apply alter" kept in a file would also approve the next narrowing of that column, unseen. The draft file drops its used answers for the same reason.
+`Leave` holds no answer that drops, renames, or narrows, because a lasting answer outlives its question. A question's ID names only the column, such as `alter_column_users_plan`. An "Apply alter" kept in a file would also approve the next narrowing of that column, unseen. The draft file drops its used answers for the same reason.
 
 The number follows the snapshot and isn't read from the ledger. A run that planned from an old snapshot and then read a newer number from the ledger would be accepted, and would overwrite the snapshot with one that lacks the other run's change.
 

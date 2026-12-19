@@ -62,8 +62,39 @@ type RunOptions struct {
 	// answers. nil keeps them in the draft file at DraftPath, where a run
 	// with an open question stops. A PromptPresenter over that file asks
 	// them in a terminal. Only Generate raises questions, and Migrate with
-	// MigrationConfig.NoFolder, which refuses a Presenter.
+	// MigrationConfig.NoFolder, which takes Answers and Leave and refuses a
+	// Presenter.
 	Presenter ResolutionPresenter
+
+	// Answers are the answers to this run's questions: for each question's
+	// ID, the label of one of its options, compared without regard to case.
+	// Only Migrate with MigrationConfig.NoFolder reads them.
+	//
+	// An answer for a question the run doesn't raise, or with a label that
+	// isn't one of the question's options, is an error of code
+	// errs.CodeMigrationInvalidAnswer, and nothing is applied. An answer can
+	// also drop a column that nothing declares anymore (RunResult.Undeclared),
+	// which raises no question of its own.
+	//
+	// Don't keep an answer for later runs: its question can come back with
+	// the same ID for another change to the same column. Leave is for that.
+	Answers map[string]string
+
+	// Leave lists questions, by ID, that every run answers with the option
+	// that loses nothing: a column that would become narrower stays as it
+	// is, and of a column that may have been renamed, the old one stays and
+	// the new one is added. It suits a configuration file. Only Migrate with
+	// MigrationConfig.NoFolder reads it.
+	//
+	// An ID that a run doesn't raise is ignored. Answers comes first when
+	// both name a question. Two kinds of question need an answer in Answers:
+	//
+	//   - a column that nothing declares and that makes every insert into
+	//     its table fail: NOT NULL, without a default, and not numbered by
+	//     the database
+	//   - a group of columns that may have been renamed, whose ID
+	//     ("rename_group_...") doesn't name the columns
+	Leave []string
 }
 
 // draftFileName is the resolution draft's name inside FolderPath.
@@ -128,6 +159,11 @@ func Generate(ctx context.Context, cfg MigrationConfig, declared Declared, backe
 // applies it in the same run. Without opts.Confirm the result holds that
 // migration and its script. The next confirmed run plans again, so it applies
 // something else when the database or declared has changed by then.
+//
+// A run with a question that neither opts.Answers nor opts.Leave settles
+// applies nothing. It returns an error of code
+// errs.CodeMigrationUnresolvedIssues, together with a result that lists the
+// questions (RunResult.Questions). This is the only error with a result.
 //
 // It serves PathManaged alone. On PathGenerateOnly the application applies
 // the files with its own tool, and Migrate returns a configuration error

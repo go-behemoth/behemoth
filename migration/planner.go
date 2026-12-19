@@ -118,31 +118,7 @@ func planColumns(table string, findings []ColumnFinding) ([]PlannedOperation, []
 			// extra live column that reached here (i.e.
 			// trackExtraColumns was true for this source) is a real drop
 			// candidate. But requires manual confirmation.
-			opID := dropColumnID(table, f.Name)
-			issues = append(issues, PlanIssue{
-				ID: opID, Table: table,
-				Description: fmt.Sprintf("Column %q exists in the database but is no longer declared.", f.Name),
-				Options: []ResolutionOption{
-					{
-						Label: "Drop column " + f.Name,
-						Operations: []SchemaOperation{
-							{
-								ID:         opID,
-								Kind:       OpDropColumn,
-								Table:      table,
-								ColumnName: f.Name,
-								Column:     f.Live,
-								Confirmed:  true,
-							},
-						},
-					},
-					{
-						Label:      "Leave as-is",
-						Operations: nil,
-					},
-				},
-				Default: 1, // "Leave as-is" is the default selection
-			})
+			issues = append(issues, dropColumnIssue(table, *f.Live))
 
 		case ColDiffers:
 			declared := f.Normalized
@@ -219,6 +195,36 @@ func planColumns(table string, findings []ColumnFinding) ([]PlannedOperation, []
 	}
 
 	return ops, issues
+}
+
+// dropColumnIssue is the question about a column of table that exists and is
+// not declared: drop it, or leave it.
+func dropColumnIssue(table string, column schema.Column) PlanIssue {
+	id := dropColumnID(table, column.Name)
+	return PlanIssue{
+		ID: id, Table: table,
+		Description: fmt.Sprintf("Column %q exists in the database but is no longer declared.", column.Name),
+		Options: []ResolutionOption{
+			{
+				Label: "Drop column " + column.Name,
+				Operations: []SchemaOperation{
+					{
+						ID:         id,
+						Kind:       OpDropColumn,
+						Table:      table,
+						ColumnName: column.Name,
+						Column:     &column,
+						Confirmed:  true,
+					},
+				},
+			},
+			{
+				Label:      "Leave as-is",
+				Operations: nil,
+			},
+		},
+		Default: 1, // "Leave as-is" is the default selection
+	}
 }
 
 func planRenames(table string, renames []RenameCandidate) []PlanIssue {

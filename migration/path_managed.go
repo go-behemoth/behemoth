@@ -29,6 +29,11 @@ const (
 	StatusApplied              RunStatus = "applied"
 	StatusAwaitingConfirmation RunStatus = "awaiting_confirmation"
 	StatusNoChanges            RunStatus = "no_changes"
+
+	// StatusOpenQuestions is the status of a run with
+	// MigrationConfig.NoFolder that stopped on questions without an answer.
+	// It comes with an error.
+	StatusOpenQuestions RunStatus = "open_questions"
 )
 
 type RunResult struct {
@@ -41,6 +46,20 @@ type RunResult struct {
 	// is a file next to the migration's. It is empty when the Backend has no
 	// Renderer.
 	Script string
+
+	// Questions are the questions that stopped the run, which is none
+	// unless Status is StatusOpenQuestions. RunOptions.Answers takes their
+	// answers.
+	Questions []Question
+
+	// Undeclared is, for each column that stays in the database although
+	// nothing declares it anymore, the question that asks whether to drop
+	// it. The question is settled: the column stays until a run's
+	// RunOptions.Answers picks the option that drops it. Such a column is
+	// left behind by a plugin that is no longer used, for example.
+	//
+	// Only a run with MigrationConfig.NoFolder sets Questions and Undeclared.
+	Undeclared []Question
 }
 
 // The managed path (Path I) has two entry points, one per thing a developer

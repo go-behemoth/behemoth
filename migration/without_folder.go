@@ -2,7 +2,9 @@ package migration
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/go-behemoth/behemoth/errs"
@@ -56,9 +58,10 @@ func ValidateMigrationConfig(cfg MigrationConfig, custom []CustomMigration) erro
 func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, declared Declared, backend Backend, opts RunOptions) (*RunResult, error) {
 	if opts.Presenter != nil {
 		return nil, errs.NewConfigurationError(op,
-			"RunOptions.Presenter is set together with MigrationConfig.NoFolder: a presenter keeps its answers for a later run, and without a folder there is nowhere to keep them", nil)
+			"RunOptions.Presenter is set together with MigrationConfig.NoFolder: a presenter keeps its answers for a later run, and without a folder there is nowhere to keep them. Use RunOptions.Answers", nil)
 	}
-	generate, err := generateDeps(op, cfg, declared, backend, openQuestions{})
+	answers := &givenAnswers{answers: opts.Answers, leave: opts.Leave}
+	generate, err := generateDeps(op, cfg, declared, backend, answers)
 	if err != nil {
 		return nil, err
 	}
@@ -72,14 +75,28 @@ func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, d
 		return nil, err
 	}
 	report := RunIntrospectionFromSnapshotDiff(snapshotAsRegistry(snapshot), declared.Schemas)
+	plan, issues, err := BuildPlan(report, declared.Schemas)
+	if err != nil {
+		return nil, err
+	}
+	answers.keep = keepUndeclaredColumns(report, issues)
+	resolved, err := ResolveIssues(ctx, plan, issues, answers, false)
+	if err != nil {
+		if len(answers.open) == 0 {
+			return nil, err
+		}
+		return &RunResult{Status: StatusOpenQuestions, Questions: answers.open,
+			Message: fmt.Sprintf("%d question(s) have no answer, so nothing was applied.", len(answers.open))}, err
+	}
 	// The number follows the snapshot this run plans from, and not the
 	// ledger. Two runs that planned from the same snapshot then pick the
 	// same number, and the ledger accepts it once. A number read from the
 	// ledger after another run had finished would be accepted, for a plan
 	// that doesn't know about that run's change. See ADR-0018.
-	m, _, err := planNext(ctx, report, declared.Schemas, nil, snapshot.Version, generate, false)
+	m, err := generate.Generator.Generate(resolved, snapshot.Version)
 	if errs.IsCode(err, errs.CodeMigrationNothingToGenerate) {
-		return &RunResult{Status: StatusNoChanges, Message: "Nothing to apply: the declared schema matches the snapshot in the database."}, nil
+		return &RunResult{Status: StatusNoChanges, Undeclared: undeclaredColumns(report, resolved.Operations),
+			Message: "Nothing to apply: the snapshot in the database matches the declared schema."}, nil
 	}
 	if err != nil {
 		return nil, err
@@ -92,7 +109,7 @@ func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, d
 	if err != nil {
 		return nil, err
 	}
-	res := &RunResult{Migration: m}
+	res := &RunResult{Migration: m, Undeclared: undeclaredColumns(report, m.Up)}
 	if ddl != nil {
 		res.Script = ddl.body
 	}
@@ -160,12 +177,170 @@ func orNone(id string) string {
 	return id
 }
 
-// openQuestions is a [ResolutionPresenter] without any answer, so a run that
-// raises a question stops and names it.
-type openQuestions struct{}
+// keepUndeclaredColumns changes the questions (issues) about columns that
+// exist and that nothing declares anymore, so that each of them has an option
+// that keeps the column. It returns what RunOptions.Leave may do with each
+// question, by ID.
+//
+// The planner asks about every such column. Without a folder most of them
+// stay without a question: a rollback to a release without the column would
+// otherwise stop on it, and leaving a column loses nothing. See ADR-0018.
+func keepUndeclaredColumns(report *IntrospectionReport, issues []PlanIssue) map[string]keepRule {
+	rules := make(map[string]keepRule, len(issues))
+	byID := make(map[string]*PlanIssue, len(issues))
+	for i := range issues {
+		rules[issues[i].ID] = keepWhenListed
+		byID[issues[i].ID] = &issues[i]
+	}
+
+	for table, found := range report.Tables {
+		for _, f := range found.Columns {
+			if f.Kind != ColExtraLive {
+				continue
+			}
+			id := dropColumnID(table, f.Name)
+			rules[id] = keepAlways
+			if blocksInserts(*f.Live) {
+				rules[id] = keepNever
+				byID[id].Description += blockedInserts(table, f.Name)
+			}
+		}
+
+		for _, r := range found.Renames {
+			id := renameColumnID(table, r.From.Name, r.To.Name)
+			label := fmt.Sprintf("Keep %s, add %s", r.From.Name, r.To.Name)
+			if r.Ambiguous {
+				id = renameGroupIssueID(table, r.GroupID)
+				label = "Keep the old columns, add the new ones"
+				rules[id] = keepNever
+			}
+			addInsteadOfLeaving(byID[id], label)
+			if r.From.Name != "" && blocksInserts(r.From) {
+				rules[id] = keepNever
+				byID[id].Description += blockedInserts(table, r.From.Name)
+			}
+		}
+	}
+	return rules
+}
+
+// keepRule says when a question is settled by its default option, which keeps
+// what the database has, without an answer in RunOptions.Answers.
+type keepRule int
+
+const (
+	keepNever      keepRule = iota // it needs an answer for the run
+	keepWhenListed                 // when RunOptions.Leave lists it
+	keepAlways
+)
+
+// addInsteadOfLeaving replaces the last option of a question about a rename,
+// "Leave as-is", by one with the given label that adds the declared columns
+// and keeps the existing ones. Leaving all of it would leave a declared
+// column out of the database, and every query for it would fail.
+//
+// The option before it drops the existing columns and adds the declared
+// ones, so it holds the operations to take over.
+func addInsteadOfLeaving(issue *PlanIssue, label string) {
+	last := len(issue.Options) - 1
+	var add []SchemaOperation
+	for _, op := range issue.Options[last-1].Operations {
+		if op.Kind == OpAddColumn {
+			add = append(add, op)
+		}
+	}
+	issue.Options[last] = ResolutionOption{Label: label, Operations: add}
+}
+
+// blocksInserts reports whether an insert that doesn't name column fails. No
+// insert names a column that nothing declares.
+func blocksInserts(column schema.Column) bool {
+	if column.Nullable || column.AutoInc || hasDefault(column) {
+		return false
+	}
+	for _, override := range column.Overrides {
+		if override.AutoInc != nil && *override.AutoInc {
+			return false
+		}
+	}
+	return true
+}
+
+func blockedInserts(table, column string) string {
+	return fmt.Sprintf(" %q is NOT NULL and has no default, so every insert into %s fails while it stays.", column, table)
+}
+
+// undeclaredColumns returns the question about each column in report that
+// exists, that nothing declares, and that is still there after ops. They are
+// in the order of their IDs.
+func undeclaredColumns(report *IntrospectionReport, ops []SchemaOperation) []Question {
+	gone := map[string]bool{}
+	for _, op := range ops {
+		if op.Kind == OpDropColumn || op.Kind == OpRenameColumn {
+			gone[dropColumnID(op.Table, op.ColumnName)] = true
+		}
+	}
+	var questions []Question
+	add := func(table string, column schema.Column) {
+		issue := dropColumnIssue(table, column)
+		if gone[issue.ID] {
+			return
+		}
+		gone[issue.ID] = true // an ambiguous rename lists a column once for each group member
+		questions = append(questions, openEntry(issue).question())
+	}
+	for table, found := range report.Tables {
+		for _, f := range found.Columns {
+			if f.Kind == ColExtraLive {
+				add(table, *f.Live)
+			}
+		}
+		for _, r := range found.Renames {
+			if r.From.Name != "" {
+				add(table, r.From)
+			}
+		}
+	}
+	slices.SortFunc(questions, func(a, b Question) int { return strings.Compare(a.ID, b.ID) })
+	return questions
+}
+
+// givenAnswers is the [ResolutionPresenter] of a run without a folder. It
+// asks nobody and keeps nothing: the answers come with the run.
+type givenAnswers struct {
+	answers map[string]string   // RunOptions.Answers
+	leave   []string            // RunOptions.Leave
+	keep    map[string]keepRule // by question ID
+
+	decisions map[string]int
+	open      []Question // the questions that are left without an answer
+}
 
 // Present implements [ResolutionPresenter].
-func (openQuestions) Present(context.Context, []PlanIssue, map[string]int) error { return nil }
+func (g *givenAnswers) Present(_ context.Context, issues []PlanIssue, _ map[string]int) error {
+	entries := make([]draftEntry, len(issues))
+	for i, issue := range issues {
+		entries[i] = openEntry(issue)
+	}
+	if refused := applyGiven(entries, g.answers); len(refused) > 0 {
+		return errs.NewMigrationError("Migration.Answers", errs.CodeMigrationInvalidAnswer, errors.New(strings.Join(refused, "; ")))
+	}
+	g.decisions, g.open = map[string]int{}, nil
+	for _, e := range entries {
+		rule := g.keep[e.ID]
+		switch {
+		case e.Chosen != nil:
+			g.decisions[e.ID] = *e.Chosen
+		case rule == keepAlways, rule == keepWhenListed && slices.Contains(g.leave, e.ID):
+			g.decisions[e.ID] = e.Default
+		default:
+			g.open = append(g.open, e.question())
+		}
+	}
+	// The planner goes through the tables in no fixed order.
+	slices.SortFunc(g.open, func(a, b Question) int { return strings.Compare(a.ID, b.ID) })
+	return nil
+}
 
 // Collect implements [ResolutionPresenter].
-func (openQuestions) Collect(context.Context) (map[string]int, error) { return nil, nil }
+func (g *givenAnswers) Collect(context.Context) (map[string]int, error) { return g.decisions, nil }

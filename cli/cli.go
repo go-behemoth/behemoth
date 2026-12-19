@@ -22,6 +22,8 @@
 // that applies its migrations with its own tool. An application without a
 // migrations folder (migration.MigrationConfig.NoFolder) uses migrate alone,
 // which plans the migration, prints its script, and applies it with -confirm.
+// It asks nothing, also in a terminal: a run with an open question stops and
+// lists it, and -answer answers one for that run.
 //
 // Some differences have more than one answer, such as a column that becomes
 // shorter. generate asks them in a terminal and saves each answer to the
@@ -147,7 +149,7 @@ type command struct {
 	name    string
 	summary string
 	confirm string // help text of -confirm
-	asks    bool   // it can raise questions, so it takes -no-input and -answer
+	asks    bool   // it asks its questions in a terminal, so it takes -no-input
 
 	// refuse returns why the command does not apply to an application with
 	// the migration settings cfg, or "". It is asked before the database is
@@ -208,9 +210,14 @@ func (cmd command) exec(ctx context.Context, args []string, stdin io.Reader, std
 	flags := "[-confirm]"
 	if cmd.asks {
 		noInput = fs.Bool("no-input", false, "never ask a question, even in a terminal; stop when one has no answer")
-		fs.Var(given, "answer", "answer a question, as `ID=LABEL`: the question's id and the label of one of its options. Repeat it for several")
-		flags += " [-no-input] [-answer ID=LABEL]..."
+		flags += " [-no-input]"
 	}
+	answerHelp := "answer a question, as `ID=LABEL`: the question's id and the label of one of its options. Repeat it for several"
+	if !cmd.asks {
+		answerHelp += ". Only for an application without a migrations folder"
+	}
+	fs.Var(given, "answer", answerHelp)
+	flags += " [-answer ID=LABEL]..."
 	fs.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: %s %s\n\n%s\n\nFlags:\n", name, flags, cmd.summary)
 		fs.PrintDefaults()
@@ -245,6 +252,9 @@ func (cmd command) exec(ctx context.Context, args []string, stdin io.Reader, std
 	if reason := cmd.refuse(app.Migration); reason != "" {
 		return fail(errors.New(reason))
 	}
+	if !cmd.asks && len(given) > 0 && !app.Migration.NoFolder {
+		return fail(fmt.Errorf("-answer has no question to answer: this application has a migrations folder, so \"%s generate\" raises the questions and takes the answers", program))
+	}
 
 	be, err := backend(ctx, app)
 	if err != nil {
@@ -274,12 +284,19 @@ func (cmd command) exec(ctx context.Context, args []string, stdin io.Reader, std
 			opts.Presenter = migration.NewPromptPresenter(file, in, stderr)
 			asked = true
 		}
+	} else {
+		opts.Answers = given
 	}
 
 	res, err := cmd.run(ctx, app.Migration, app.Declared(), be, opts)
 	if err != nil {
 		if asked && errors.Is(err, context.Canceled) {
 			fmt.Fprintf(stderr, "\n%s: interrupted. The answers given so far are saved in %s.\n", name, draft)
+			return ExitFailure
+		}
+		if res != nil && len(res.Questions) > 0 {
+			listQuestions(stderr, name, res.Questions)
+			fmt.Fprintf(stderr, "\nAnswer with -answer, such as -answer '%s'. An answer holds for one run.\n", exampleAnswer(res.Questions[0]))
 			return ExitFailure
 		}
 		if errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) && openQuestions(stderr, name, draft, *noInput) {
@@ -366,9 +383,23 @@ func openQuestions(w io.Writer, name, draft string, noInput bool) bool {
 			open = append(open, q)
 		}
 	}
-	switch len(open) {
-	case 0:
+	if len(open) == 0 {
 		return false
+	}
+	listQuestions(w, name, open)
+	terminal := "in a terminal"
+	if noInput {
+		terminal = "in a terminal without -no-input"
+	}
+	fmt.Fprintf(w, "\nAnswer %s, with -answer, such as -answer '%s', or by setting \"chosen\" in %s (and deleting \"stale\" where it is set). Then run the command again.\n",
+		terminal, exampleAnswer(open[0]), draft)
+	return true
+}
+
+// listQuestions prints the questions without an answer (open), each with its
+// options.
+func listQuestions(w io.Writer, name string, open []migration.Question) {
+	switch len(open) {
 	case 1:
 		fmt.Fprintf(w, "%s: 1 question has no answer:\n", name)
 	default:
@@ -387,24 +418,22 @@ func openQuestions(w io.Writer, name, draft string, noInput bool) bool {
 			fmt.Fprintf(w, "    \"chosen\": %d  %s%s\n", i, label, mark)
 		}
 	}
-	terminal := "in a terminal"
-	if noInput {
-		terminal = "in a terminal without -no-input"
+}
+
+// exampleAnswer is the default answer to q as a value of -answer.
+func exampleAnswer(q migration.Question) string {
+	label := q.Options[0]
+	if q.Default >= 0 && q.Default < len(q.Options) {
+		label = q.Options[q.Default]
 	}
-	first := open[0]
-	label := first.Options[0]
-	if first.Default >= 0 && first.Default < len(first.Options) {
-		label = first.Options[first.Default]
-	}
-	fmt.Fprintf(w, "\nAnswer %s, with -answer, such as -answer '%s=%s', or by setting \"chosen\" in %s (and deleting \"stale\" where it is set). Then run the command again.\n",
-		terminal, first.ID, label, draft)
-	return true
+	return q.ID + "=" + label
 }
 
 // report prints a run's outcome: core's message, the operations of the
 // migration it concerns, and the answers it read from the draft. For an
 // application without a migrations folder, it prints the migration's script
-// in place of the answers: no file holds the script, and there is no draft.
+// in place of the answers, since no file holds the script and there is no
+// draft, and the columns that stay although nothing declares them.
 func report(w io.Writer, cfg migration.MigrationConfig, res *migration.RunResult) {
 	fmt.Fprintln(w, res.Message)
 
@@ -421,6 +450,14 @@ func report(w io.Writer, cfg migration.MigrationConfig, res *migration.RunResult
 			if !strings.HasSuffix(res.Script, "\n") {
 				fmt.Fprintln(w)
 			}
+		}
+		if len(res.Undeclared) > 0 {
+			fmt.Fprintln(w, "\nNothing declares these columns anymore. They stay in the database, with their data:")
+			for _, q := range res.Undeclared {
+				fmt.Fprintf(w, "  %s: %s\n", q.Table, q.Description)
+			}
+			first := res.Undeclared[0]
+			fmt.Fprintf(w, "To drop one and lose its data, run migrate with an answer, such as -answer '%s=%s'.\n", first.ID, first.Options[0])
 		}
 		return
 	}

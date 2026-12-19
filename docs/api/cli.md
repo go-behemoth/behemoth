@@ -263,7 +263,7 @@ On the default path, `migrate` fails with an error that names the path. There yo
 
 ### Migrate without a migrations folder
 
-**Experimental.** Without a folder, a change that raises a question can't be answered yet, so `migrate` can't apply it.
+**Experimental.** This mode is new and its options can still change.
 
 If nobody can run `generate` and commit its files before a deployment, let `migrate` do both steps. Set `NoFolder`, and leave `FolderPath` out:
 
@@ -280,11 +280,28 @@ behemoth migrate -confirm    # plan it again, and apply it
 
 One run sets up an empty database, or brings an older one up to date, however many changes lie between. `generate` fails, since it has nowhere to write.
 
+A change that can lose data, such as a shorter column, stops `migrate` before it changes anything. The command lists the question and its options, as `generate` does, but it never prompts. Run it again with an answer, which holds for that run alone:
+
+```bash
+behemoth migrate -confirm -answer 'alter_column_users_plan=Apply alter'
+```
+
+A column that nothing declares anymore, such as one of a plugin you removed, stays in the database with its data. `migrate` lists these columns on every run, and drops one when you ask for it:
+
+```bash
+behemoth migrate -confirm -answer 'drop_column_users_username=Drop column username'
+```
+
+One kind of undeclared column does stop the run: `NOT NULL`, with no default, and not numbered by the database. Every insert into its table would fail.
+
+If you add a column with the same type and length as an undeclared one, `migrate` asks whether it's a rename. Besides the rename, you can drop the old column, or keep it and add the new one.
+
+If you call `migration.Migrate` from your own code, pass the same answers in `RunOptions.Answers`. `RunOptions.Leave` lists questions, by ID, that every run settles without losing data. You can keep that list in a configuration file.
+
 Know these limits before you choose it:
 
 - **The SQL isn't kept.** `migrate` prints the SQL it runs. Keep that output if you need a record of it.
 - **The preview isn't pinned.** If your declarations or the database change after you read the output of `migrate`, `migrate -confirm` runs other SQL.
-- **Questions stop the run.** A change that can lose data, such as a shorter column, stops `migrate` before it changes anything.
 - **No custom migrations.** `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
 - **No existing tables.** If the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
 - **A first run that stops partway on MySQL needs a repair.** MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
