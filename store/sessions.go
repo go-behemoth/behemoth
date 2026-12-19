@@ -112,7 +112,7 @@ func (s *Store) ListSessionsForUser(ctx context.Context, userID string) ([]*mode
 // live session is never removed. Like the other purges it does one pass and
 // is safe to run from several processes.
 func (s *Store) PurgeExpiredSessions(ctx context.Context, before time.Time) error {
-	return s.db.DeleteMany(ctx, &models.Session{}, clause.Expression{Conditions: []clause.Condition{
+	return s.purge(ctx, &models.Session{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.SessionExpiresAt, Operator: clause.OpLessThan, Value: s.notAfterNow(before)},
 	}})
 }

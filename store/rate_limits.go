@@ -33,13 +33,16 @@ func (s *Store) IncrementRateLimit(ctx context.Context, key string, ttl time.Dur
 		found, err := s.db.FindOne(ctx, &models.RateLimit{}, clause.Expression{Conditions: []clause.Condition{byKey}})
 		if errs.IsNotFound(err) {
 			err = s.db.Create(ctx, &models.RateLimit{Key: key, Count: 1, ExpiresAt: now.Add(ttl)})
-			if errs.IsDuplicateKey(err) {
-				continue // another call created it first
+			if errs.IsDuplicateKey(err) || s.lostDeadlock(err) {
+				continue // another call created it first, or a purge held its place
 			}
 			if err != nil {
 				return 0, time.Time{}, err
 			}
 			return 1, now.Add(ttl), nil
+		}
+		if s.lostDeadlock(err) {
+			continue
 		}
 		if err != nil {
 			return 0, time.Time{}, err
@@ -62,8 +65,8 @@ func (s *Store) IncrementRateLimit(ctx context.Context, key string, ttl time.Dur
 		updates[models.RateLimitCount] = next
 
 		err = s.db.UpdateOne(ctx, &models.RateLimit{}, clause.Expression{Conditions: guard, Logic: clause.OpAnd}, updates)
-		if errs.IsNotFound(err) {
-			continue // another call wrote first
+		if errs.IsNotFound(err) || s.lostDeadlock(err) {
+			continue // another call wrote first, or a purge was deleting it
 		}
 		if err != nil {
 			return 0, time.Time{}, err
@@ -77,7 +80,7 @@ func (s *Store) IncrementRateLimit(ctx context.Context, key string, ttl time.Dur
 // counter is reused when its key is seen again, so this only reclaims keys
 // that never come back.
 func (s *Store) PurgeExpiredRateLimits(ctx context.Context) error {
-	return s.db.DeleteMany(ctx, &models.RateLimit{}, clause.Expression{Conditions: []clause.Condition{
+	return s.purge(ctx, &models.RateLimit{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.RateLimitExpiresAt, Operator: clause.OpLessEq, Value: s.now()},
 	}})
 }

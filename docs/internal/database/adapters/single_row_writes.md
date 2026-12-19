@@ -62,7 +62,7 @@ Between 7 and 11 of the 20 calls failed in the runs observed, on both databases.
 **Options considered:**
 
 - *Let the write statement pick the row itself: `LIMIT 1` on MySQL, `TOP (1)` on SQL Server.* Without a subquery there is no shared lock. The statement asks for the write lock as it finds the row, so concurrent statements queue. The one that waited checks the expression against the committed row, matches nothing and returns `NotFound`. It works for any table and expression, and the expression appears once.
-- *Keep the subquery and retry on the deadlock error in the store.* The deadlock still happens and costs a rollback each time. The adapters do not classify deadlock errors yet.
+- *Keep the subquery and retry on the deadlock error in the store.* The deadlock still happens and costs a rollback each time.
 - *Keep the subquery and make it a locking read (`FOR UPDATE` on MySQL, `WITH (UPDLOCK)` on SQL Server).* Also removes the shared lock, with a longer statement and one more database-specific clause.
 
 **Decision:** The first. PostgreSQL and SQLite keep the subquery form: they have no `LIMIT` on `UPDATE`, and it does not deadlock there.
@@ -74,13 +74,31 @@ Between 7 and 11 of the 20 calls failed in the runs observed, on both databases.
 `[Known limitation]` A deadlock is still possible where a single statement cannot avoid it:
 
 - Two transactions of several statements that lock the same rows in a different order, such as two writes whose hook handlers write other tables.
+- Two deletes of many rows at the same moment, such as `Store.Purge` in two replicas. Each waits for rows the other has locked. See [Purges, and the writes that meet them, run again after a deadlock](#purges-and-the-writes-that-meet-them-run-again-after-a-deadlock).
+- A delete of many rows and a request that writes one of them, such as a purge and a new window on an expired counter.
 - Two statements that reach one row through different indexes.
 
-The store does not retry on a deadlock error, and the adapters report it as an unknown database error.
+The adapters classify a deadlock, and `errs.IsDeadlock` reports it: SQLSTATE `40P01` on PostgreSQL, error 1213 on MySQL, and error 1205 on SQL Server. GORM and Bun use `adapters.Deadlock`, which needs no knowledge of the driver. The error keeps the category, code, and messages of any other database error, because `DefaultErrorMapper` sends the code to the client.
+
+Apart from the operations in the next section, the store returns the error.
 
 `[Known limitation]` `LIMIT 1` and `TOP (1)` run without an `ORDER BY`. When several rows match, the database chooses which one is written. MySQL also marks `UPDATE ... LIMIT` without an order as unsafe for statement-based replication; row-based replication, the default, is not affected.
 
 Both are tracked in `docs/ongoing.md`.
+
+## Purges, and the writes that meet them, run again after a deadlock
+
+**Context:** Replicas that purge on a timer run the same deletes, sometimes at the same moment. The same purge can meet a request that writes a row it is deleting, because an expired counter, code, or reservation is used again. `concurrentPurgesContract` (`tests/store/purge_concurrent_contract_test.go`) races four purges with such requests. On MySQL up to one purge in ten lost a deadlock. On SQL Server it was rare. On both, the database sometimes ended the request's statement instead. PostgreSQL and MongoDB had no deadlock.
+
+**Options considered:**
+
+- *Return the error.* The next pass deletes the rows anyway, so a purge that failed is harmless. A request that failed is not: a rate-limit count that fails refuses the request with `503`.
+- *Run the statement again in the store.* The database undid it. In a stress test, the second attempt of a purge succeeded each time.
+- *Run it again in the adapters, for every statement.* An adapter can't tell whether the caller is in a transaction of its own, and there the rest of the transaction is gone too.
+
+**Decision:** The second. Every purge deletes through the unexported `Store.purge`, which runs a delete up to four times. `IncrementRateLimit`, `ReplaceVerificationCode`, and `ReserveValue` already start again when another call wrote first, and they do the same after a deadlock. Inside `Store.Transaction` nothing runs again (`lostDeadlock`): the deadlock ended the whole transaction, so a second attempt that succeeded would hide that the other writes are gone.
+
+The other store operations return the deadlock. Some can also write a row that a purge is deleting, such as `RevokeTokensForSubject` on old tokens, or `SpendVerificationCodeAttempt` when a user enters an expired code. The write and the purge then have to meet at the same moment. This is tracked as "The store does not retry on a deadlock error".
 
 ## Tests
 

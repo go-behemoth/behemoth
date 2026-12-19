@@ -30,13 +30,15 @@ func codeKey(kind models.CodeKind, subject string) clause.Expression {
 // limit counters'.
 func (s *Store) ReplaceVerificationCode(ctx context.Context, c *models.VerificationCode) error {
 	for range codeAttempts {
-		if err := s.db.DeleteMany(ctx, &models.VerificationCode{}, codeKey(c.Kind, c.Subject)); err != nil {
+		if err := s.db.DeleteMany(ctx, &models.VerificationCode{}, codeKey(c.Kind, c.Subject)); s.lostDeadlock(err) {
+			continue // a purge was deleting it
+		} else if err != nil {
 			return err
 		}
 		c.ID, c.CreatedAt = s.newID(), s.now()
 		err := s.db.Create(ctx, c)
-		if errs.IsDuplicateKey(err) {
-			continue // another call stored one in between
+		if errs.IsDuplicateKey(err) || s.lostDeadlock(err) {
+			continue // another call stored one in between, or a purge held its place
 		}
 		return err
 	}
@@ -103,7 +105,7 @@ func (s *Store) DeleteVerificationCodeFor(ctx context.Context, kind models.CodeK
 // so this reclaims the ones that were never used. Like the other purges it
 // does one pass and is safe to run from several processes.
 func (s *Store) PurgeExpiredVerificationCodes(ctx context.Context) error {
-	return s.db.DeleteMany(ctx, &models.VerificationCode{}, clause.Expression{Conditions: []clause.Condition{
+	return s.purge(ctx, &models.VerificationCode{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.VerificationCodeExpiresAt, Operator: clause.OpLessEq, Value: s.now()},
 	}})
 }

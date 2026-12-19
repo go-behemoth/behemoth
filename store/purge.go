@@ -6,8 +6,16 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-behemoth/behemoth"
+	"github.com/go-behemoth/behemoth/clause"
+	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/models"
 )
+
+// purgeAttempts is how many times a purge runs a delete that keeps losing
+// deadlocks. One more attempt was always enough when four purges raced on
+// MySQL.
+const purgeAttempts = 4
 
 // PurgeOptions holds the cutoffs of Purge. A zero cutoff leaves its table
 // alone.
@@ -32,7 +40,9 @@ type PurgeOptions struct {
 // each naming its table.
 //
 // Purge only deletes rows, so it is safe to run from several processes at
-// once. Behemoth does not schedule it: the application runs it from its own
+// once. Two of them can deadlock on MySQL and SQL Server. The database then
+// undoes the delete of one, and that purge runs its delete again. Inside a Transaction a deadlock
+// is returned, because it ends the whole transaction. Behemoth does not schedule it: the application runs it from its own
 // scheduler or from a job, such as a Kubernetes CronJob.
 func (s *Store) Purge(ctx context.Context, opts PurgeOptions) error {
 	var failed []error
@@ -55,3 +65,23 @@ func (s *Store) Purge(ctx context.Context, opts PurgeOptions) error {
 	note(models.ReservedValueTable, s.PurgeExpiredReservedValues(ctx))
 	return errors.Join(failed...)
 }
+
+// purge deletes the rows of m that match where. Every purge deletes through
+// it, so that one that loses a deadlock to another process's purge runs its
+// delete again. A delete inside a transaction runs once; see lostDeadlock.
+func (s *Store) purge(ctx context.Context, m behemoth.Model, where clause.Expression) error {
+	for attempt := 1; ; attempt++ {
+		err := s.db.DeleteMany(ctx, m, where)
+		if !s.lostDeadlock(err) || attempt == purgeAttempts {
+			return err
+		}
+	}
+}
+
+// lostDeadlock reports whether err is a deadlock after which the statement
+// can run again. A purge can deadlock with another purge, and with a request
+// that writes a row the purge is deleting, such as an expired counter. The
+// database undoes the statement that lost. Inside a transaction it is false:
+// the deadlock ended the transaction, and a statement that succeeded after it
+// would hide that the transaction's other writes are gone.
+func (s *Store) lostDeadlock(err error) bool { return !s.inTx && errs.IsDeadlock(err) }

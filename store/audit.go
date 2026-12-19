@@ -146,7 +146,7 @@ func (s *Store) QueryAuditEvents(ctx context.Context, filter telemetry.AuditFilt
 // the retention tool: behemoth never deletes audit events by itself, so the
 // application calls it from its own scheduled job.
 func (s *Store) PurgeAuditEvents(ctx context.Context, before time.Time) error {
-	return s.db.DeleteMany(ctx, &models.AuditLog{}, clause.Expression{Conditions: []clause.Condition{
+	return s.purge(ctx, &models.AuditLog{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.AuditLogCreatedAt, Operator: clause.OpLessThan, Value: before.UTC()},
 	}})
 }

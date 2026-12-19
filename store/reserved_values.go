@@ -42,10 +42,13 @@ func (s *Store) ReserveValue(ctx context.Context, column, value, userID string, 
 		if errs.IsNotFound(err) {
 			r := &models.ReservedValue{ID: s.newID(), Column: column, Value: value, UserID: userID, ExpiresAt: until, CreatedAt: s.now()}
 			err = s.db.Create(ctx, r)
-			if errs.IsDuplicateKey(err) {
-				continue // another call stored one in between
+			if errs.IsDuplicateKey(err) || s.lostDeadlock(err) {
+				continue // another call stored one in between, or a purge held its place
 			}
 			return err
+		}
+		if s.lostDeadlock(err) {
+			continue
 		}
 		if err != nil {
 			return err
@@ -64,8 +67,8 @@ func (s *Store) ReserveValue(ctx context.Context, column, value, userID string, 
 			{Field: models.ReservedValueUserID, Operator: clause.OpEqual, Value: found.UserID},
 		}}
 		err = s.db.UpdateOne(ctx, &models.ReservedValue{}, guard, changes)
-		if errs.IsNotFound(err) {
-			continue // released or replaced in between
+		if errs.IsNotFound(err) || s.lostDeadlock(err) {
+			continue // released or replaced in between, or a purge was deleting it
 		}
 		return err
 	}
@@ -122,7 +125,7 @@ func (s *Store) ReleaseReservedValue(ctx context.Context, column, value, userID 
 // the other purges it does one pass and is safe to run from several
 // processes.
 func (s *Store) PurgeExpiredReservedValues(ctx context.Context) error {
-	return s.db.DeleteMany(ctx, &models.ReservedValue{}, clause.Expression{Conditions: []clause.Condition{
+	return s.purge(ctx, &models.ReservedValue{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.ReservedValueExpiresAt, Operator: clause.OpLessEq, Value: s.now()},
 	}})
 }

@@ -121,12 +121,12 @@ func (s *Store) PurgeExpiredTokens(ctx context.Context, before time.Time) error 
 	before = s.notAfterNow(before)
 	// Two deletes rather than one OR, so that each can use the index on
 	// expires_at.
-	if err := s.db.DeleteMany(ctx, &models.Token{}, clause.Expression{Conditions: []clause.Condition{
+	if err := s.purge(ctx, &models.Token{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.TokenExpiresAt, Operator: clause.OpLessThan, Value: before},
 	}}); err != nil {
 		return err
 	}
-	return s.db.DeleteMany(ctx, &models.Token{}, clause.Expression{Logic: clause.OpAnd, Conditions: []clause.Condition{
+	return s.purge(ctx, &models.Token{}, clause.Expression{Logic: clause.OpAnd, Conditions: []clause.Condition{
 		{Field: models.TokenExpiresAt, Operator: clause.OpIsNull},
 	}, Children: []*clause.Expression{{Logic: clause.OpOr, Conditions: []clause.Condition{
 		{Field: models.TokenConsumedAt, Operator: clause.OpLessThan, Value: before},

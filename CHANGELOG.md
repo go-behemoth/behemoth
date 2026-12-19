@@ -153,6 +153,8 @@ Tags are never moved or deleted after they are pushed.
 
 ### Fixed
 
+- On MySQL and SQL Server, a purge no longer fails when it deadlocks with a purge in another process. `Store.Purge` and the purges of one table run a delete that lost a deadlock again, up to three times.
+- On MySQL and SQL Server, a request that deadlocks with a purge no longer fails when it counts against a rate limit, asks for a new one-time code, or reserves a value. The store runs the statement that lost again. Inside `Store.Transaction`, these operations and the purges still return the error.
 - The GORM and bun adapters report a missing table as `undefined_table` (`errs.IsUndefinedTable`), as the other SQL adapters do. They reported it as a plain database error.
 - The error for a circular dependency, among plugins, hook handlers, migrations, or schema operations, names the nodes of one cycle. Before, it could name a node that only depended on the cycle and stop at a node outside it, and the path could change from one run to the next.
 - The code samples for a route in the Sessions, Routers, Email verification, and Telemetry pages are complete and compile. Before, they were fragments, such as a route literal outside a function, and one ended in `...`.

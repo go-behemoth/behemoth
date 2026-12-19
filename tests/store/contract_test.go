@@ -238,7 +238,7 @@ func contractBackends() map[string]func(t *testing.T, tables []schema.Table, r b
 }
 
 // TestStoreContract runs the store and the managers over every backend with
-// behemoth's own models — the shapes the store really persists.
+// behemoth's own models - the shapes the store really persists.
 func TestStoreContract(t *testing.T) {
 	tables, resolver := coreSchema(t)
 	for name, open := range contractBackends() {
@@ -258,6 +258,8 @@ func TestStoreContract(t *testing.T) {
 			t.Run("MissingTable", func(t *testing.T) { missingTableContract(t, name, db) })
 			t.Run("UniqueKeys", func(t *testing.T) { uniqueKeysContract(t, st, db, resolver) })
 			t.Run("Purge", func(t *testing.T) { purgeContract(t, st, db, resolver) })
+			t.Run("Deadlock", func(t *testing.T) { deadlockContract(t, name, st) })
+			t.Run("ConcurrentPurges", func(t *testing.T) { concurrentPurgesContract(t, name, db, resolver) })
 			t.Run("MatchOperators", func(t *testing.T) { matchOperatorsContract(t, st, db) })
 			t.Run("Reseal", func(t *testing.T) { resealContract(t, db, resolver) })
 			t.Run("CredentialHashes", func(t *testing.T) { credentialHashesContract(t, st, db) })
