@@ -1,5 +1,7 @@
 // Package secretcmd runs "behemoth secret", whose one command, generate,
-// prints a new master secret: 32 random bytes as 64 hex characters.
+// prints a new secret of 32 random bytes: a master secret, as 64 hex
+// characters, or with -webhook a secret that signs webhooks, as whsec_ and
+// base64.
 //
 // Package cli runs it for an application's own binary, and the launcher in
 // cmd/behemoth runs it before it looks for an application. The command needs
@@ -9,6 +11,7 @@
 package secretcmd
 
 import (
+	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"flag"
@@ -30,21 +33,32 @@ const program = "behemoth"
 // secretBytes is the number of random bytes in the secret that generate
 // prints. It is the least a master secret may have
 // (crypto.KeyManagerConfig.MinSecretBytes can only raise it), and the size
-// of each key the key manager derives from one.
+// of each key the key manager derives from one. A webhook secret may have 24
+// to 64.
 const secretBytes = 32
+
+// webhookPrefix starts a webhook secret. It is webhook.SecretPrefix, which
+// this package can't import.
+const webhookPrefix = "whsec_"
 
 // Summary describes the command in one line, for the usage of the program
 // that runs it.
-const Summary = "Print a new master secret: 32 random bytes as 64 hex characters."
+const Summary = "Print a new master secret, or with -webhook a secret that signs webhooks."
 
-// help is what "behemoth secret generate -h" prints after Summary: where
-// the secret goes, and how to create its file so that other users can't
-// read it.
-const help = `Put it in a version's file, such as secrets/2, or after its version in an
-environment variable, such as 1:<secret>,2:<secret>. A secret file that other
-users can read is refused, so create it under umask 077:
+// help is what "behemoth secret generate -h" prints after Summary: the two
+// forms, where the secret goes, and how to create its file so that other
+// users can't read it.
+const help = `A master secret is 32 random bytes as 64 hex characters. A webhook secret is
+whsec_ and 32 random bytes in base64. Behemoth signs with it, and the service
+that receives the webhooks checks them with the same secret.
+
+Put the secret in a version's file, such as secrets/2, or after its version in
+an environment variable, such as 1:<secret>,2:<secret>. A secret file that
+other users can read is refused, so create it under umask 077:
 
   (umask 077; behemoth secret generate > secrets/2)
+
+Flags:
 `
 
 // Run runs "behemoth secret" with the arguments after "secret" (args), and
@@ -73,20 +87,23 @@ func Run(args []string, random io.Reader, stdout, stderr io.Writer) int {
 
 // usage writes the usage of "behemoth secret" to w.
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "Usage: %s secret generate\n\nCommands:\n  %-9s %s\n", program, "generate", Summary)
+	fmt.Fprintf(w, "Usage: %s secret generate [-webhook]\n\nCommands:\n  %-9s %s\n", program, "generate", Summary)
 }
 
 // generate runs "behemoth secret generate" with the arguments after
-// "generate" (args), which must be empty, and returns the exit code. It
-// reads secretBytes bytes from random and prints them on stdout as one line
-// of lowercase hex. A read or a write that fails returns exitFailure, with
-// an error on stderr that holds no part of the secret.
+// "generate" (args), which may hold -webhook and nothing else, and returns
+// the exit code. It reads secretBytes bytes from random and prints them on
+// stdout as one line: in lowercase hex, or with -webhook as webhookPrefix and
+// standard base64. A read or a write that fails returns exitFailure, with an
+// error on stderr that holds no part of the secret.
 func generate(args []string, random io.Reader, stdout, stderr io.Writer) int {
 	name := program + " secret generate"
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	webhook := fs.Bool("webhook", false, "print a secret that signs webhooks")
 	fs.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: %s\n\n%s\n\n%s", name, Summary, help)
+		fmt.Fprintf(stderr, "Usage: %s [-webhook]\n\n%s\n\n%s", name, Summary, help)
+		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -104,10 +121,14 @@ func generate(args []string, random io.Reader, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "%s: reading random bytes: %v\n", name, err)
 		return exitFailure
 	}
+	line := hex.EncodeToString(secret)
+	if *webhook {
+		line = webhookPrefix + base64.StdEncoding.EncodeToString(secret)
+	}
 	// A write can fail, as when stdout is a file on a full disk. The file
 	// then holds no secret, or part of one, and the exit code has to tell
 	// the script that redirected stdout.
-	if _, err := fmt.Fprintln(stdout, hex.EncodeToString(secret)); err != nil {
+	if _, err := fmt.Fprintln(stdout, line); err != nil {
 		fmt.Fprintf(stderr, "%s: writing the secret: %v\n", name, err)
 		return exitFailure
 	}

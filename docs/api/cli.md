@@ -13,7 +13,7 @@ When a difference has more than one answer, such as a column that becomes shorte
 
 The command reads your plugins, your schema, and your migration settings from your own code. You don't describe them a second time in a config file.
 
-`behemoth secret generate` prints a new master secret. It needs no setup and works in any directory. See [`secret generate`](#secret-generate).
+`behemoth secret generate` prints a new master secret, or a webhook secret with `-webhook`. It needs no setup and works in any directory. See [`secret generate`](#secret-generate).
 
 **Experimental:** the command line is a first version, with a ready-made setup for PostgreSQL and MySQL. See [Limits](#limits) for what it does not cover.
 
@@ -284,6 +284,16 @@ export BEHEMOTH_SECRET_CURRENT=1
 The key manager takes a master secret of at least 32 bytes. If your `crypto.Config` raises `KeyManager.MinSecretBytes` above 32, make a longer secret another way, such as `openssl rand -hex 64`.
 
 [Secrets](secrets.md) covers choosing a source for the secret, setting it up, and rotating it.
+
+### Webhook secrets
+
+With `-webhook`, the command prints a secret that signs the requests Behemoth posts to another service. The secret is `whsec_` followed by 32 random bytes in standard base64, the form that the [Standard Webhooks](https://www.standardwebhooks.com/) libraries take:
+
+```bash
+(umask 077; behemoth secret generate -webhook > webhook-secret)
+```
+
+Give the same secret to the service that receives the requests, which checks the signatures with it. Don't use a master secret for this: whoever holds the master secret can derive every key Behemoth uses.
 
 ## How the launcher finds your code
 

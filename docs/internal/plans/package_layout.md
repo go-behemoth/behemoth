@@ -83,7 +83,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `behemoth` | `M`, `Model`, `Database`, `KeyValueStorage`, and the other storage contracts, as now, and `Environment` | the root package, `types/env.go` |
 | `identity` | the caller's types, described in [`caller.md`](caller.md) | new |
 | `config` | `Decode`, which fills an options struct from a section of a configuration file, and `Keys`, which lists the keys the struct takes. See [ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md). | new |
-| `internal/secretcmd` | the command `behemoth secret generate`, which prints a new master secret. `cli` and the launcher in `cmd/behemoth` both run it. It imports only the standard library, so the launcher links nothing else of Behemoth. | new |
+| `internal/secretcmd` | the command `behemoth secret generate`, which prints a new master secret or a webhook secret. `cli` and the launcher in `cmd/behemoth` both run it. It imports only the standard library, so the launcher links nothing else of Behemoth. | new |
 | `errs` | the error taxonomy | `errors` |
 | `schema` | the schema contracts, the registry, the field types, and the public view | `types/schema`, `types/public_view.go` |
 | `crypto` | the crypto contracts and their implementations | `types/cryptotypes`, `crypto` |

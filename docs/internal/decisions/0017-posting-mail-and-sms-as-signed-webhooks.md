@@ -77,7 +77,7 @@ The secret:
 
 - Each version is a Standard Webhooks secret: `whsec_` and the standard base64 of 24 to 64 random bytes. The HMAC key is the decoded bytes. A version in any other form fails the send, with an error that names the version and not the value.
 - The sender loads the source at each send, as the OAuth plugin loads its client secret. A new version in a directory signs from the next send.
-- `behemoth secret generate --webhook` prints a secret in that form, from 32 random bytes.
+- `behemoth secret generate -webhook` prints a secret in that form, from 32 random bytes.
 
 The body is the envelope, with `data` holding the message:
 
@@ -152,7 +152,7 @@ No retry keeps the sender's contract as it is: `Send` returns once the message i
   - A configuration file names a single secret, through `secretsource.Decode` (`file` or `env`), so rotation from a file waits until `Decode` takes a directory, with step 4 of the standalone service. A program can pass a `secretsource.Dir` today.
 - **Follow-up work:** in this order:
   1. `webhook`: the secret's form, signing, `Verify`, and the signed delivery over `outbound`, with a known vector from the format's reference libraries.
-  2. `behemoth secret generate --webhook`.
+  2. `behemoth secret generate -webhook`.
   3. The two senders in `messaging`, with options as data and `Validate`.
   4. Tests that receive every `MailKind` and `SMSKind` over TLS and check each request with `Verify`, and a request with a wrong signature.
   5. Docs: `mail.md`, `sms.md`, a page for receivers with the body and the check, the CHANGELOG, and the guideline.

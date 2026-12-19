@@ -6,26 +6,31 @@ import (
 	"crypto/rand"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/internal/secretcmd"
 	"github.com/go-behemoth/behemoth/secretsource"
+	"github.com/go-behemoth/behemoth/webhook"
 )
 
-// anySecret finds a secret inside other output, such as a usage text.
-var anySecret = regexp.MustCompile(`[0-9a-f]{64}`)
+// anySecret finds a secret of either form inside other output, such as a
+// usage text.
+var anySecret = regexp.MustCompile(`[0-9a-f]{64}|whsec_[A-Za-z0-9+/]{8}`)
 
-// generate runs "behemoth secret generate" with the random source random,
-// and returns its exit code and output.
-func generate(random io.Reader) (code int, stdout, stderr string) {
+// generate runs "behemoth secret generate" with the random source random and
+// flags, and returns its exit code and output.
+func generate(random io.Reader, flags ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = secretcmd.Run([]string{"generate"}, random, &out, &errOut)
+	code = secretcmd.Run(append([]string{"generate"}, flags...), random, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -47,6 +52,43 @@ func TestGenerateEncodesItsRandomBytes(t *testing.T) {
 	const want = "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf\n"
 	if code != 0 || stdout != want || stderr != "" {
 		t.Errorf("exit code = %d, stdout = %q, stderr = %q; want 0 and %q", code, stdout, stderr, want)
+	}
+}
+
+// With -webhook the secret is whsec_ and the same 32 bytes in standard
+// base64. The flag may have two dashes, as every flag of Go's flag package.
+func TestGenerateEncodesAWebhookSecret(t *testing.T) {
+	const want = "whsec_oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=\n"
+	for _, flag := range []string{"-webhook", "--webhook"} {
+		code, stdout, stderr := generate(bytes.NewReader(sequence(40)), flag)
+		if code != 0 || stdout != want || stderr != "" {
+			t.Errorf("%s: exit code = %d, stdout = %q, stderr = %q; want 0 and %q", flag, code, stdout, stderr, want)
+		}
+	}
+}
+
+// A webhook secret in a file, newline included, signs a message, and the
+// receiver that holds the same secret accepts it.
+func TestGenerateFeedsAWebhook(t *testing.T) {
+	_, line, _ := generate(rand.Reader, "-webhook")
+	path := filepath.Join(t.TempDir(), "webhook-secret")
+	writePrivate(t, path, line)
+	secrets, current, err := secretsource.File{Path: path}.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := webhook.ParseSecret(secrets[current])
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	now, id, body := time.Now(), webhook.NewID(), []byte(`{}`)
+	header := http.Header{}
+	header.Set(webhook.HeaderID, id)
+	header.Set(webhook.HeaderTimestamp, strconv.FormatInt(now.Unix(), 10))
+	header.Set(webhook.HeaderSignature, webhook.Sign(id, now, body, key))
+	if err := webhook.Verify(header, body, now, strings.TrimSuffix(line, "\n")); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -150,13 +192,15 @@ func TestUsage(t *testing.T) {
 		inStdout string // "": stdout stays empty
 		inStderr string // "": stderr stays empty
 	}{
-		"no command":      {nil, 2, "", "Usage: behemoth secret generate"},
-		"help":            {[]string{"help"}, 0, "Usage: behemoth secret generate", ""},
-		"-h":              {[]string{"-h"}, 0, "generate  Print a new master secret", ""},
-		"unknown command": {[]string{"rotate"}, 2, "", `behemoth secret: unknown command "rotate"`},
-		"command help":    {[]string{"generate", "-h"}, 0, "", "(umask 077; behemoth secret generate > secrets/2)"},
-		"stray argument":  {[]string{"generate", "now"}, 2, "", `behemoth secret generate: unexpected argument "now"`},
-		"unknown flag":    {[]string{"generate", "-bytes", "64"}, 2, "", "flag provided but not defined: -bytes"},
+		"no command":                    {nil, 2, "", "Usage: behemoth secret generate"},
+		"help":                          {[]string{"help"}, 0, "Usage: behemoth secret generate", ""},
+		"-h":                            {[]string{"-h"}, 0, "generate  Print a new master secret", ""},
+		"unknown command":               {[]string{"rotate"}, 2, "", `behemoth secret: unknown command "rotate"`},
+		"command help":                  {[]string{"generate", "-h"}, 0, "", "(umask 077; behemoth secret generate > secrets/2)"},
+		"stray argument":                {[]string{"generate", "now"}, 2, "", `behemoth secret generate: unexpected argument "now"`},
+		"-webhook in help":              {[]string{"generate", "-h"}, 0, "", "-webhook\n    \tprint a secret that signs webhooks"},
+		"stray argument after -webhook": {[]string{"generate", "-webhook", "now"}, 2, "", `unexpected argument "now"`},
+		"unknown flag":                  {[]string{"generate", "-bytes", "64"}, 2, "", "flag provided but not defined: -bytes"},
 	} {
 		var out, errOut bytes.Buffer
 		code := secretcmd.Run(tc.args, rand.Reader, &out, &errOut)
