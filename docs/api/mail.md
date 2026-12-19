@@ -1,6 +1,6 @@
 # Mail
 
-Some plugins have to send a message: a sign-in link, a link that confirms an address. Behemoth sends nothing itself and knows no templates. You give it one sender at `Boot`, and every plugin that sends goes through it.
+Some plugins have to send a message: a sign-in link, a link that confirms an address. Behemoth writes no text and knows no templates. You give it one sender at `Boot`, and every plugin that sends goes through it.
 
 ## Setup
 
@@ -18,6 +18,10 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 `Sender` is a `core.MailSender`, an interface with one method, `Send(ctx, msg) error`. `core.MailSenderFunc` turns a function into one. Return an error when the message was not delivered or handed off.
 
 A plugin that needs a sender (`magiclink`, `emailverification`, `emailpassword` with password reset on) makes `Boot` fail with a configuration error when none is set. Without such a plugin, `Mail` can stay empty.
+
+### Post messages to a URL
+
+`messaging.MailPoster` is a ready-made `core.MailSender`. It posts each message as signed JSON to a URL, where a service of yours writes and delivers it, so the program that runs Behemoth needs no code for mail. [Post messages to a URL](message-posting.md) covers its setup and the receiving side.
 
 ## The message
 

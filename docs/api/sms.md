@@ -32,6 +32,8 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 | `QueueSize` | 256 | Background sends that may wait. |
 | `SendTimeout` | 30 seconds | How long one background send may take. |
 
+To send without code of your own, use `messaging.SMSPoster`, a ready-made `core.SMSSender`. It posts each message as signed JSON to a URL, where a service of yours writes and delivers it. See [Post messages to a URL](message-posting.md).
+
 The sender and the queue behave as follows:
 
 - Your provider's API key belongs to your sender. It is not part of `SMSConfig`.

@@ -154,6 +154,8 @@ The OAuth plugin reads its client secret for each request to the provider's toke
 
 A configuration file names the database's DSN the same way, under `dsn`. `database.Open` reads it once, so a new database password takes a restart. See [Open the database](configuration-files.md#open-the-database).
 
+The secret that signs posted mail and SMS messages can be in a `File` or a `Variable` too, or in a `Dir`. It has a form of its own, `whsec_` and base64, which `behemoth secret generate -webhook` prints. The senders read it for each message. See [Rotate the signing secret](message-posting.md#rotate-the-signing-secret).
+
 A master secret in a `File` or a `Variable` can't be rotated, since it is always version 1 and a version's secret never changes. To rotate it later, move it to a directory or to `Env` as version 1, then add version 2.
 
 ## Rotate the master secret

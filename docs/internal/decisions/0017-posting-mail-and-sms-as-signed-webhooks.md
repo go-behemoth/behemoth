@@ -76,7 +76,7 @@ The request:
 The secret:
 
 - Each version is a Standard Webhooks secret: `whsec_` and the standard base64 of 24 to 64 random bytes. The HMAC key is the decoded bytes. A version in any other form fails the send, with an error that names the version and not the value.
-- The sender loads the source at each send, as the OAuth plugin loads its client secret. A new version in a directory signs from the next send.
+- The sender loads the source at each send, as the OAuth plugin loads its client secret. A new version in a directory signs from the next send. `CheckSecret` loads it without posting, for a composition root to call before `Boot`, so that a missing secret stops the start.
 - `behemoth secret generate -webhook` prints a secret in that form, from 32 random bytes.
 
 The body is the envelope, with `data` holding the message:
@@ -149,7 +149,7 @@ No retry keeps the sender's contract as it is: `Send` returns once the message i
   - A receiver that is down loses the messages sent meanwhile: a send the caller waits for returns the error, and a background send is logged and dropped.
   - Every send loads the secret source, which reads a file or a variable.
   - The body's keys are a contract: a key can be added, and renaming or removing one breaks receivers.
-  - A configuration file names a single secret, through `secretsource.Decode` (`file` or `env`), so rotation from a file waits until `Decode` takes a directory, with step 4 of the standalone service. A program can pass a `secretsource.Dir` today.
+  - A configuration file names a single secret, through `secretsource.Decode` (`file` or `env`). To rotate it without a refused request, the receiver accepts the old and the new secret for a while. Signing under both waits until `Decode` takes a directory, with step 4 of the standalone service. A program can pass a `secretsource.Dir` today.
 - **Follow-up work:** in this order:
   1. `webhook`: the secret's form, signing, `Verify`, and the signed delivery over `outbound`, with a known vector from the format's reference libraries.
   2. `behemoth secret generate -webhook`.

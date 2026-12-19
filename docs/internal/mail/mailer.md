@@ -6,6 +6,7 @@ The code lives in:
 
 - `core/mail.go`: `MailMessage`, `MailKind`, `MailSender`, `MailConfig`, the `Mailer` interface
 - `messaging/mailer.go`: `DefaultMailer`
+- `messaging/post.go`: `MailPoster` and `SMSPoster`, the senders that need no application code
 - `engine/init.go`: `Boot` builds it from `BootConfig.Mail`
 
 ---
@@ -14,7 +15,7 @@ The code lives in:
 
 | Layer | Who writes it | What it does |
 | --- | --- | --- |
-| `MailSender` | the application | delivers one message: SMTP, a provider's API, its own queue |
+| `MailSender` | the application, or `MailPoster` | delivers one message: SMTP, a provider's API, its own queue |
 | `Mailer` | core (`DefaultMailer`) | what plugins call. It adds the choice between waiting and not waiting, a metric, and the log line of a background failure |
 
 A plugin never sees the sender. It builds a `MailMessage` and calls `ac.Mailer.Send` or `ac.Mailer.SendAsync`. This is the same split as hooks: plugins call the dispatcher and never see the handlers behind it.
@@ -76,6 +77,26 @@ Both are thin types over `sendQueue[M]` (`messaging/sendqueue.go`), which holds 
 
 The queues are separate so that a slow mail provider does not delay a code that expires in five minutes.
 
+## The senders that post to a URL
+
+`MailPoster` and `SMSPoster` (`messaging/post.go`) are senders for a process without application code. Each turns its message into a JSON body and hands it to a `webhook.Poster`, which signs and posts it. [ADR-0017](../decisions/0017-posting-mail-and-sms-as-signed-webhooks.md) has the design, and [`message-posting.md`](../../api/message-posting.md) documents the request for a receiver's author.
+
+| Piece | Where | Role |
+| --- | --- | --- |
+| `PostOptions` | `messaging/post.go` | the URL, the secret's source, the timeout, as data. `Validate` makes no I/O |
+| `poster` | same | what the two senders share: the public view of the user, and the envelope |
+| `envelope`, `mailBody`, `smsBody` | same | the body, as structs with JSON tags, so a renamed Go field can't rename a key |
+| `Poster`, `Sign`, `Verify` | `webhook/` | the signature and the delivery. It knows nothing of messages, so other posts can use it |
+
+Rules for a change:
+
+- **The body's keys are a contract.** Add a key, and never rename or remove one. `messaging/testdata` holds the body of every kind, and a test compares each with what a receiver gets.
+- **A new `MailKind` or `SMSKind` needs a saved body.** The test reads the kinds from the source of `core`, and fails for one without a body. Add the kind to the table in `message-posting.md` too.
+- **`Data` and `Metadata` pass through unchanged.** A key that a plugin puts in `Data` is then a key of the body, so write it in snake case.
+- **No error holds a part of the message, the URL's query, or the secret.** The queue logs the error of a background send.
+
+The constructors don't load the secret, since they have no context. `CheckSecret` does, and a composition root calls it before `Boot`.
+
 ## Metrics
 
 `behemoth.mail.sent{kind, result}`: `sent` and `error` are counted where the sender returns, in both modes. `dropped` is counted in `SendAsync` when the queue is full.
@@ -86,6 +107,11 @@ The queues are separate so that a slow mail provider does not delay a code that 
 | --- | --- | --- |
 | `TestMailerSendWaits` | `messaging/mailer_test.go` | no sender, the sender's error returned, the metric |
 | `TestMailerSendAsync` | same | the send outlives the caller's canceled context, a failure and a panic are logged, a full queue refuses, `Close` drains and then refuses |
+| `TestMailPosterPostsEachKind`, `TestSMSPosterPostsEachKind` | `messaging/post_test.go` | each kind `core` declares reaches an HTTPS receiver, signed, with its saved body and without the user's private column |
+| `TestPostersKeepCredentialsOutOfErrorsAndLogs` | same | a refused post leaves no token, code, query, or secret in an error, a log line, or a span, although the receiver's answer repeats the message |
+| `TestPostersCheckTheSecret`, `TestPostOptionsValidate` | same | a secret or an option that can't work is reported before any message |
+| `TestPostedMessagesSignAUserIn` | `tests/messaging/post_test.go` | a magic link and an SMS code, posted by senders configured from a file, sign the user in |
+| `TestAReceiverWithAnotherSecretRefusesTheMessages` | same | a receiver tells a wrong signature apart, and the flows report the failed send |
 | `TestMagicLinkSendsInBackground` | `tests/plugins/magiclink_test.go` | the request returns while the sender is blocked, and a failed send leaves the link valid |
 | `TestPasswordResetSendsInBackground` | `tests/plugins/passwordreset_test.go` | the same for a reset link |
 | `TestEmailVerificationAfterSignUp` | `tests/plugins/emailverification_test.go` | a sign-up returns while the sender is blocked |

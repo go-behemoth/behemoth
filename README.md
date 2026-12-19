@@ -280,6 +280,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [Configuration files](./docs/api/configuration-files.md) | Building the plugins from a YAML, TOML, or JSON file: the factories, how values are read, the options only code can set, and the errors |
 | [Secrets](./docs/api/secrets.md) | The master secret every key comes from: choosing a source, mounting it on Kubernetes or Docker Compose, rotating it, retiring a version, and OAuth client secrets |
 | [Mail](./docs/api/mail.md) | The mail sender plugins use, and waiting or background sends |
+| [Post messages to a URL](./docs/api/message-posting.md) | Mail and SMS without code of your own: the senders that post each message as signed JSON, and writing the service that receives it |
 | [Router adapters](./docs/api/routers.md) | Mounting the routes on `net/http`, Gin, Echo, chi, or Fiber, and what is specific to each |
 | [Callers and permissions](./docs/api/callers.md) | Who a call runs for: reading the caller, naming your own code, authenticating another transport, and the permissions flows require |
 | [Sessions](./docs/api/sessions.md) | Session settings, how the token travels (cookie, header, body), the sign-in response, and protecting your own routes |

@@ -293,7 +293,7 @@ With `-webhook`, the command prints a secret that signs the requests Behemoth po
 (umask 077; behemoth secret generate -webhook > webhook-secret)
 ```
 
-Give the same secret to the service that receives the requests, which checks the signatures with it. Don't use a master secret for this: whoever holds the master secret can derive every key Behemoth uses.
+Give the same secret to the service that receives the requests, which checks the signatures with it. [Post messages to a URL](message-posting.md) shows both sides. Don't use a master secret for this: whoever holds the master secret can derive every key Behemoth uses.
 
 ## How the launcher finds your code
 

@@ -305,11 +305,54 @@ A mistake in the list of openers stops `database.Open` whatever the file names:
 - an opener without a `Name` or an `Open`
 - two openers with one name
 
+## Post mail and SMS messages
+
+`messaging.MailPoster` and `messaging.SMSPoster` post each message to a URL, so a program needs no code to send mail or SMS. A section for each sets its `messaging.PostOptions`:
+
+```yaml
+mail:
+  url: https://messages.example.com/mail
+  secret:
+    file: /run/secrets/messages-webhook-secret
+sms:
+  url: https://messages.example.com/sms
+  secret:
+    file: /run/secrets/messages-webhook-secret
+  timeout: 10s
+```
+
+```go
+// file.Mail is the mail section, as your YAML, TOML, or JSON library read it.
+var opts messaging.PostOptions
+if err := config.Decode(file.Mail, &opts, config.With(secretsource.Decode)); err != nil {
+	return err
+}
+mail, err := messaging.NewMailPoster(opts, schema.NewPublicView(app.Schemas.All()), tel)
+if err != nil {
+	return err
+}
+if err := mail.CheckSecret(ctx); err != nil {
+	return err
+}
+```
+
+`app` is what `engine.Prepare` returned, and `tel` is the `*telemetry.Telemetry` you pass to `engine.Boot`. Pass `mail` to `engine.Boot` as `MailConfig.Sender`. `NewSMSPoster` takes the same options, for `SMSConfig.Sender`.
+
+A section has these keys:
+
+- `url`: where the messages go, an `https` URL, or `http` to a loopback address. Required.
+- `secret`: where the signing secret is. A file names it as it names a [client secret](#the-oauth-client-secret): `file` and an absolute path, or `env` and a variable's name. Required.
+- `timeout`: a duration, how long one request may take. The default is 15 seconds.
+
+`PostOptions.HTTPClient` has no key, since only code can set it. [Post messages to a URL](message-posting.md) covers the secret's form, the requests, and the service that receives them.
+
 ## Check a file without a database
 
 `BuildPlugins` and `engine.Prepare` need no database. To check a file before a deployment, call both. `BuildPlugins` checks the file. `Prepare` then checks the plugins together: it collects what they declare, such as tables, hook points, and rate-limit rules, and refuses a name that two plugins declare.
 
 `database.Config.Validate` checks the database section without connecting: an adapter and a DSN source are named, and no pool setting is negative. Whether an opener has the adapter's name, and whether the DSN can be read, show only in `database.Open`.
+
+`messaging.PostOptions.Validate` checks a mail or SMS section without a request: the URL is one a message may go to, a secret source is named, and the timeout is not negative.
 
 ## Write a factory for your own plugin
 
