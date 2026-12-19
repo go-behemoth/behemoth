@@ -141,11 +141,11 @@ verification := emailverification.New(emailverification.Options{
 })
 ```
 
-Your mail sender gets two more kinds of message. Both carry the two addresses in `msg.Data`, under `emailverification.DataOldEmail` and `emailverification.DataNewEmail`:
+Your mail sender gets two more kinds of message. Both carry the two addresses in `msg.Data`, under `emailverification.DataOldEmail` (`old_email`) and `emailverification.DataNewEmail` (`new_email`):
 
 | `Kind` | Sent to | `URL` | Write it as |
 | --- | --- | --- | --- |
-| `core.MailEmailChangeNotice` | the current address | the page at `RevertLinkURL` | "A change of your address to `newEmail` was requested. If this was not you, undo it." |
+| `core.MailEmailChangeNotice` | the current address | the page at `RevertLinkURL` | "A change of your address to `new_email` was requested. If this was not you, undo it." |
 | `core.MailEmailChange` | the new address | the page at `ChangeLinkURL` | "Confirm that this is your new address." |
 
 `Data` comes from the plugin. `Metadata` is still what the request carried.

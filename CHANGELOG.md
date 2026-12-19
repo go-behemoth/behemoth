@@ -141,6 +141,7 @@ Tags are never moved or deleted after they are pushed.
 - `crypto.KeyManager` has a new method, `OnRotation`. A `KeyManager` of your own, such as a test fake, needs it. One whose versions never change can do nothing in it.
 - The next migration you generate creates the core table `secret_versions`, unless you set `PrepareConfig.SkipSecretVersions`. Apply it before you deploy this version: `engine.Boot` writes the table at every start, and fails with a configuration error that names it when it is missing. The first migration of a new application now counts one more table in its name, such as `0001_create_accounts_and_9_more` for an application with one table of its own.
 - The match operators `clause.OpContains`, `OpStartsWith`, and `OpEndsWith` take their value literally on every database. On the SQL databases a `%` or `_` in the value was a wildcard, and a `[` on SQL Server started a set of characters. MongoDB read the value as a regular expression, so user input in it ran as one. `OpEndsWith` on MongoDB also matched a value followed by a newline at the end, and no longer does. Whether letter case counts still depends on the database.
+- The two keys of `MailMessage.Data` on the email change messages are `old_email` and `new_email`. They were `oldEmail` and `newEmail`. A mail sender that reads them through `emailverification.DataOldEmail` and `DataNewEmail` needs no change.
 
 ### Removed
 

@@ -121,8 +121,8 @@ const (
 // Keys of MailMessage.Data on the flow's two messages
 // (core.MailEmailChange and core.MailEmailChangeNotice).
 const (
-	DataOldEmail = "oldEmail" // the address the account has
-	DataNewEmail = "newEmail" // the address that was asked for
+	DataOldEmail = "old_email" // the address the account has
+	DataNewEmail = "new_email" // the address that was asked for
 )
 
 // Keys of the tokens' metadata.
