@@ -59,16 +59,24 @@ func (scriptRenderer) FileExtension() string { return ".sql" }
 // fixture is an application and its database, as the two functions the
 // command line is given.
 type fixture struct {
-	dir     string // the migrations folder
-	path    migration.MigrationPath
-	live    liveTables
-	ledger  []migration.MigrationLedgerEntry
-	version string // the snapshot's, set by the last applied migration
-	tables  map[string]schema.Table
-	opened  int // calls to the BackendFunc
-	closed  int // calls to the backend's Close
-	prepErr error
-	openErr error
+	dir      string // the migrations folder
+	path     migration.MigrationPath
+	noFolder bool // no migrations folder: dir and path are unused
+	live     liveTables
+	ledger   []migration.MigrationLedgerEntry
+	version  string // the snapshot's, set by the last applied migration
+	tables   map[string]schema.Table
+	opened   int // calls to the BackendFunc
+	closed   int // calls to the backend's Close
+	prepErr  error
+	openErr  error
+}
+
+func (f *fixture) migration() migration.MigrationConfig {
+	if f.noFolder {
+		return migration.MigrationConfig{Path: migration.PathManaged, NoFolder: true}
+	}
+	return migration.MigrationConfig{FolderPath: f.dir, Path: f.path}
 }
 
 func (f *fixture) prepare() (*engine.PreparedApp, error) {
@@ -76,7 +84,7 @@ func (f *fixture) prepare() (*engine.PreparedApp, error) {
 		return nil, f.prepErr
 	}
 	return engine.Prepare(nil, engine.PrepareConfig{
-		Migration: migration.MigrationConfig{FolderPath: f.dir, Path: f.path},
+		Migration: f.migration(),
 		Schema:    declareNotes,
 	})
 }
@@ -468,6 +476,43 @@ func TestGenerateThenMigrateOnTheManagedPath(t *testing.T) {
 
 	if code, stdout, _ = f.run("migrate", "-confirm"); code != ExitOK || !strings.Contains(stdout, "Nothing to apply") {
 		t.Errorf("migrate again: exit code = %d, stdout = %q", code, stdout)
+	}
+}
+
+// Without a migrations folder, migrate alone does both steps. Nothing holds
+// the script but its output, and nothing is written to the working directory,
+// where a draft file that belongs to something else is left out of the report.
+func TestMigrateWithoutAFolder(t *testing.T) {
+	f := newFixture(t)
+	f.noFolder = true
+	dir := t.TempDir()
+	t.Chdir(dir)
+	draft := `{"entries":[{"id":"stray","options":["Yes"],"chosen":0}]}`
+	if err := os.WriteFile("draft.json", []byte(draft), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	code, stdout, stderr := f.run("generate", "-confirm")
+	if code != ExitFailure || !strings.Contains(stderr, "MigrationConfig.NoFolder is set") || !strings.Contains(stderr, "behemoth migrate") || f.opened != 0 {
+		t.Fatalf("generate: exit code = %d, stdout = %q, stderr = %q, database opened %d time(s); want a refusal that names migrate", code, stdout, stderr, f.opened)
+	}
+
+	for _, args := range [][]string{{"migrate"}, {"migrate", "-confirm"}} {
+		code, stdout, stderr = f.run(args...)
+		if code != ExitOK || !strings.Contains(stdout, "create table notes") || !strings.HasSuffix(stdout, "\nScript:\n\n-- script\n") {
+			t.Fatalf("%v: exit code = %d, stdout = %q, stderr = %q; want the operations, then the script", args, code, stdout, stderr)
+		}
+		if confirmed := len(args) == 2; (len(f.ledger) == 1) != confirmed {
+			t.Fatalf("%v: ledger = %v", args, f.ledger)
+		}
+	}
+	if code, stdout, stderr = f.run("migrate", "-confirm"); code != ExitOK || !strings.Contains(stdout, "Nothing to apply") || strings.Contains(stdout, "Script:") {
+		t.Errorf("migrate again: exit code = %d, stdout = %q, stderr = %q", code, stdout, stderr)
+	}
+
+	entries, err := os.ReadDir(dir)
+	if err != nil || len(entries) != 1 {
+		t.Errorf("the working directory holds %v, %v; want the stray draft alone", entries, err)
 	}
 }
 

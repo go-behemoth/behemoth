@@ -68,6 +68,9 @@ func TestPostgreSQLDriver(t *testing.T) {
 	t.Run("Pipeline", func(t *testing.T) {
 		migrationPipeline(t, db, postgresDialect, tm.DropAllTables)
 	})
+	t.Run("WithoutFolder", func(t *testing.T) {
+		migrationWithoutFolder(t, db, postgresDialect, tm.DropAllTables)
+	})
 }
 
 // TestMySQLDriver runs the database-agnostic suite, then the MySQL-specific
@@ -108,6 +111,9 @@ func TestMySQLDriver(t *testing.T) {
 
 	t.Run("Pipeline", func(t *testing.T) {
 		migrationPipeline(t, db, mysqlDialect, tm.DropAllTables)
+	})
+	t.Run("WithoutFolder", func(t *testing.T) {
+		migrationWithoutFolder(t, db, mysqlDialect, tm.DropAllTables)
 	})
 
 	t.Run("ScriptWentStale", func(t *testing.T) {

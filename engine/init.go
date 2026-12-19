@@ -127,6 +127,10 @@ func Prepare(plugins []core.Plugin, cfg PrepareConfig) (*PreparedApp, error) {
 	if err := migration.ValidateCustomMigrations(cfg.Migrations); err != nil {
 		return nil, err
 	}
+	migrationCfg := migration.NewMigrationConfig(cfg.Migration)
+	if err := migration.ValidateMigrationConfig(migrationCfg, cfg.Migrations); err != nil {
+		return nil, err
+	}
 
 	order, err := ResolvePluginOrder(plugins)
 	if err != nil {
@@ -199,7 +203,6 @@ func Prepare(plugins []core.Plugin, cfg PrepareConfig) (*PreparedApp, error) {
 
 	// The resolver is derived from the frozen registry, never authored
 	// separately, so it is complete before any adapter or driver exists.
-	migrationCfg := migration.NewMigrationConfig(cfg.Migration)
 	resolver := migration.NewSchemaResolver()
 	resolver.Freeze(migration.BuildSchemaResolverTable(schemaRegistry, migrationCfg))
 

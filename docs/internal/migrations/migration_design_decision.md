@@ -52,7 +52,7 @@ These two are the entry points for an application or the command line. They foll
 | | `PathGenerateOnly` | `PathManaged` |
 | --- | --- | --- |
 | `Generate` | `RunGenerateCLI`: compares with the live database | `RunManagedGenerate`: compares with the snapshot |
-| `Migrate` | configuration error: the application applies the files with its own tool | `RunManagedApply` |
+| `Migrate` | configuration error: the application applies the files with its own tool | `RunManagedApply`, or `migrateWithoutFolder` with `NoFolder` |
 | Needs from `Backend` | `Introspector`; `Renderer` for a script | `Introspector`, `Driver` and `DB`; `Renderer` likewise |
 
 `opts.Confirm` means the same on every cell: without it the call reports what it would do, with it `Generate` writes the file and `Migrate` applies it.
@@ -77,6 +77,8 @@ Both build what the paths share and the caller used to wire by hand: the `FilePr
 **Decision:** two. `RunManagedGenerate` writes and never touches the database. `RunManagedApply` applies or records and never writes a file. The rule that a migration is reviewed before it is applied is now structural: no single call does both. `Generate` also previews on the managed path now, as on the other: before, a managed run wrote its file without being asked to confirm.
 
 **Revisit if:** a one-shot mode for CI is wanted. It would be a third call that composes the two.
+
+`MigrationConfig.NoFolder` is the exception, for a deployment with nobody between the two steps. `Migrate` plans and applies in one run, and `Generate` is refused. See *The managed path without a folder* and [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md).
 
 ### Driver capabilities
 
@@ -1133,6 +1135,30 @@ Both commands start by reading the run state (`DetermineRunState`): whether the 
 `[Convention, important]` The script on this path is a rendering for review. `migrate` applies the operations in the `.json`. Running the script by hand leaves the ledger without the migration, and the next `migrate` applies it again.
 
 `[Convention]` The fourth row is a new database after its first `generate`: no ledger table exists yet because drivers create it with the first migration they record. `DetermineRunState` returns the ongoing state for it. Several files without a ledger are still refused: the tool never leaves that state behind. `[Known limitation]` A single file that was applied by hand, before the application moved to this path, is taken for unapplied too. Applying it fails in the database because its tables exist, and on a driver with full atomicity nothing is recorded.
+
+### The managed path without a folder
+
+`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first step is built, and this section describes it.
+
+With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`migration/without_folder.go`), which writes no file:
+
+1. `startingSnapshot` reads the ledger and the snapshot, and decides where the run starts (the table below).
+2. `RunIntrospectionFromSnapshotDiff` and `planNext` plan the difference between the snapshot and the declaration, as `generateNext` does with a folder. An open question stops the run.
+3. `renderMigrationDDL` renders the script into `RunResult.Script`. A failure stops the run, because no file shows the SQL.
+4. With `Confirm`, `Runner.Apply` applies the migration and records it.
+
+| Ledger rows | Snapshot | Declared tables that exist | `Migrate` |
+| --- | --- | --- | --- |
+| none | none | none | Plans everything from scratch, as `0001`. |
+| none | none | some | Error, `tables_without_ledger`, which names them. |
+| some | of the last one | any | Plans the next migration. |
+| any | missing, or of another migration | any | Error, `ledger_snapshot_mismatch`. |
+
+`[Convention, important]` The number is the snapshot's version plus one, and not the ledger's highest plus one. Two runs that planned from the same snapshot pick the same number, and the ledger's primary key refuses the second.
+
+`[Convention]` `ValidateMigrationConfig` refuses `NoFolder` with a `FolderPath`, with `PathGenerateOnly`, and with custom migrations. `Prepare`, `Generate`, and `Migrate` call it. `NewMigrationConfig` leaves `FolderPath` empty when `NoFolder` is set, where it otherwise becomes the working directory. The entry points that bring their own dependencies (`RunManagedGenerate`, `RunManagedApply`, `RunGenerateCLI`) refuse `NoFolder`, since each of them reads a folder.
+
+`[Known limitation]` A question can't be answered yet, so a change that raises one can't be applied on this path. Two runs at once do no harm, but the one that loses fails, and `tables_without_ledger` can also mean that another run is creating the tables. Both are later steps of the ADR.
 
 ### Path II: generate-only
 

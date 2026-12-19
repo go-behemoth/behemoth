@@ -61,7 +61,8 @@ type RunOptions struct {
 	// Presenter shows the questions planning raises and collects their
 	// answers. nil keeps them in the draft file at DraftPath, where a run
 	// with an open question stops. A PromptPresenter over that file asks
-	// them in a terminal. Only Generate raises questions.
+	// them in a terminal. Only Generate raises questions, and Migrate with
+	// MigrationConfig.NoFolder, which refuses a Presenter.
 	Presenter ResolutionPresenter
 }
 
@@ -89,10 +90,17 @@ func DraftPath(cfg MigrationConfig) string {
 // migration to cfg.FolderPath.
 //
 // Zero fields of cfg take the defaults of NewMigrationConfig. A
-// PreparedApp's Migration already has them.
+// PreparedApp's Migration already has them. With cfg.NoFolder set, Generate
+// returns a configuration error.
 func Generate(ctx context.Context, cfg MigrationConfig, declared Declared, backend Backend, opts RunOptions) (*RunResult, error) {
 	const op = "Migration.Generate"
 	cfg = NewMigrationConfig(cfg)
+	if err := ValidateMigrationConfig(cfg, declared.Custom); err != nil {
+		return nil, err
+	}
+	if cfg.NoFolder {
+		return nil, errs.NewConfigurationError(op, "MigrationConfig.NoFolder is set, so there is no folder to write a migration to: Migrate plans and applies in one run", nil)
+	}
 	generate, err := generateDeps(op, cfg, declared, backend, opts.Presenter)
 	if err != nil {
 		return nil, err
@@ -115,12 +123,24 @@ func Generate(ctx context.Context, cfg MigrationConfig, declared Declared, backe
 // Migrate applies the migration that Generate wrote and that is not applied
 // yet (RunManagedApply). Without opts.Confirm it reports which one that is.
 //
+// With cfg.NoFolder set, nothing is written beforehand. Migrate plans the
+// migration itself, from the snapshot in the database to declared, and
+// applies it in the same run. Without opts.Confirm the result holds that
+// migration and its script. The next confirmed run plans again, so it applies
+// something else when the database or declared has changed by then.
+//
 // It serves PathManaged alone. On PathGenerateOnly the application applies
 // the files with its own tool, and Migrate returns a configuration error
 // without reading the database.
 func Migrate(ctx context.Context, cfg MigrationConfig, declared Declared, backend Backend, opts RunOptions) (*RunResult, error) {
 	const op = "Migration.Migrate"
 	cfg = NewMigrationConfig(cfg)
+	if err := ValidateMigrationConfig(cfg, declared.Custom); err != nil {
+		return nil, err
+	}
+	if cfg.NoFolder {
+		return migrateWithoutFolder(ctx, op, cfg, declared, backend, opts)
+	}
 	if err := checkPath(op, cfg, PathManaged); err != nil {
 		return nil, err
 	}
@@ -159,9 +179,8 @@ func generateDeps(op string, cfg MigrationConfig, declared Declared, backend Bac
 // the backend's driver and adapter. One presenter serves the baseline and
 // the generation after it.
 func managedDeps(op string, cfg MigrationConfig, backend Backend, generate GenerateDeps, opts RunOptions) (MigrationDeps, error) {
-	if backend.Driver == nil || backend.DB == nil {
-		return MigrationDeps{}, errs.NewConfigurationError(op,
-			fmt.Sprintf("the %s path keeps a ledger, so it needs Backend.Driver and Backend.DB", PathManaged), nil)
+	if err := checkManagedBackend(op, backend); err != nil {
+		return MigrationDeps{}, err
 	}
 	runner := NewMigrationRunner(backend.DB, backend.Driver, cfg, opts.Telemetry)
 	generate.Runner = runner
@@ -174,11 +193,25 @@ func managedDeps(op string, cfg MigrationConfig, backend Backend, generate Gener
 	}, nil
 }
 
-// checkPath refuses an entry point called with another path's configuration.
+// checkManagedBackend refuses a backend without the two fields that only
+// PathManaged uses.
+func checkManagedBackend(op string, backend Backend) error {
+	if backend.Driver == nil || backend.DB == nil {
+		return errs.NewConfigurationError(op,
+			fmt.Sprintf("the %s path keeps a ledger, so it needs Backend.Driver and Backend.DB", PathManaged), nil)
+	}
+	return nil
+}
+
+// checkPath refuses an entry point called with another path's configuration,
+// or with NoFolder, which only Generate and Migrate know.
 // Each entry point reads only its own path's dependencies, so without the
 // check a mismatch ends in a nil dereference, or in a migration applied by
 // an application that asked for files only.
 func checkPath(op string, cfg MigrationConfig, want MigrationPath) error {
+	if cfg.NoFolder {
+		return errs.NewConfigurationError(op, "MigrationConfig.NoFolder is set and this entry point needs a migration folder: use Migrate", nil)
+	}
 	if cfg.Path == want {
 		return nil
 	}

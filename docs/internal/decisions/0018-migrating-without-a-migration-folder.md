@@ -98,7 +98,7 @@ type RunResult struct {
 }
 ```
 
-**Running.** `Migrate` plans from the snapshot. Without `Confirm` it returns the migration and its script, and changes nothing. With `Confirm` it plans again and applies the result. `Generate` returns a configuration error, since it has nowhere to write. So does `Prepare` for `NoFolder` with a `FolderPath`, with `PathGenerateOnly`, or with a custom migration.
+**Running.** `Migrate` plans from the snapshot. Without `Confirm` it returns the migration and its script, and changes nothing. With `Confirm` it plans again and applies the result. `Generate` returns a configuration error, since it has nowhere to write. So does `Prepare` for `NoFolder` with a `FolderPath`, with `PathGenerateOnly`, or with a custom migration. So does `Migrate` with a `RunOptions.Presenter`: a presenter keeps its answers in a draft file for a later run.
 
 **What the database holds** decides where a run starts:
 
@@ -110,6 +110,8 @@ type RunResult struct {
 | rows, and a snapshot that is missing or of another migration | any | refuses: the two disagree |
 
 **Numbering and two runs at once.** The new migration's number is the snapshot's version plus one. Two runs that planned from the same snapshot pick the same number, and the ledger accepts it once. When applying fails, the run reads the snapshot again. If its version has moved, another run was faster, and this run plans again. It then finds nothing to do, or only what its own declaration adds. If the version hasn't moved, the run returns the error.
+
+Another run can also finish, or be halfway, while this one is still working out where to start. It then sees a ledger and a snapshot that disagree for a moment. On MySQL, it can also see new tables with no ledger row yet, which looks like a run that stopped partway. Before it refuses for either reason, the run has to make sure that no other one holds the migration lock.
 
 **Questions.** An open question stops the run, as today, and the result lists it with its options. `Answers` settles one run, and an answer to a question that the run doesn't raise is an error. `Leave` is for answers that a configuration file keeps. It can only leave things as they are, and an ID that the run doesn't raise is ignored.
 
@@ -150,7 +152,7 @@ The number follows the snapshot and isn't read from the ledger. A run that plann
 - **Follow-up work:** in this order:
   1. `NoFolder`, the state table, the script in the result, and the refusals.
   2. `Answers`, `Leave`, and `Undeclared`.
-  3. Planning again when another run was faster.
+  3. Planning again when another run was faster, and waiting for a run that is still applying before the refusals of the state table.
   4. The check at start.
   5. Docs: `migration_design_decision.md`, `cli.md`, and the API docs.
 

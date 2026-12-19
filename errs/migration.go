@@ -36,6 +36,11 @@ const (
 	CodeMigrationUnappliedNoLedger = "unapplied_migrations_no_ledger"
 	// A ledger table exists but the migration folder is empty.
 	CodeMigrationLedgerWithoutFiles = "ledger_without_files"
+	// The ledger is empty but declared tables exist, and without a migration
+	// folder no baseline can record them.
+	CodeMigrationTablesWithoutLedger = "tables_without_ledger"
+	// The ledger's last migration is not the one the snapshot is of.
+	CodeMigrationLedgerSnapshotMismatch = "ledger_snapshot_mismatch"
 	// More than one migration is pending where at most one is expected.
 	CodeMigrationMultipleUnapplied = "multiple_unapplied_migrations"
 	// A baseline awaiting confirmation no longer has any live table behind it.

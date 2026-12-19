@@ -21,9 +21,10 @@ type Config struct {
 // NewMigrationConfig fills defaults for any zero-valued field — this is the
 // "populated at init" step. FolderPath defaults to the current working
 // directory rather than a nested subfolder, since a fresh project shouldn't
-// need to create structure just to run its first generate.
+// need to create structure just to run its first generate. With NoFolder set,
+// an empty FolderPath stays empty.
 func NewMigrationConfig(cfg MigrationConfig) MigrationConfig {
-	if cfg.FolderPath == "" {
+	if cfg.FolderPath == "" && !cfg.NoFolder {
 		cfg.FolderPath = "."
 	}
 	if cfg.TableName == "" {

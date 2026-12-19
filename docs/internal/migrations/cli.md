@@ -197,6 +197,8 @@ An error on stderr holds no part of the secret, and a failed read prints nothing
 
 **Decision:** the third. It needed the managed path's single entry point split in `core` (see the design document, *Generating and applying are separate entry points on the managed path*). `migrate` refuses `PathGenerateOnly` before the database is opened: such an application applies the files with its own tool.
 
+For an application with `MigrationConfig.NoFolder`, the roles change: `generate` refuses to run before the database is opened, and `migrate` plans and applies ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)). `report` then prints `RunResult.Script`, which no file holds, and doesn't look for a draft.
+
 ## `Backend` is a struct, and its constructor sets `Close`
 
 **Context:** a command opens a connection through the application's `BackendFunc` and has to release it.

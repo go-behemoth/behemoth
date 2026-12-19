@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -17,6 +18,8 @@ import (
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/migration"
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
+	"github.com/go-behemoth/behemoth/plugins/twofactor"
+	"github.com/go-behemoth/behemoth/plugins/username"
 	"github.com/go-behemoth/behemoth/schema"
 	"github.com/go-behemoth/behemoth/storage/adapters/mysql"
 	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
@@ -196,8 +199,13 @@ var pinned = schema.Column{Name: "pinned", Type: schema.ColTypeBoolean, Default:
 // so every core table is declared, and notes.
 func prepareNotesApp(t *testing.T, dir string, path migration.MigrationPath, notes schema.Table) *engine.PreparedApp {
 	t.Helper()
-	app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{
-		Migration: migration.MigrationConfig{FolderPath: dir, Path: path},
+	return prepareApp(t, migration.MigrationConfig{FolderPath: dir, Path: path}, notes, emailpassword.New(emailpassword.Options{}))
+}
+
+func prepareApp(t *testing.T, cfg migration.MigrationConfig, notes schema.Table, plugins ...core.Plugin) *engine.PreparedApp {
+	t.Helper()
+	app, err := engine.Prepare(plugins, engine.PrepareConfig{
+		Migration: cfg,
 		Schema:    func(reg schema.Registry) error { return reg.Declare(tableModel{name: notes.Name}, notes) },
 	})
 	require.NoError(t, err)
@@ -210,7 +218,7 @@ func prepareNotesApp(t *testing.T, dir string, path migration.MigrationPath, not
 func requireLiveMatches(t *testing.T, ctx context.Context, app *engine.PreparedApp, backend migration.Backend) {
 	t.Helper()
 	cfg := app.Migration
-	cfg.Path = migration.PathGenerateOnly
+	cfg.Path, cfg.NoFolder = migration.PathGenerateOnly, false
 	cfg.FolderPath = t.TempDir()
 	res, err := migration.Generate(ctx, cfg, app.Declared(), backend, migration.RunOptions{})
 	require.NoError(t, err)
@@ -373,6 +381,115 @@ func migrationPipeline(t *testing.T, db *sql.DB, d backendDialect, dropAll func(
 		require.Equal(t, cli.ExitOK, code, "stdout: %s\nstderr: %s", stdout, stderr)
 		assert.Contains(t, stdout, "No schema changes detected.")
 	})
+}
+
+// migrationWithoutFolder runs the managed path without a migrations folder
+// over every table core declares, and one of the application's own.
+func migrationWithoutFolder(t *testing.T, db *sql.DB, d backendDialect, dropAll func(context.Context) error) {
+	ctx := context.Background()
+	noFolder := migration.MigrationConfig{Path: migration.PathManaged, NoFolder: true}
+	migrate := func(t *testing.T, app *engine.PreparedApp, confirm bool) (*migration.RunResult, error) {
+		t.Helper()
+		return migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: confirm})
+	}
+	requireStatus := func(t *testing.T, app *engine.PreparedApp, want migration.RunStatus) *migration.RunResult {
+		t.Helper()
+		res, err := migrate(t, app, true)
+		require.NoError(t, err)
+		require.Equal(t, want, res.Status, "%s\noperations: %s", res.Message, operations(res.Migration))
+		return res
+	}
+
+	t.Run("EmptyDatabaseThenAnAddedPlugin", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		password := emailpassword.New(emailpassword.Options{})
+		app := prepareApp(t, noFolder, notesTable(64), password)
+
+		// The script is the SQL that the confirmed run executes.
+		res, err := migrate(t, app, false)
+		require.NoError(t, err)
+		require.Equal(t, migration.StatusAwaitingConfirmation, res.Status)
+		assert.Contains(t, res.Script, "CREATE TABLE "+d.quote("notes"))
+		exists, err := ownBackend(d, db, app.Resolver).Introspector.TableExists(ctx, "notes")
+		require.NoError(t, err)
+		require.False(t, exists, "a run without Confirm created a table")
+
+		require.Equal(t, "0001", requireStatus(t, app, migration.StatusApplied).Migration.ID)
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		requireStatus(t, app, migration.StatusNoChanges)
+
+		// A plugin that adds columns to users, and one that adds tables.
+		app = prepareApp(t, noFolder, notesTable(64, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}))
+		res = requireStatus(t, app, migration.StatusApplied)
+		require.Equal(t, "0002", res.Migration.ID)
+		assert.Contains(t, res.Script, d.quote("display_username"))
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		requireStatus(t, app, migration.StatusNoChanges)
+
+		// A change that can lose data has no answer.
+		app = prepareApp(t, noFolder, notesTable(32, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}))
+		_, err = migrate(t, app, true)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationUnresolvedIssues), "%v", err)
+		requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 64)
+	})
+
+	t.Run("AfterAFolder", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		folder := prepareNotesApp(t, filepath.Join(t.TempDir(), "migrations"), migration.PathManaged, notesTable(64))
+		for _, run := range []func(context.Context, migration.MigrationConfig, migration.Declared, migration.Backend, migration.RunOptions) (*migration.RunResult, error){
+			migration.Generate, migration.Migrate,
+		} {
+			_, err := run(ctx, folder.Migration, folder.Declared(), ownBackend(d, db, folder.Resolver), migration.RunOptions{Confirm: true})
+			require.NoError(t, err)
+		}
+
+		requireStatus(t, prepareApp(t, noFolder, notesTable(64), emailpassword.New(emailpassword.Options{})), migration.StatusNoChanges)
+		app := prepareApp(t, noFolder, notesTable(64, pinned), emailpassword.New(emailpassword.Options{}))
+		require.Equal(t, "0002", requireStatus(t, app, migration.StatusApplied).Migration.ID)
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+	})
+
+	t.Run("TablesOfAnotherTool", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		own := prepareNotesApp(t, filepath.Join(t.TempDir(), "own"), migration.PathGenerateOnly, notesTable(64))
+		res, err := migration.Generate(ctx, own.Migration, own.Declared(), ownBackend(d, db, own.Resolver), migration.RunOptions{Confirm: true})
+		require.NoError(t, err)
+		require.NoError(t, d.apply(ctx, db, scriptOf(t, own.Migration, res.Migration)))
+
+		_, err = migrate(t, prepareApp(t, noFolder, notesTable(64), emailpassword.New(emailpassword.Options{})), true)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationTablesWithoutLedger), "%v", err)
+	})
+
+	// The last operation of the first migration fails. With transactional DDL,
+	// nothing of it is left and the next run starts over. Without, its
+	// tables are left, and the next run names them and changes nothing.
+	t.Run("StoppedPartway", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		app := prepareApp(t, noFolder, notesTable(64), emailpassword.New(emailpassword.Options{}))
+		failing := ownBackend(d, db, app.Resolver)
+		failing.Driver = failingLastStep{failing.Driver}
+		_, err := migration.Migrate(ctx, app.Migration, app.Declared(), failing, migration.RunOptions{Confirm: true})
+		require.True(t, errs.IsCode(err, errs.CodeMigrationApplyFailed), "%v", err)
+
+		if failing.Driver.AtomicityLevel() == migration.AtomicityFull {
+			requireStatus(t, app, migration.StatusApplied)
+			requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+			return
+		}
+		_, err = migrate(t, app, true)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationTablesWithoutLedger), "%v", err)
+		assert.Contains(t, err.Error(), "users")
+	})
+}
+
+// failingLastStep adds an operation that the database refuses to the end of
+// each migration it applies: a column on a table that doesn't exist.
+type failingLastStep struct{ migration.SchemaDriver }
+
+func (d failingLastStep) ApplyMigration(ctx context.Context, req migration.MigrationRequest) error {
+	req.Migration.Up = append(slices.Clone(req.Migration.Up),
+		addColumnOp("no_such_table", schema.Column{Name: "extra", Type: schema.ColTypeString, Length: 8, Nullable: true}))
+	return d.SchemaDriver.ApplyMigration(ctx, req)
 }
 
 // mysqlScriptWentStale: the MySQL driver reads the live schema to render an

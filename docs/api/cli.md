@@ -261,6 +261,36 @@ If your database already holds some of the declared tables when you start, the f
 
 On the default path, `migrate` fails with an error that names the path. There you apply the files with your own tool.
 
+### Migrate without a migrations folder
+
+**Experimental.** Without a folder, a change that raises a question can't be answered yet, so `migrate` can't apply it.
+
+If nobody can run `generate` and commit its files before a deployment, let `migrate` do both steps. Set `NoFolder`, and leave `FolderPath` out:
+
+```go
+Migration: migration.MigrationConfig{Path: migration.PathManaged, NoFolder: true},
+```
+
+Behemoth then keeps its history in the database alone:
+
+```bash
+behemoth migrate             # show the next migration and its SQL, and change nothing
+behemoth migrate -confirm    # plan it again, and apply it
+```
+
+One run sets up an empty database, or brings an older one up to date, however many changes lie between. `generate` fails, since it has nowhere to write.
+
+Know these limits before you choose it:
+
+- **The SQL isn't kept.** `migrate` prints the SQL it runs. Keep that output if you need a record of it.
+- **The preview isn't pinned.** If your declarations or the database change after you read the output of `migrate`, `migrate -confirm` runs other SQL.
+- **Questions stop the run.** A change that can lose data, such as a shorter column, stops `migrate` before it changes anything.
+- **No custom migrations.** `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
+- **No existing tables.** If the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
+- **A first run that stops partway on MySQL needs a repair.** MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
+- **One run at a time.** When two runs start together, one applies the migration, and the other fails without changing anything. Run it again once the first is done.
+- **No way back to a folder.** You can move a database from a folder to `NoFolder`. A folder can't take over again, since it lacks the migrations that ran without it.
+
 ## `secret generate`
 
 `secret generate` prints a new master secret: 32 random bytes from Go's `crypto/rand`, as 64 hex characters on one line. It calls none of your code, so it needs none of the setup above:

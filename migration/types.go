@@ -215,6 +215,16 @@ type MigrationConfig struct {
 	FolderPath string // where generated migration files are written/read from
 	TableName  string // For PathManaged only base name for the ledger table; snapshot table is derived from it
 	Path       MigrationPath
+
+	// NoFolder keeps no migration files. Migrate then plans the next
+	// migration from the snapshot in the database and applies it in the same
+	// run, and Generate returns a configuration error. It is for an
+	// application that is deployed without a developer between the two
+	// steps.
+	//
+	// It needs PathManaged, an empty FolderPath, and no custom migrations
+	// (ValidateMigrationConfig). See ADR-0018.
+	NoFolder bool
 }
 
 // snapshotTableName derives the second table PathManaged needs from the

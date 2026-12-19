@@ -35,6 +35,12 @@ type RunResult struct {
 	Status    RunStatus
 	Migration *Migration
 	Message   string // CLI-ready human text; not meant to be parsed
+
+	// Script is Migration as the database's own script, such as SQL. Only a
+	// run with MigrationConfig.NoFolder sets it: on the other runs the script
+	// is a file next to the migration's. It is empty when the Backend has no
+	// Renderer.
+	Script string
 }
 
 // The managed path (Path I) has two entry points, one per thing a developer

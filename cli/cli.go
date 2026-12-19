@@ -19,7 +19,9 @@
 // The migration commands follow what a developer does. generate writes the
 // next migration and never changes the database, on either path. migrate
 // applies what generate wrote, on PathManaged, and refuses an application
-// that applies its migrations with its own tool.
+// that applies its migrations with its own tool. An application without a
+// migrations folder (migration.MigrationConfig.NoFolder) uses migrate alone,
+// which plans the migration, prints its script, and applies it with -confirm.
 //
 // Some differences have more than one answer, such as a column that becomes
 // shorter. generate asks them in a terminal and saves each answer to the
@@ -147,9 +149,10 @@ type command struct {
 	confirm string // help text of -confirm
 	asks    bool   // it can raise questions, so it takes -no-input and -answer
 
-	// refuse returns why the command does not apply to an application on
-	// path, or "". It is asked before the database is opened.
-	refuse func(path migration.MigrationPath) string
+	// refuse returns why the command does not apply to an application with
+	// the migration settings cfg, or "". It is asked before the database is
+	// opened.
+	refuse func(cfg migration.MigrationConfig) string
 
 	run func(context.Context, migration.MigrationConfig, migration.Declared, migration.Backend, migration.RunOptions) (*migration.RunResult, error)
 }
@@ -161,19 +164,24 @@ func commands() []command {
 			summary: "Show the next migration. With -confirm, write it to the migrations folder.",
 			confirm: "write the migration to the migrations folder",
 			asks:    true,
-			refuse:  func(migration.MigrationPath) string { return "" },
-			run:     migration.Generate,
+			refuse: func(cfg migration.MigrationConfig) string {
+				if !cfg.NoFolder {
+					return ""
+				}
+				return fmt.Sprintf("MigrationConfig.NoFolder is set: this application has no migrations folder to write to. \"%s migrate\" shows the next migration, and applies it with -confirm", program)
+			},
+			run: migration.Generate,
 		},
 		{
 			name:    "migrate",
 			summary: "Show the migration that is waiting to be applied. With -confirm, apply it.",
 			confirm: "apply the migration to the database",
-			refuse: func(path migration.MigrationPath) string {
-				if path == migration.PathManaged {
+			refuse: func(cfg migration.MigrationConfig) string {
+				if cfg.Path == migration.PathManaged {
 					return ""
 				}
 				return fmt.Sprintf("MigrationConfig.Path is %q: this application applies its migrations with its own tool, from the files \"%s generate\" writes. Set the path to %q to have %s apply them",
-					path, program, migration.PathManaged, program)
+					cfg.Path, program, migration.PathManaged, program)
 			},
 			run: migration.Migrate,
 		},
@@ -234,7 +242,7 @@ func (cmd command) exec(ctx context.Context, args []string, stdin io.Reader, std
 		return fail(errors.New("the PrepareFunc returned no application"))
 	}
 	// Asked before the database is opened: the answer needs no connection.
-	if reason := cmd.refuse(app.Migration.Path); reason != "" {
+	if reason := cmd.refuse(app.Migration); reason != "" {
 		return fail(errors.New(reason))
 	}
 
@@ -394,7 +402,9 @@ func openQuestions(w io.Writer, name, draft string, noInput bool) bool {
 }
 
 // report prints a run's outcome: core's message, the operations of the
-// migration it concerns, and the answers it read from the draft.
+// migration it concerns, and the answers it read from the draft. For an
+// application without a migrations folder, it prints the migration's script
+// in place of the answers: no file holds the script, and there is no draft.
 func report(w io.Writer, cfg migration.MigrationConfig, res *migration.RunResult) {
 	fmt.Fprintln(w, res.Message)
 
@@ -403,6 +413,16 @@ func report(w io.Writer, cfg migration.MigrationConfig, res *migration.RunResult
 		for _, op := range m.Up {
 			fmt.Fprintf(w, "  %s\n", describe(op))
 		}
+	}
+
+	if cfg.NoFolder {
+		if res.Script != "" {
+			fmt.Fprintf(w, "\nScript:\n\n%s", res.Script)
+			if !strings.HasSuffix(res.Script, "\n") {
+				fmt.Fprintln(w)
+			}
+		}
+		return
 	}
 
 	// The answers decided what the migration holds. A "Leave as-is" keeps a
