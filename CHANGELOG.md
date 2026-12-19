@@ -51,6 +51,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Added
 
+- `errs.IsDeadlock`, which reports whether the database ended a statement to break a deadlock, and `errs.NewDeadlock` for an adapter of your own. The PostgreSQL, MySQL, SQL Server, GORM, and Bun adapters report a deadlock this way. A client still gets the code `database_error`. `adapters.Deadlock` and `adapters.SentinelDeadlock` classify one in an adapter.
 - `messaging.MailPoster` and `messaging.SMSPoster`, a `core.MailSender` and a `core.SMSSender` that need no code of yours. They post each message as JSON to a URL, where a service of yours writes and delivers it. The requests are signed in the Standard Webhooks format, so a receiver in another language can check them with that project's libraries. `messaging.PostOptions` can be a section of a configuration file, with the keys `url`, `secret`, and `timeout`. See [Post messages to a URL](docs/api/message-posting.md).
 - `webhook`, a package that signs requests in the Standard Webhooks format and checks them. `webhook.Poster` posts a signed JSON body, under every version its secret source holds. `webhook.Verify` checks a request in a receiver written in Go.
 - `behemoth secret generate -webhook`, which prints a secret that signs webhooks: `whsec_` and 32 random bytes in base64.

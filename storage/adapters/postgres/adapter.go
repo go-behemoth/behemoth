@@ -102,6 +102,8 @@ func (pg *PostgresAdapter) mapErrors(op, entity string, err error) error {
 		return adapters.Classify(op, entity, adapters.SentinelForeignKey, err)
 	case "42P01": // undefined_table
 		return adapters.Classify(op, entity, adapters.SentinelUndefinedTable, err)
+	case "40P01": // deadlock_detected
+		return adapters.Classify(op, entity, adapters.SentinelDeadlock, err)
 	default:
 		if len(code) == 5 && code[:2] == "23" { // class 23: any other integrity constraint (not_null, check, exclusion)
 			return adapters.Classify(op, entity, adapters.SentinelConstraintViolation, err)

@@ -128,6 +128,20 @@ func NewDatabaseError(op string, original error) error {
 	}
 }
 
+// NewDeadlock is the error of a statement the database ended to break a
+// deadlock. It is a database error like any other to a client, a log, and a
+// metric: the category, the code, and the messages are those of
+// [NewDatabaseError]. [IsDeadlock] tells it apart.
+func NewDeadlock(op string, original error) error {
+	return NewDatabaseError(op, &deadlock{original})
+}
+
+// deadlock marks the cause of a database error as a deadlock.
+type deadlock struct{ cause error }
+
+func (d *deadlock) Error() string { return d.cause.Error() }
+func (d *deadlock) Unwrap() error { return d.cause }
+
 func NewForeignKeyViolation(op, entity string, original error) error {
 	return &DomainError{
 		Category:        CategoryForeignKey,
@@ -239,6 +253,16 @@ func IsUndefinedTable(err error) bool { return IsCategory(err, CategoryUndefined
 // duplicate key error, or holds one, as the conflict the store returns for a
 // column declared unique does.
 func IsDuplicateKey(err error) bool { return duplicateKey(err) != nil }
+
+// IsDeadlock reports whether the database ended a statement to break a
+// deadlock: err is an error of [NewDeadlock], or holds one. The database
+// undid the statement, so running it again is safe. Inside a transaction it
+// is not: the database has ended or rolled back the whole transaction, and
+// only all of it can run again.
+func IsDeadlock(err error) bool {
+	_, ok := errors.AsType[*deadlock](err)
+	return ok
+}
 
 func IsValidationError(err error) bool { return IsCategory(err, CategoryValidation) }
 

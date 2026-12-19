@@ -529,6 +529,7 @@ func (ms *SQLServerAdapter) keys() adapters.KeyFinder {
 //	547         — foreign key, check constraint, or column default violation
 //	515 / 245   — cannot insert NULL / conversion failed (validation)
 //	208         — invalid object name (table not found — undefined_table)
+//	1205        — the statement was ended to break a deadlock
 //
 // sql.ErrNoRows is returned by QueryRowContext when no row is found,
 // and sql.ErrTxDone signals a completed or rolled-back transaction. A
@@ -549,6 +550,8 @@ func (ms *SQLServerAdapter) mapError(op, entity string, err error) error {
 		switch mssqlErr.Number {
 		case 208:
 			return adapters.Classify(op, entity, adapters.SentinelUndefinedTable, err)
+		case 1205:
+			return adapters.Classify(op, entity, adapters.SentinelDeadlock, err)
 		case 2627, 2601:
 			return ms.keys().DuplicateKey(op, entity, err)
 		case 547:

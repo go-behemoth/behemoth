@@ -108,6 +108,8 @@ func (my *MySQLAdapter) mapErrors(op, entity string, err error) error {
 		return adapters.Classify(op, entity, adapters.SentinelForeignKey, err)
 	case 1146: // ER_NO_SUCH_TABLE
 		return adapters.Classify(op, entity, adapters.SentinelUndefinedTable, err)
+	case 1213: // ER_LOCK_DEADLOCK
+		return adapters.Classify(op, entity, adapters.SentinelDeadlock, err)
 	case 1048, 3819: // ER_BAD_NULL_ERROR, ER_CHECK_CONSTRAINT_VIOLATED
 		return adapters.Classify(op, entity, adapters.SentinelConstraintViolation, err)
 	default:

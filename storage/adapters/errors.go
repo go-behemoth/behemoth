@@ -20,6 +20,7 @@ const (
 	SentinelTxDone
 	SentinelUndefinedTable
 	SentinelUnknown
+	SentinelDeadlock
 )
 
 // Classify is the one place "what kind of failure is this" gets decided.
@@ -37,6 +38,8 @@ func Classify(op, entity string, sentinel SentinelKind, cause error) error {
 		return errs.NewTransactionError(op, cause)
 	case SentinelUndefinedTable:
 		return errs.NewUndefinedTable(op, entity, cause)
+	case SentinelDeadlock:
+		return errs.NewDeadlock(op, cause)
 	default:
 		return errs.NewDatabaseError(op, cause)
 	}
@@ -89,6 +92,32 @@ func MissingTable(err error) bool {
 		}
 	}
 	return false
+}
+
+// Deadlock reports whether err says that the database ended a statement to
+// break a deadlock. Like MissingTable, it works without knowing the driver:
+// it reads the SQLSTATE (40P01 on PostgreSQL) or SQL Server's error number
+// (1205) where the driver exposes one, and otherwise the engine's own text
+// (MySQL's 1213, SQL Server). A lock that timed out is not a deadlock:
+// MySQL's error for that is also numbered 1205.
+func Deadlock(err error) bool {
+	if err == nil {
+		return false
+	}
+	var withState interface{ SQLState() string }
+	var withField interface{ Field(byte) string }
+	var withNumber interface{ SQLErrorNumber() int32 }
+	switch {
+	case errors.As(err, &withState):
+		return withState.SQLState() == "40P01" // deadlock_detected
+	case errors.As(err, &withField):
+		return withField.Field('C') == "40P01"
+	case errors.As(err, &withNumber):
+		return withNumber.SQLErrorNumber() == 1205
+	}
+	msg := err.Error()
+	return strings.Contains(msg, "Error 1213") || // MySQL ER_LOCK_DEADLOCK
+		strings.Contains(msg, "was deadlocked on") // SQL Server 1205
 }
 
 // ConstraintKind classifies a constraint violation without knowing the

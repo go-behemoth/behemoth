@@ -500,6 +500,9 @@ func (ba *BunAdapter) mapError(op, entity string, err error) error {
 	if adapters.MissingTable(err) {
 		return adapters.Classify(op, entity, adapters.SentinelUndefinedTable, err)
 	}
+	if adapters.Deadlock(err) {
+		return adapters.Classify(op, entity, adapters.SentinelDeadlock, err)
+	}
 	switch kind := adapters.ConstraintKind(err); kind {
 	case adapters.SentinelDuplicateKey:
 		return ba.keys().DuplicateKey(op, entity, err)

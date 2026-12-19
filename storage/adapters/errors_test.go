@@ -55,3 +55,30 @@ func TestMissingTable(t *testing.T) {
 		}
 	}
 }
+
+// Deadlock recognizes a deadlock by the SQLSTATE, by SQL Server's number, or
+// by the engine's text, through wrapping. A lock timeout is not one.
+func TestDeadlock(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{stateErr("40P01"), true},
+		{fmt.Errorf("query: %w", stateErr("40P01")), true},
+		{fieldErr("40P01"), true},
+		{numberErr(1205), true},
+		{errors.New("Error 1213 (40001): Deadlock found when trying to get lock; try restarting transaction"), true},
+		{errors.New("mssql: Transaction (Process ID 52) was deadlocked on lock resources with another process and has been chosen as the deadlock victim."), true},
+
+		{nil, false},
+		{stateErr("40001"), false}, // serialization_failure
+		{fieldErr("55P03"), false}, // lock_not_available
+		{numberErr(1222), false},   // lock request time out
+		{errors.New("Error 1205 (HY000): Lock wait timeout exceeded; try restarting transaction"), false},
+		{errors.New("database is locked"), false},
+	} {
+		if got := Deadlock(tc.err); got != tc.want {
+			t.Errorf("Deadlock(%v) = %v, want %v", tc.err, got, tc.want)
+		}
+	}
+}
