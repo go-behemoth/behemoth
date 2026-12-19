@@ -192,7 +192,44 @@ The table is on by default, and `Boot` fails with a configuration error when it 
 
 ## Remove old rows
 
-Some rows stay after they stop being of use: sessions that expired or were revoked, tokens that expired or were used, rate-limit windows that passed, expired one-time codes and reservations, and old audit events. Behemoth removes none of them by itself. Call `Store.Purge` from a scheduled job:
+Some rows stay after they stop being of use: sessions that expired or were revoked, tokens that expired or were used, rate-limit windows that passed, expired one-time codes and reservations, and old audit events. By default, Behemoth removes none of them.
+
+### Purge on a timer
+
+Set `BootConfig.Purge`, and the instance removes old rows at an interval, until `Instance.Close`:
+
+```go
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
+	Purge: engine.PurgeConfig{
+		Interval:        time.Hour,
+		KeepAuditEvents: 365 * 24 * time.Hour,
+	},
+	// ...
+})
+```
+
+| Field | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `Interval` | `interval` | none, no purges | The time between two purges. |
+| `KeepSessions` | `keep_sessions` | 30 days | How long a session's row stays after the session has expired. |
+| `KeepTokens` | `keep_tokens` | 7 days | How long a token's row stays after the token has expired, or after its use or revocation when it has no expiry. |
+| `KeepAuditEvents` | `keep_audit_events` | every event is kept | How long an audit event stays after it was recorded. |
+
+The timer behaves as follows:
+
+- **Every replica runs its own.** That is safe, and you don't have to choose one replica for it.
+- **The first purge comes in the second half of the first interval,** at a random time, so that replicas you start together rarely purge at the same moment. A process that runs for less than half an interval never purges. Choose an interval that is shorter than the time between your deployments.
+- **A purge that fails is logged at Warn,** as `purge of old rows failed; trying again at the next interval`, and the next one tries again.
+- **`Instance.Close` stops it.** It interrupts a purge that is running, and leaves the rest of its rows to the next one.
+- **`Boot` refuses a value that can't work**, with a configuration error: a negative duration, or a retention without `Interval`.
+
+If your tables have grown for a long time, run `Store.Purge` once at a quiet time before you turn the timer on. The first purge removes all of their old rows, each table's in one statement.
+
+To set it in a configuration file, see [Purge old rows](configuration-files.md#purge-old-rows).
+
+### Purge from your own schedule
+
+Without `BootConfig.Purge`, call `Store.Purge` from a scheduled job:
 
 ```go
 now := time.Now()
@@ -219,7 +256,7 @@ Each run removes the following:
 - **A zero cutoff leaves its table alone.** Without `AuditEventsBefore`, no audit event is removed. The last three tables take no cutoff, because an expired row there already acts as a missing one, and every run purges them.
 - **A cutoff later than now is taken as now.** A session or token that can still be used is never removed, and neither is a token with no expiry that was neither used nor revoked, such as an API key.
 - **The cutoff sets how long a client can tell why its token stopped working.** While its row exists, a revoked session's token is refused with `session_revoked` and an expired one's with `session_expired`. Once the row is removed, the token is refused with `session_invalid`. Tokens are reported as expired, revoked, or already used until their rows go, and as not found after. A revoked session or token keeps its expiry and is removed when that expiry is before the cutoff.
-- **It is safe to run from several processes at once.** Each purge deletes rows and nothing else, so a second run finds nothing to remove. Run it on a timer in every replica, or once from a job, such as a Kubernetes CronJob. On MySQL and SQL Server, two purges at the same moment can deadlock. The database then undoes the delete of one, and that purge runs its delete again, up to three times. Don't call a purge inside `Store.Transaction`: a deadlock there ends the whole transaction, and the purge returns the error.
+- **It is safe to run from several processes at once.** Each purge deletes rows and nothing else, so a second run finds nothing to remove. Run it in every replica, or once from a job, such as a Kubernetes CronJob. On MySQL and SQL Server, two purges at the same moment can deadlock. The database then undoes the delete of one, and that purge runs its delete again, up to three times. Don't call a purge inside `Store.Transaction`: a deadlock there ends the whole transaction, and the purge returns the error.
 - **A purge that fails does not stop the others.** The error joins the failures, and each one names its table.
 - **Rows kept in the key-value storage are not touched.** A token kind kept there, and rate-limit counters in Redis, expire in the storage.
 

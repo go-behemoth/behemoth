@@ -289,6 +289,12 @@ type BootConfig struct {
 	// checks no version, and the list changes nothing. Default empty.
 	AllowMissingSecretVersions []int
 
+	// Purge makes the instance delete old rows on a timer: ended sessions
+	// and tokens, passed rate-limit windows, expired codes and reservations,
+	// and, when asked, old audit events. Zero value = no timer; the
+	// application calls Store.Purge itself.
+	Purge PurgeConfig
+
 	// Audit says what the audit events behemoth records hold. Zero value =
 	// every event in full, the client's IP address and user agent included.
 	// Where events go is Telemetry's audit recorder.
@@ -471,6 +477,9 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	if err := cfg.Outbound.Validate(); err != nil {
 		return nil, errs.NewConfigurationError("Boot", err.Error(), err)
 	}
+	if err := cfg.Purge.Validate(); err != nil {
+		return nil, errs.NewConfigurationError("Boot", err.Error(), err)
+	}
 	if err := cfg.Router.Carrier.Validate(); err != nil {
 		return nil, errs.NewConfigurationError("Boot", err.Error(), err)
 	}
@@ -623,7 +632,8 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 
 	watchable := cryptoSuite.Watchable()
 	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, cfg, app.SkipSecretVersions, allowedMissing)
-	// Last, so that a Boot that fails has started no watch.
+	// The watch and the purges start last, so that a Boot that fails has
+	// started neither.
 	// A source that can't report new secrets doesn't get a new goroutine and
 	// its Watch would return immediately.
 	// The key manager logs a watch that stops, so its error is not needed here.
@@ -633,6 +643,14 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		go func() {
 			defer close(watchDone)
 			_ = cryptoSuite.Watch(runCtx)
+		}()
+	}
+	if cfg.Purge.Interval > 0 {
+		purgeDone := make(chan struct{})
+		inst.purgeDone = purgeDone
+		go func() {
+			defer close(purgeDone)
+			runPurges(runCtx, ac.Store, cfg.Purge, tel.Named("purge").Logger)
 		}()
 	}
 	return inst, nil
@@ -716,9 +734,10 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, r
 	log.Info(ctx, "behemoth booted", behemoth.M{
 		"plugins":        order,
 		"routes":         routes,
-		"routes_mounted": cfg.HTTP != nil, // false: built and checked, not served (a worker, a CLI)
-		"kv":             cfg.KV != nil,   // false: sessions and rate-limit counters use the database only
-		"secret_watch":   secretWatch,     // false: the secret source reports no new secrets; a rotation needs a restart
+		"routes_mounted": cfg.HTTP != nil,             // false: built and checked, not served (a worker, a CLI)
+		"kv":             cfg.KV != nil,               // false: sessions and rate-limit counters use the database only
+		"secret_watch":   secretWatch,                 // false: the secret source reports no new secrets; a rotation needs a restart
+		"purge_interval": cfg.Purge.Interval.String(), // 0s: the instance purges nothing by itself
 	})
 	if cfg.Router.ClientIPHeader != "" && len(cfg.Router.TrustedProxies) == 0 {
 		log.Warn(ctx, "RouterConfig.ClientIPHeader is set but TrustedProxies is empty; the header is ignored and every request is attributed to its direct peer",

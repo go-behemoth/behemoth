@@ -346,13 +346,35 @@ A section has these keys:
 
 `PostOptions.HTTPClient` has no key, since only code can set it. [Post messages to a URL](message-posting.md) covers the secret's form, the requests, and the service that receives them.
 
+## Purge old rows
+
+`engine.PurgeConfig` makes an instance remove expired sessions, tokens, and other old rows on a timer. A section of the file can set it:
+
+```yaml
+purge:
+  interval: 1h
+  keep_sessions: 720h
+  keep_tokens: 168h
+  keep_audit_events: 8760h
+```
+
+```go
+// file.Purge is the purge section, as your YAML, TOML, or JSON library read it.
+var purge engine.PurgeConfig
+if err := config.Decode(file.Purge, &purge); err != nil {
+	return err
+}
+```
+
+Pass `purge` to `engine.Boot` as `BootConfig.Purge`. Without an `interval`, the instance purges nothing. A duration has no unit for days: 30 days are `720h`. [Purge on a timer](core-tables.md#purge-on-a-timer) has the defaults and what each key means.
+
 ## Check a file without a database
 
 `BuildPlugins` and `engine.Prepare` need no database. To check a file before a deployment, call both. `BuildPlugins` checks the file. `Prepare` then checks the plugins together: it collects what they declare, such as tables, hook points, and rate-limit rules, and refuses a name that two plugins declare.
 
 `database.Config.Validate` checks the database section without connecting: an adapter and a DSN source are named, and no pool setting is negative. Whether an opener has the adapter's name, and whether the DSN can be read, show only in `database.Open`.
 
-`messaging.PostOptions.Validate` checks a mail or SMS section without a request: the URL is one a message may go to, a secret source is named, and the timeout is not negative.
+`messaging.PostOptions.Validate` checks a mail or SMS section without a request: the URL is one a message may go to, a secret source is named, and the timeout is not negative. `engine.PurgeConfig.Validate` checks a purge section the same way.
 
 ## Write a factory for your own plugin
 

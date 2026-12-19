@@ -143,8 +143,9 @@ func (s *Store) QueryAuditEvents(ctx context.Context, filter telemetry.AuditFilt
 }
 
 // PurgeAuditEvents deletes the events recorded before the given time. It is
-// the retention tool: behemoth never deletes audit events by itself, so the
-// application calls it from its own scheduled job.
+// the retention tool: behemoth deletes no audit event unless the application
+// asks for it, here, through Purge, or with engine.PurgeConfig's
+// KeepAuditEvents.
 func (s *Store) PurgeAuditEvents(ctx context.Context, before time.Time) error {
 	return s.purge(ctx, &models.AuditLog{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.AuditLogCreatedAt, Operator: clause.OpLessThan, Value: before.UTC()},

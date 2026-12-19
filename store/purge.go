@@ -41,9 +41,12 @@ type PurgeOptions struct {
 //
 // Purge only deletes rows, so it is safe to run from several processes at
 // once. Two of them can deadlock on MySQL and SQL Server. The database then
-// undoes the delete of one, and that purge runs its delete again. Inside a Transaction a deadlock
-// is returned, because it ends the whole transaction. Behemoth does not schedule it: the application runs it from its own
-// scheduler or from a job, such as a Kubernetes CronJob.
+// undoes the delete of one, and that purge runs its delete again. Inside a
+// Transaction a deadlock is returned, because it ends the whole transaction.
+//
+// engine.BootConfig.Purge runs it on a timer in every replica. Without that,
+// the application runs it from its own scheduler or from a job, such as a
+// Kubernetes CronJob.
 func (s *Store) Purge(ctx context.Context, opts PurgeOptions) error {
 	var failed []error
 	note := func(table string, err error) {

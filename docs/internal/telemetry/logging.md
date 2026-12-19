@@ -29,6 +29,7 @@ Each component takes a named logger once, at construction, so its lines carry a 
 | `DefaultTokenManager` | `token` | `log()`, on use | undecodable key-value entry (Warn) |
 | `DefaultKeyManager` | `crypto` | `NewDefaultKeyManager` | rotation applied, rotation rejected, watch stopped |
 | `PollingWatcher` | `crypto` | `Watch`, from the telemetry given to `NewPollingWatcher` | secret source load failed (Warn) |
+| `runPurges` | `purge` | `Boot`, when `BootConfig.Purge` has an interval | purge of old rows failed (Warn) |
 | `DefaultMigrationRunner`, managed path | `migration` | `NewMigrationRunner`, `warn` | atomicity warning, script render and write failures |
 | email/password plugin | `emailpassword` | `Plugin.Init` | sign-in failed, sign-out failed (Error) |
 | SQL adapters | `storage.sqlite`, `storage.postgres`, `storage.mysql`, `storage.sqlserver` | `adapters.LogQueries` | sql statement (Debug) |
@@ -154,6 +155,7 @@ One Info line, `behemoth booted`:
 | `routes_mounted` | false when `BootConfig.HTTP` is nil: the table was built and checked but is not served |
 | `kv` | false when `BootConfig.KV` is nil: sessions and rate-limit counters use the database only |
 | `secret_watch` | false when the secret source can't report new secrets: rotating a secret needs a restart |
+| `purge_interval` | the time between two purges; `0s` when `BootConfig.Purge` has no interval and the application schedules `Store.Purge` |
 
 One Warn line per configuration that is valid but probably a mistake, or that weakens a protection:
 

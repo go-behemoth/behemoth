@@ -19,7 +19,8 @@ The code it refers to lives in:
 - `webhook/`: the signature of those posts. `Poster` makes it, and `Verify` checks it
 - `storage/database/`: `Open`, which opens the database that a section of a configuration file names, through the `Opener` of a storage adapter module, such as `postgres.Opener`
 - `messaging/`: `DefaultMailer` and `DefaultSMS`, whose shared send queue (`sendqueue.go`) runs background workers
-- `store/rate_limits.go`, `store/audit.go`: the purges
+- `store/purge.go`: `Store.Purge`, which runs every purge once
+- `engine/purge.go`: `PurgeConfig` and the timer that runs `Store.Purge` in an instance
 
 The other guideline documents are [`http_contract.md`](http_contract.md), about what a client of the routes depends on, and [`transport_neutral_flows.md`](transport_neutral_flows.md), about flows and their wrappers.
 
@@ -32,7 +33,7 @@ In library mode the application is in the same process, and it does several jobs
 | builds plugins and options as Go values | values a file can carry |
 | registers hook handlers, writes and sends mail | calls to another process |
 | holds the secrets and hands them over | files and variables mounted by the platform |
-| schedules the purges and closes the instance `Boot` returns | its own start and stop, which the platform triggers |
+| closes the instance `Boot` returns, and may schedule the purges | its own start and stop, which the platform triggers |
 | is one process | several replicas, replaced one at a time during an upgrade |
 
 Two questions cover most small decisions. Could this be set up from a file? Would it still be right with three replicas, one of them killed at any moment?
@@ -106,22 +107,24 @@ A component keeps its state on the value its constructor returns. Two of them ca
 
 `Store.Purge(ctx, opts)` runs each of the store's purges once and returns. It can be run by a ticker, by an application's scheduler or by a Kubernetes CronJob, and from several replicas at once, since a second pass finds nothing to delete.
 
-A component that needs periodic work offers it this way, and leaves the schedule to whoever owns the process. A constructor that starts its own ticker runs once per replica, can't be turned off, and keeps running in tests.
+`BootConfig.Purge` adds a timer over that method for a process with nothing else to schedule it, such as a service. It starts only when an interval is set, every replica may run it, and `Instance.Close` stops it.
+
+A component that needs periodic work offers it this way: a method that runs once, and a timer in `Boot` that is off by default. The schedule stays with whoever owns the process. A constructor that starts its own ticker runs once per replica, can't be turned off, and keeps running in tests.
 
 ### What is started can be stopped
 
 A goroutine a component does start ends with a context or has a `Close`. `PollingWatcher.Watch` starts none: it blocks until its context is done, so its caller runs it in a goroutine and can wait for it. `DefaultMailer` and `DefaultSMS` start their workers with the first background send, and their `Close` waits for the queued messages.
 
-`Boot` owns the work it starts and returns it as an `engine.Instance`, whose `Close` stops all of it: the secret watch, and the mail and SMS queues. That work follows these rules:
+`Boot` owns the work it starts and returns it as an `engine.Instance`, whose `Close` stops all of it: the secret watch, the purges, and the mail and SMS queues. That work follows these rules:
 
 - It runs on a context of its own. The context given to `Boot` bounds `Boot` alone, so a deadline meant for the start does not stop the watch an hour later.
 - Only the instance stops it. Every plugin gets the `AuthContext`, so it has no `Close`, and neither have `core.Mailer` and `core.SMS`. One plugin could otherwise stop a queue that all of them send through.
-- Nothing starts that has nothing to do. `Boot` starts the secret watch only when the source can report new secrets (`crypto.Services.Watchable`).
+- Nothing starts that has nothing to do. `Boot` starts the secret watch only when the source can report new secrets (`crypto.Services.Watchable`), and the purges only when `BootConfig.Purge` has an interval.
 - A `Boot` that fails stops what it started before it returns.
 
 New background work that `Boot` starts joins the instance, so that one `Close` still stops everything. No plugin starts background work. A plugin that needs to is a design question: it would need a `Close` of its own, which the instance calls.
 
-`Close` waits until the work has stopped, or until its context ends. Its error names each part that did not finish, such as `mail queue: context deadline exceeded`, and nothing that had already stopped or had nothing to do, even when the context has already ended. An error from `Close` then means something was still running when it stopped waiting. For this, each part keeps a sign of being done that `Close` can check without blocking: the queue's count of pending messages, and the watch's `watchDone` channel. A `select` alone is not enough. Given a context that has ended and a goroutine that has not run yet, it almost always picks the context.
+`Close` waits until the work has stopped, or until its context ends. Its error names each part that did not finish, such as `mail queue: context deadline exceeded`, and nothing that had already stopped or had nothing to do, even when the context has already ended. An error from `Close` then means something was still running when it stopped waiting. For this, each part keeps a sign of being done that `Close` can check without blocking: the queue's count of pending messages, and the `watchDone` and `purgeDone` channels of the watch and the purges. A `select` alone is not enough. Given a context that has ended and a goroutine that has not run yet, it almost always picks the context.
 
 `Instance.Ready` reports whether the instance can serve: whether the database answers, and the key-value storage when there is one. It reads through `behemoth.Database` and `KeyValueStorage`, so an adapter needs no method of its own for it. It fails from the start of `Close`, so a load balancer stops sending requests while the work drains. Core gets no health route: the application, or the service, wires `Ready` to one ([Check readiness](../../api/routers.md#check-readiness)).
 

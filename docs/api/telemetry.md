@@ -102,7 +102,7 @@ The client receives only `{"error": "internal server error"}` and the `X-Request
 
 ### Boot summary
 
-When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), whether a key-value store is configured (`kv`), and whether `Boot` follows the secret source for new secrets (`secret_watch`). `secret_watch` is true for a source that reports new secrets, such as `secretsource.Dir`. It is false for one that can't, such as `secretsource.Env` or `crypto.StaticSecretSource`: rotating the secret then needs a restart. See [Secrets](secrets.md).
+When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), whether a key-value store is configured (`kv`), whether `Boot` follows the secret source for new secrets (`secret_watch`), and the time between two purges of old rows (`purge_interval`). `secret_watch` is true for a source that reports new secrets, such as `secretsource.Dir`. It is false for one that can't, such as `secretsource.Env` or `crypto.StaticSecretSource`: rotating the secret then needs a restart. See [Secrets](secrets.md). A `purge_interval` of `0s` means that the instance purges nothing by itself. See [Remove old rows](core-tables.md#remove-old-rows).
 
 It also writes a warning at every start for each configuration that works but is probably not what you meant. One is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored. A setting that weakens a protection gets a warning too, such as `RouterConfig.Carrier.CookieInsecure`.
 
@@ -307,7 +307,7 @@ Behemoth has no HTTP route for the audit log. Put `QueryAuditEvents` behind a ro
 
 `audit_log` is one of Behemoth's own tables and is created by your migrations like `users` and `sessions`. Because user changes write to it in their transaction, it has to exist before your application serves requests. After upgrading from a version without it, run your migrations first. The same holds for the table's `delegate_type` and `delegate_id` columns: generate and apply the migration that adds them before the new version writes events.
 
-Behemoth never deletes audit events by itself. Remove old ones from a scheduled job of your own, with the `AuditEventsBefore` cutoff of `Store.Purge` (see [Remove old rows](core-tables.md#remove-old-rows)) or on their own:
+Behemoth keeps every audit event unless you ask it to remove old ones. Set `KeepAuditEvents` in `BootConfig.Purge` ([Purge on a timer](core-tables.md#purge-on-a-timer)), or remove them from a scheduled job of your own, with the `AuditEventsBefore` cutoff of `Store.Purge` ([Purge from your own schedule](core-tables.md#purge-from-your-own-schedule)) or on their own:
 
 ```go
 err := ac.Store.PurgeAuditEvents(ctx, time.Now().AddDate(-1, 0, 0)) // keep one year
