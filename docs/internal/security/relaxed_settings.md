@@ -24,7 +24,7 @@ Each setting is off by default, so a configuration that leaves them all out keep
 
 Plain HTTP to `localhost` and the loopback addresses (127.0.0.0/8 and `::1`) needs no setting and gets no warning. Such a request stays on the machine that sends it. Two checks make this exception:
 
-- `outbound.CheckURL` refuses plain HTTP on every other host, for the URLs Behemoth fetches keys from or sends credentials to: a JWK set (`keysource.NewJWKSet`), and the issuer and endpoints of an OpenID Connect provider.
+- `outbound.CheckURL` refuses plain HTTP on every other host, for the URLs Behemoth fetches keys from or sends credentials to: a JWK set (`keysource.NewJWKSet`), the receiver of a signed webhook (`webhook.NewPoster`), and the issuer and endpoints of an OpenID Connect provider.
 - The warning about plain-HTTP trusted origins leaves out the origins on these hosts.
 
 ## Relaxed without a warning yet

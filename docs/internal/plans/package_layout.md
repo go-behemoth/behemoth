@@ -65,7 +65,7 @@ The table lists the packages in the order they may import each other. A package 
 | 4 | `telemetry` | the root package, `errs`, `identity` |
 | 5 | `schema`, `outbound`, `telemetry/telemetrytest`, `telemetry/adapters/otel` | earlier rows |
 | 6 | `models`, `crypto` | earlier rows |
-| 7 | `store`, `migration`, `keysource`, `secretsource`, `storage/adapters`, `storage/database` and the storage adapter modules | earlier rows. The storage adapter modules also import `storage/adapters`, the SQL ones `migration`, and those with an opener `storage/database`. `storage/database` imports `migration` for the migration backend of `Opened`. |
+| 7 | `store`, `migration`, `keysource`, `secretsource`, `storage/adapters`, `storage/database`, `webhook` and the storage adapter modules | earlier rows. The storage adapter modules also import `storage/adapters`, the SQL ones `migration`, and those with an opener `storage/database`. `storage/database` imports `migration` for the migration backend of `Opened`. |
 | 8 | `core` | earlier rows |
 | 9 | `core/hooks` | `core` and earlier rows |
 | 10 | `auth`, `dispatch`, `ratelimit`, `messaging` | rows 1 to 9 |
@@ -90,6 +90,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `migration` | the migration engine | `migration/core` |
 | `secretsource` | the secret sources that read mounted files and the environment: `Dir`, `Env`, `File`, and `Variable`, and `Decode`, which builds a `File` or a `Variable` from a key of a configuration file. See [ADR-0015](../decisions/0015-reading-secrets-from-files-or-the-environment.md). | new |
 | `storage/database` | `Open`, which opens a database chosen by name, as a configuration file names it, through the `Opener` that an adapter module exports, and `Config`, the file's section | new |
+| `webhook` | the signature of the requests Behemoth posts to another service: `Poster`, which posts a signed body, and `Verify`, which checks one on the receiving side. See [ADR-0017](../decisions/0017-posting-mail-and-sms-as-signed-webhooks.md). | new |
 | `core` | the plugin contracts, and the helpers plugins call over them. Until part 2, also the HTTP types and their implementations. | `types` |
 | `core/hooks` | the hook point constants and the `HookValue` keys | `types/hooks` |
 | `auth` | the session, token, and code managers, session tokens, and the token catalog. Later also the authenticator and `Access`. | `transport`, `types/init` |
@@ -243,7 +244,7 @@ Step 12 is two commits. The first makes the changes that can be made in place, s
 | --- | --- | --- |
 | 12a | In place: `HookContext.Request` goes, and a handler reads the request with `RequestFrom(hctx.Ctx)`. The token carrier leaves `AuthContext`: the router builds it from `RouterConfig.Carrier` and hands it to every handler as `RequestContext.TokenCarrier`. The route half of the rate limiter counts through `RateLimiter.CheckRule`, against the `RateLimitRule` each route rule declares under its name, and `CheckRouteLimit` goes. | Done |
 | 12b | The HTTP types and their implementations move from `core` to `httpapi`, as the tables above list, with the routes of core's own features: the session token route and the key set route. `Plugin.Routes` and `Plugin.Middlewares` move to the optional `httpapi.Plugin`, and a plugin returns its route rules from the optional `httpapi.RouteRulesPlugin` in place of `DeclareRouteRateLimitRule`, which `Prepare` declares with `httpapi.DeclareRouteRules`. The table from categories to HTTP statuses and `DefaultErrorMapper` leave `errs`. `core` exports `ParseOrigin` and `OriginOf` for the origin check. `layout_test.go` gets the row of `httpapi`, which, like a plugin, does not import row 10. | Done |
-| 13 | `TestNoServerSideHTTPBelowHTTPAPI`, next to the test of step 11, fails when a package of rows 1 to 10 uses the server side of `net/http`, such as `http.Request` or `http.ResponseWriter`. `outbound`, which sends requests to other services, may name `http.Request` for them. | Done |
+| 13 | `TestNoServerSideHTTPBelowHTTPAPI`, next to the test of step 11, fails when a package of rows 1 to 10 uses the server side of `net/http`, such as `http.Request` or `http.ResponseWriter`. `outbound` and `webhook`, which send requests to other services, may name `http.Request` for them. | Done |
 
 ## Decisions
 

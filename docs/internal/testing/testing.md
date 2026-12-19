@@ -77,7 +77,7 @@ Choices:
 
 ### Targets
 
-`scripts/coverage_targets.txt` gives each published package the share of its statements that the tests must run. Packages that decide who is signed in or hold keys have 90%: `crypto`, `keysource`, `auth`, `httpapi`, `identity`, `outbound`, the plugins, and the router adapters. Every other package has 80%. These follow the awesome-go requirement for a listing, 80% for a package in general, with the higher bar for the security-critical ones.
+`scripts/coverage_targets.txt` gives each published package the share of its statements that the tests must run. Packages that decide who is signed in or hold keys have 90%: `crypto`, `keysource`, `auth`, `httpapi`, `identity`, `outbound`, `webhook`, the plugins, and the router adapters. Every other package has 80%. These follow the awesome-go requirement for a listing, 80% for a package in general, with the higher bar for the security-critical ones.
 
 The check fails when a package is below its target, when a package has no target, and when a target names a package without statements. A new package therefore gets its target in the change that adds it, like a new module gets its line in `scripts/release.sh`. A target is not lowered to make a change pass: the change adds the tests.
 

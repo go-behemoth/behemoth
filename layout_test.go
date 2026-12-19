@@ -23,7 +23,7 @@ var layoutRows = [][]string{
 	{"telemetry"},
 	{"schema", "outbound", "telemetry/*"},
 	{"models", "crypto"},
-	{"store", "migration", "keysource", "secretsource", "storage/adapters", "storage/adapters/*", "storage/database"},
+	{"store", "migration", "keysource", "secretsource", "storage/adapters", "storage/adapters/*", "storage/database", "webhook"},
 	{"core"},
 	{"core/hooks"},
 	{"auth", "dispatch", "ratelimit", "messaging"},
@@ -222,7 +222,7 @@ var serverSideHTTP = []string{
 // clientRequests are the packages below httpapi that send requests to other
 // services, and so may name http.Request for the requests they build. They
 // name no other name of serverSideHTTP.
-var clientRequests = map[string]bool{"outbound": true}
+var clientRequests = map[string]bool{"outbound": true, "webhook": true}
 
 // TestNoServerSideHTTPBelowHTTPAPI checks the import rule of
 // docs/internal/guidelines/transport_neutral_flows.md: no package in a row

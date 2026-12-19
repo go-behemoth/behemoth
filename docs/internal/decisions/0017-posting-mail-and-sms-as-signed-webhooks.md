@@ -118,6 +118,7 @@ The URL:
 The check for receivers:
 
 - `webhook.Verify` takes the secret's versions, the three headers, the body as received, and the current time. It accepts the request when one signature matches under one version, compared in constant time, and the timestamp is within 5 minutes of the current time. The format names no tolerance, and 5 minutes is the common choice of its libraries.
+- It refuses an id that holds a dot. The dots separate the parts of the signed text, so with one in the id, the same text could be split into another id, timestamp, and body, and a piece of `metadata` could pass as a body of its own.
 - It doesn't remember ids. A receiver that has to refuse a replay within the 5 minutes keeps the ids it saw, as the format suggests.
 
 ## Rationale
