@@ -1,6 +1,6 @@
 # 0017. Post mail and SMS messages to a URL as Standard Webhooks
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-18
 - **Affects:** `webhook` (new), `messaging` (two senders), `internal/secretcmd` (`behemoth secret generate`), and later the hooks over the network of the standalone service
 
