@@ -1,0 +1,222 @@
+{
+  "magic_link": {
+    "type": "mail.magic_link",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "magic_link",
+      "to": "ada@example.com",
+      "url": "https://app.example.com/auth?token=t0ken-value",
+      "token": "t0ken-value",
+      "code": "",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {},
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "email_verification": {
+    "type": "mail.email_verification",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "email_verification",
+      "to": "ada@example.com",
+      "url": "https://app.example.com/auth?token=t0ken-value",
+      "token": "t0ken-value",
+      "code": "",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {},
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "password_reset": {
+    "type": "mail.password_reset",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "password_reset",
+      "to": "ada@example.com",
+      "url": "https://app.example.com/auth?token=t0ken-value",
+      "token": "t0ken-value",
+      "code": "",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {},
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "email_change": {
+    "type": "mail.email_change",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "email_change",
+      "to": "ada@new.example.com",
+      "url": "https://app.example.com/auth?token=t0ken-value",
+      "token": "t0ken-value",
+      "code": "",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {
+        "old_email": "ada@example.com",
+        "new_email": "ada@new.example.com"
+      },
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "email_change_notice": {
+    "type": "mail.email_change_notice",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "email_change_notice",
+      "to": "ada@example.com",
+      "url": "https://app.example.com/auth?token=t0ken-value",
+      "token": "t0ken-value",
+      "code": "",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {
+        "old_email": "ada@example.com",
+        "new_email": "ada@new.example.com"
+      },
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "password_changed": {
+    "type": "mail.password_changed",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "password_changed",
+      "to": "ada@example.com",
+      "url": "",
+      "token": "",
+      "code": "",
+      "expires_at": null,
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {},
+      "metadata": {}
+    }
+  },
+  "two_factor_setup": {
+    "type": "mail.two_factor_setup",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "two_factor_setup",
+      "to": "ada@example.com",
+      "url": "",
+      "token": "",
+      "code": "c0de-123456",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {},
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "two_factor_code": {
+    "type": "mail.two_factor_code",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "two_factor_code",
+      "to": "ada@example.com",
+      "url": "",
+      "token": "",
+      "code": "c0de-123456",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "data": {},
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  }
+}

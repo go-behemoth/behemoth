@@ -96,7 +96,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `auth` | the session, token, and code managers, session tokens, and the token catalog. Later also the authenticator and `Access`. | `transport`, `types/init` |
 | `dispatch` | the hook catalog, the hook registry, the dispatcher, the data hooks, and the audit event builder | `types/init` |
 | `ratelimit` | the rate limiter, its catalog, and the fixed window | `types/init`, `types/ratelimit` |
-| `messaging` | the mailer, the SMS sender, and their send queue | `types/init` |
+| `messaging` | the mailer, the SMS sender, and their send queue. `MailPoster` and `SMSPoster`, the senders that post each message to a URL. | `types/init` |
 | `httpapi` | the HTTP types, their implementations, and the routes of core's own features | `core`, `errs`, and `auth`, in part 2 |
 | `engine` | `Prepare`, `Boot`, their configuration, and core's own declarations. `BuildPlugins`, which builds plugins from a configuration file | `types/init` |
 

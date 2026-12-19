@@ -1,0 +1,122 @@
+{
+  "phone_verification": {
+    "type": "sms.phone_verification",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "phone_verification",
+      "to": "+14155550123",
+      "code": "c0de-123456",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "sign_in": {
+    "type": "sms.sign_in",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "sign_in",
+      "to": "+14155550123",
+      "code": "c0de-123456",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "password_reset": {
+    "type": "sms.password_reset",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "password_reset",
+      "to": "+14155550123",
+      "code": "c0de-123456",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "two_factor_setup": {
+    "type": "sms.two_factor_setup",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "two_factor_setup",
+      "to": "+14155550123",
+      "code": "c0de-123456",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  },
+  "two_factor_code": {
+    "type": "sms.two_factor_code",
+    "timestamp": "<now>",
+    "data": {
+      "kind": "two_factor_code",
+      "to": "+14155550123",
+      "code": "c0de-123456",
+      "expires_at": "2026-12-18T10:30:00Z",
+      "user": {
+        "id": "u-1",
+        "email": "ada@example.com",
+        "firstname": "Ada",
+        "lastname": "Lovelace",
+        "email_verified": true,
+        "image_url": "",
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z",
+        "username": "ada"
+      },
+      "metadata": {
+        "locale": "en"
+      }
+    }
+  }
+}

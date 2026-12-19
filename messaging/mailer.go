@@ -1,6 +1,9 @@
 // Package messaging sends the messages plugins produce: mail through the
 // application's MailSender, and text messages through its SMSSender, each
 // with a background queue for the sends a flow doesn't wait for.
+//
+// MailPoster and SMSPoster are senders that need no code from the
+// application: they post each message to a URL as signed JSON.
 package messaging
 
 import (
