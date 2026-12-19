@@ -163,3 +163,4 @@ Keep this list current, newest last.
 | [0015](0015-reading-secrets-from-files-or-the-environment.md) | Read secrets from mounted files or the environment | Accepted |
 | [0016](0016-retiring-a-version-of-the-master-secret.md) | Retire a version of the master secret once its owners have moved or dropped what depends on it | Proposed |
 | [0017](0017-posting-mail-and-sms-as-signed-webhooks.md) | Post mail and SMS messages to a URL as Standard Webhooks | Accepted |
+| [0018](0018-migrating-without-a-migration-folder.md) | Migrate a database without a migration folder | Proposed |
