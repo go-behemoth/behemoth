@@ -86,6 +86,9 @@ type RunOptions struct {
 	// the new one is added. It suits a configuration file. Only Migrate with
 	// MigrationConfig.NoFolder reads it.
 	//
+	// The result lists the columns that stay different from their declaration
+	// (RunResult.Left).
+	//
 	// An ID that a run doesn't raise is ignored. Answers comes first when
 	// both name a question. Two kinds of question need an answer in Answers:
 	//

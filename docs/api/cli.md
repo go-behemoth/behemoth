@@ -288,6 +288,8 @@ A change that can lose data, such as a shorter column, stops `migrate` before it
 behemoth migrate -confirm -answer 'alter_column_users_plan=Apply alter'
 ```
 
+With the answer `Leave as-is`, the column stays as it is, and `migrate` lists it in its output. The next run asks again.
+
 A column that nothing declares anymore, such as one of a plugin you removed, stays in the database with its data. `migrate` lists these columns on every run, and drops one when you ask for it:
 
 ```bash
@@ -299,6 +301,8 @@ One kind of undeclared column does stop the run: `NOT NULL`, with no default, an
 If you add a column with the same type and length as an undeclared one, `migrate` asks whether it's a rename. Besides the rename, you can drop the old column, or keep it and add the new one.
 
 If you call `migration.Migrate` from your own code, pass the same answers in `RunOptions.Answers`. `RunOptions.Leave` lists questions, by ID, that every run settles without losing data. You can keep that list in a configuration file.
+
+An ID in `Leave` names a column, so it also settles the question about a later change to that column. Read `RunResult.Left`, which lists the columns that differ from what you declare because they were left as they are. `migrate` prints the same list.
 
 To keep your application from starting before `migrate` has run, see [Check the database before your application starts](#check-the-database-before-your-application-starts).
 

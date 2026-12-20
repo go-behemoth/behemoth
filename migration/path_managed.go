@@ -57,9 +57,20 @@ type RunResult struct {
 	// it. The question is settled: the column stays until a run's
 	// RunOptions.Answers picks the option that drops it. Such a column is
 	// left behind by a plugin that is no longer used, for example.
-	//
-	// Only a run with MigrationConfig.NoFolder sets Questions and Undeclared.
 	Undeclared []Question
+
+	// Left is the question about each column that still differs from its
+	// declaration, because an answer or RunOptions.Leave left it as it is: a
+	// column that stays longer than the declared one, for example. Show them
+	// to the user. An ID in RunOptions.Leave also settles the question about
+	// a later change to the same column, and nothing else tells of it.
+	//
+	// Each run lists them again until the column changes. An answer in
+	// RunOptions.Answers changes it, and comes before RunOptions.Leave.
+	//
+	// Only a run with MigrationConfig.NoFolder sets Questions, Undeclared,
+	// and Left.
+	Left []Question
 }
 
 // The managed path (Path I) has two entry points, one per thing a developer

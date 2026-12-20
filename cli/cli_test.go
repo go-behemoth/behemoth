@@ -605,6 +605,15 @@ func TestMigrateWithoutAFolderAnswersQuestions(t *testing.T) {
 		}
 	}
 
+	// Left as it is, the column is named, and how to change it after all.
+	code, stdout, stderr = f.run("migrate", "-answer", "alter_column_notes_body=Leave as-is")
+	want := "\nThese columns differ from what is declared, and stay as they are:\n" +
+		"  alter_column_notes_body: Column \"body\"'s definition narrows (may reject or truncate existing data): null allowed -> not null.\n" +
+		"To change one, run migrate with an answer, such as -answer 'alter_column_notes_body=Apply alter'.\n"
+	if code != ExitOK || !strings.Contains(stdout, want) || !strings.Contains(stdout, "except for 1 column(s)") {
+		t.Errorf("left: exit code = %d, stdout = %q, stderr = %q; want %q in it", code, stdout, stderr, want)
+	}
+
 	code, stdout, stderr = f.run("migrate", "-confirm", "-answer", "alter_column_notes_body=Apply alter", "-answer", "drop_column_notes_rank=Drop column rank")
 	if code != ExitOK || len(f.ledger) != 2 {
 		t.Fatalf("answered: exit code = %d, stdout = %q, stderr = %q, ledger = %v", code, stdout, stderr, f.ledger)

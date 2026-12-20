@@ -1186,11 +1186,13 @@ When step 4 or 5 fails, the run reads the snapshot again. If its version has mov
 | --- | --- | --- |
 | Undeclared column, inserts work without it | stays, and is listed in `RunResult.Undeclared` | not needed |
 | Undeclared column that blocks inserts (`blocksInserts`) | the run stops | refused |
-| Narrowing change | the run stops | leaves the column as it is |
+| Narrowing change | the run stops | leaves the column as it is, and lists it in `RunResult.Left` |
 | Possible rename of one column | the run stops | keeps the old column and adds the new one, unless the old one blocks inserts |
 | Possible rename within a group | the run stops | refused, since the ID doesn't name the columns |
 
 `[Convention, important]` `Leave` never drops, renames, or narrows. Its values can live in a configuration file, where they outlast the change they were written for.
+
+`[Convention, important]` A run reports every declared column that it left different from its declaration (`leftColumns`). A question's ID names the column and not the change, so an ID in `Leave` also settles the next narrowing of the column. Without the list, nobody would learn of it.
 
 `[Convention]` A stopped run returns both an error, `unresolved_issues`, and a result with the status `open_questions` and the questions. Every other error of `Migrate` has no result.
 

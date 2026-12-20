@@ -260,6 +260,66 @@ func TestNoFolderQuestions(t *testing.T) {
 	}
 }
 
+// A column that was left as it is differs from its declaration, so each run
+// names it, until an answer changes it. The ID in Leave also settles a later
+// change to the column, which only this list shows.
+func TestNoFolderListsWhatItLeft(t *testing.T) {
+	const alterNickname, alterEmail = "alter_column_users_nickname", "alter_column_users_email"
+	length := func(table schema.Table, column string, n int) schema.Table {
+		table.Columns = slices.Clone(table.Columns)
+		i := slices.IndexFunc(table.Columns, func(c schema.Column) bool { return c.Name == column })
+		table.Columns[i].Length = n
+		return table
+	}
+	users := withColumns(runUsers, nickname)
+	badge := schema.Column{Name: "badge", Type: schema.ColTypeInteger, Nullable: true}
+	both := RunOptions{Confirm: true, Leave: []string{alterNickname, alterEmail}}
+
+	r := newNoFolderRun(t, newMemoryDatabase(), length(length(users, "nickname", 32), "email", 100), planAuthors)
+	r.before(withColumns(users, badge))
+
+	// The run has a table to create, with and without Confirm.
+	for _, confirm := range []bool{false, true} {
+		opts := both
+		opts.Confirm = confirm
+		res, err := Migrate(context.Background(), r.cfg, r.declared, r.db.backend(), opts)
+		if err != nil || res.Migration == nil || slices.ContainsFunc(res.Migration.Up, func(op SchemaOperation) bool { return op.Kind == OpAlterColumn }) || !slices.Equal(questionIDs(res.Left), []string{alterEmail, alterNickname}) {
+			t.Fatalf("confirm %v: result = %+v, err = %v; want a new table, and both columns left", confirm, res, err)
+		}
+		// A column that nothing declares is in its own list.
+		if !slices.Equal(questionIDs(res.Undeclared), []string{"drop_column_users_badge"}) {
+			t.Errorf("confirm %v: undeclared = %v", confirm, questionIDs(res.Undeclared))
+		}
+		q := res.Left[1]
+		if q.Open() || q.Options[*q.Chosen] != "Leave as-is" || !strings.Contains(q.Description, "length 64 -> 32") {
+			t.Errorf("confirm %v: question = %+v; want its answer and the change", confirm, q)
+		}
+	}
+
+	// Nothing else is left to do, and the message doesn't claim a match.
+	res, err := r.migrateWith(both)
+	if err != nil || res.Status != StatusNoChanges || len(res.Left) != 2 || !strings.Contains(res.Message, "except for 2 column(s) left as they are") {
+		t.Errorf("again: result = %+v, err = %v; want both columns named", res, err)
+	}
+
+	// A later release shortens the column further, and the old ID covers it.
+	r.declared = Declared{Schemas: declaredRegistry(t, length(users, "nickname", 16), planAuthors)}
+	res, err = r.migrateWith(both)
+	if err != nil || !slices.Equal(questionIDs(res.Left), []string{alterNickname}) || !strings.Contains(res.Left[0].Description, "length 64 -> 16") {
+		t.Errorf("a later change: result = %+v, err = %v; want the new length named", res, err)
+	}
+
+	// An answer comes before Leave, and ends it.
+	res, err = r.migrateWith(RunOptions{Leave: both.Leave, Answers: map[string]string{alterNickname: "Apply alter"}})
+	if err != nil || res.Status != StatusApplied || len(res.Left) != 0 {
+		t.Errorf("answered: result = %+v, err = %v; want the column altered", res, err)
+	}
+	res, err = r.migrateWith(both)
+	if err != nil || res.Status != StatusNoChanges || len(res.Left) != 0 || strings.Contains(res.Message, "except") {
+		t.Errorf("after it: result = %+v, err = %v; want nothing left", res, err)
+	}
+}
+
 // The questions come in the order of their IDs, whatever the order of the
 // tables.
 func TestNoFolderListsQuestionsInOrder(t *testing.T) {
@@ -348,7 +408,7 @@ func TestNoFolderKeepsUndeclaredColumns(t *testing.T) {
 		// Both kinds can be answered, and neither way is taken for granted.
 		r := setup()
 		res, err := r.migrateWith(RunOptions{Answers: map[string]string{id: "Leave as-is"}})
-		if err != nil || res.Status != StatusApplied || !slices.Equal(questionIDs(res.Undeclared), []string{id}) || columnNames(r.db.live["users"]) != "id email badge" {
+		if err != nil || res.Status != StatusApplied || !slices.Equal(questionIDs(res.Undeclared), []string{id}) || len(res.Left) != 0 || columnNames(r.db.live["users"]) != "id email badge" {
 			t.Errorf("%s, left: result = %+v, err = %v", name, res, err)
 		}
 		r = setup()
@@ -423,6 +483,9 @@ func TestNoFolderRenameQuestion(t *testing.T) {
 		slices.Sort(want)
 		if !slices.Equal(got, want) || !slices.Equal(questionIDs(res.Undeclared), append([]string{}, tc.left...)) {
 			t.Errorf("%s: columns = %v, undeclared = %v; want %v, %v", name, got, questionIDs(res.Undeclared), want, tc.left)
+		}
+		if len(res.Left) != 0 {
+			t.Errorf("%s: left = %v, want none: the declared column exists", name, questionIDs(res.Left))
 		}
 		if res, err := r.migrateWith(RunOptions{}); err != nil || res.Status != StatusNoChanges {
 			t.Errorf("%s, again: result = %+v, err = %v; want no changes", name, res, err)

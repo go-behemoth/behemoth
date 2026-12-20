@@ -200,7 +200,7 @@ An error on stderr holds no part of the secret, and a failed read prints nothing
 
 **Decision:** the third. It needed the managed path's single entry point split in `core` (see the design document, *Generating and applying are separate entry points on the managed path*). `migrate` refuses `PathGenerateOnly` before the database is opened: such an application applies the files with its own tool.
 
-For an application with `MigrationConfig.NoFolder`, the roles change: `generate` refuses to run before the database is opened, and `migrate` plans and applies ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)). `report` then prints `RunResult.Script`, which no file holds, and the columns of `RunResult.Undeclared`, and doesn't look for a draft. `migrate` takes `-answer` for such an application, as `RunOptions.Answers`, and asks nothing in a terminal: `PromptPresenter` saves its answers to a draft. With a folder it refuses `-answer`, since `generate` raises the questions there.
+For an application with `MigrationConfig.NoFolder`, the roles change: `generate` refuses to run before the database is opened, and `migrate` plans and applies ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)). `report` then prints `RunResult.Script`, which no file holds, the columns of `RunResult.Left` and `RunResult.Undeclared`, and doesn't look for a draft. `migrate` takes `-answer` for such an application, as `RunOptions.Answers`, and asks nothing in a terminal: `PromptPresenter` saves its answers to a draft. With a folder it refuses `-answer`, since `generate` raises the questions there.
 
 ## `Backend` is a struct, and its constructor sets `Close`
 

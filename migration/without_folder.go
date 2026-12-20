@@ -127,13 +127,17 @@ func planWithoutFolder(ctx context.Context, snapshot SchemaSnapshot, current sch
 	// that doesn't know about that run's change. See ADR-0018.
 	m, err := generator.Generate(resolved, snapshot.Version)
 	if errs.IsCode(err, errs.CodeMigrationNothingToGenerate) {
-		return &RunResult{Status: StatusNoChanges, Undeclared: undeclaredColumns(report, resolved.Operations),
-			Message: "Nothing to apply: the snapshot in the database matches the declared schema."}, nil
+		res := &RunResult{Status: StatusNoChanges, Undeclared: undeclaredColumns(report, resolved.Operations), Left: leftColumns(issues, answers.decisions),
+			Message: "Nothing to apply: the snapshot in the database matches the declared schema."}
+		if len(res.Left) > 0 {
+			res.Message = fmt.Sprintf("Nothing to apply: the snapshot in the database matches the declared schema, except for %d column(s) left as they are.", len(res.Left))
+		}
+		return res, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	return &RunResult{Status: StatusAwaitingConfirmation, Migration: m, Undeclared: undeclaredColumns(report, m.Up),
+	return &RunResult{Status: StatusAwaitingConfirmation, Migration: m, Undeclared: undeclaredColumns(report, m.Up), Left: leftColumns(issues, answers.decisions),
 		Message: fmt.Sprintf("Migration %s is ready. Re-run with --confirm to apply it.", m.ID)}, nil
 }
 
@@ -363,6 +367,35 @@ func undeclaredColumns(report *IntrospectionReport, ops []SchemaOperation) []Que
 	}
 	slices.SortFunc(questions, func(a, b Question) int { return strings.Compare(a.ID, b.ID) })
 	return questions
+}
+
+// leftColumns returns the questions in issues about a declared column that
+// the run's decisions leave different from its declaration, each with its
+// answer. They are in the order of their IDs.
+//
+// Only a narrowing change can be left that way. A column that nothing
+// declares is in undeclaredColumns, and an answer that keeps the old column
+// of a possible rename still adds the declared one.
+func leftColumns(issues []PlanIssue, decisions map[string]int) []Question {
+	var questions []Question
+	for _, issue := range issues {
+		chosen := decisions[issue.ID]
+		if !narrows(issue) || len(issue.Options[chosen].Operations) > 0 {
+			continue
+		}
+		q := openEntry(issue).question()
+		q.Chosen = &chosen
+		questions = append(questions, q)
+	}
+	slices.SortFunc(questions, func(a, b Question) int { return strings.Compare(a.ID, b.ID) })
+	return questions
+}
+
+// narrows reports whether issue is the question about a narrowing change,
+// whose first option alters the column.
+func narrows(issue PlanIssue) bool {
+	ops := issue.Options[0].Operations
+	return len(ops) == 1 && ops[0].Kind == OpAlterColumn
 }
 
 // givenAnswers is the [ResolutionPresenter] of a run without a folder. It

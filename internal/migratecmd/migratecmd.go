@@ -368,7 +368,8 @@ func exampleAnswer(q migration.Question) string {
 // migration it concerns, and the answers it read from the draft. For an
 // application without a migrations folder, it prints the migration's script
 // in place of the answers, since no file holds the script and there is no
-// draft, and the columns that stay although nothing declares them.
+// draft, the columns that were left different from what is declared, and the
+// columns that stay although nothing declares them.
 func report(w io.Writer, cfg migration.MigrationConfig, res *migration.RunResult) {
 	fmt.Fprintln(w, res.Message)
 
@@ -385,6 +386,14 @@ func report(w io.Writer, cfg migration.MigrationConfig, res *migration.RunResult
 			if !strings.HasSuffix(res.Script, "\n") {
 				fmt.Fprintln(w)
 			}
+		}
+		if len(res.Left) > 0 {
+			fmt.Fprintln(w, "\nThese columns differ from what is declared, and stay as they are:")
+			for _, q := range res.Left {
+				fmt.Fprintf(w, "  %s: %s\n", q.ID, q.Description)
+			}
+			first := res.Left[0]
+			fmt.Fprintf(w, "To change one, run migrate with an answer, such as -answer '%s=%s'.\n", first.ID, first.Options[0])
 		}
 		if len(res.Undeclared) > 0 {
 			fmt.Fprintln(w, "\nNothing declares these columns anymore. They stay in the database, with their data:")

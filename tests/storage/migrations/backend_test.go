@@ -533,6 +533,24 @@ func migrationWithoutFolder(t *testing.T, db *sql.DB, d backendDialect, dropAll 
 		_, err := migrate(t, app, true)
 		require.True(t, errs.IsCode(err, errs.CodeMigrationUnresolvedIssues), "%v", err)
 		requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 64)
+
+		// Left as it is, it stays in the database, and each run says so. An
+		// answer changes it after all.
+		leave := migration.RunOptions{Confirm: true, Leave: []string{"alter_column_notes_title"}}
+		for range 2 {
+			res, err := migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), leave)
+			require.NoError(t, err)
+			require.Equal(t, migration.StatusNoChanges, res.Status, res.Message)
+			require.Len(t, res.Left, 1)
+			require.Contains(t, res.Left[0].Description, "length 64 -> 32")
+			requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 64)
+		}
+		leave.Answers = map[string]string{"alter_column_notes_title": "Apply alter"}
+		res, err := migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), leave)
+		require.NoError(t, err)
+		require.Equal(t, migration.StatusApplied, res.Status, res.Message)
+		require.Empty(t, res.Left)
+		requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 32)
 	})
 
 	// A rollback to a setup without a plugin leaves the plugin's columns and
