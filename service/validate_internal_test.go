@@ -28,7 +28,10 @@ func fileWith(changes map[string]string) string {
 	var b strings.Builder
 	for _, key := range slices.Sorted(maps.Keys(sections)) {
 		if sections[key] != "" {
-			b.WriteString(key + ": " + sections[key] + "\n")
+			b.WriteString(key)
+			b.WriteString(": ")
+			b.WriteString(sections[key])
+			b.WriteString("\n")
 		}
 	}
 	return b.String()
