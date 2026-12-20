@@ -137,7 +137,7 @@ func TestNoFolderRefusesADatabaseItCantStartFrom(t *testing.T) {
 	}{
 		"declared tables and no ledger": {
 			live: []schema.Table{planAuthors, planBooks}, code: errs.CodeMigrationTablesWithoutLedger,
-			says: []string{"2 of the declared tables: authors, books", "Another tool", "stopped partway"}},
+			says: []string{"2 of the declared tables: authors, books", "Another tool created them", "stopped partway"}},
 		"a ledger and no snapshot": {
 			ledger: []MigrationLedgerEntry{entry("0001")}, code: errs.CodeMigrationLedgerSnapshotMismatch,
 			says: []string{"last migration is 0001 and the snapshot is of none"}},
@@ -552,5 +552,202 @@ func TestNewMigrationConfigKeepsNoFolder(t *testing.T) {
 	}
 	if cfg := NewMigrationConfig(MigrationConfig{}); cfg.FolderPath != "." {
 		t.Errorf("FolderPath = %q, want the working directory", cfg.FolderPath)
+	}
+}
+
+// rival is a driver that another run shares. Before this run's ApplyMigration
+// and WaitForMigration it lets the other run do its part, once. Like the real
+// drivers, it refuses a migration that the ledger holds already.
+type rival struct {
+	*memoryDatabase
+	beforeApply func()
+	duringWait  func()
+	waited      int
+	waitErr     error
+}
+
+func (d *rival) ApplyMigration(ctx context.Context, req MigrationRequest) error {
+	if f := d.beforeApply; f != nil {
+		d.beforeApply = nil
+		f()
+	}
+	for _, entry := range d.ledger {
+		if entry.ID == req.LedgerEntry.ID {
+			return errors.New("duplicate ledger row " + entry.ID)
+		}
+	}
+	return d.memoryDatabase.ApplyMigration(ctx, req)
+}
+
+func (d *rival) WaitForMigration(_ context.Context, ledgerTable string) error {
+	d.waited++
+	if ledgerTable != "behemoth_auth_schema" {
+		return errors.New("waited for the ledger table " + ledgerTable)
+	}
+	if f := d.duringWait; f != nil {
+		d.duringWait = nil
+		f()
+	}
+	return d.waitErr
+}
+
+func (d *rival) run(r managedRun, opts RunOptions) (*RunResult, error) {
+	opts.Confirm = true
+	backend := r.db.backend()
+	backend.Driver = d
+	return Migrate(context.Background(), r.cfg, r.declared, backend, opts)
+}
+
+// A run that another one beats to the same number plans again from what that
+// run left.
+func TestNoFolderPlansAgainAfterAFasterRun(t *testing.T) {
+	const id = "alter_column_users_nickname"
+	shorter := nickname
+	shorter.Length = 16
+	apply := RunOptions{Answers: map[string]string{id: "Apply alter"}}
+
+	// Both want the same: nothing is left to do, and the answer that the
+	// faster run used up is no mistake.
+	db := newMemoryDatabase()
+	r := newNoFolderRun(t, db, withColumns(runUsers, shorter))
+	r.before(withColumns(runUsers, nickname))
+	d := &rival{memoryDatabase: db, beforeApply: func() {
+		if res, err := r.migrateWith(apply); err != nil || res.Status != StatusApplied {
+			t.Errorf("the faster run: result = %+v, err = %v", res, err)
+		}
+	}}
+	res, err := d.run(r, apply)
+	if err != nil || res.Status != StatusNoChanges || !slices.Equal(db.applied, []string{"0002"}) {
+		t.Errorf("the same change: result = %+v, err = %v, applied = %v; want no changes after 0002", res, err, db.applied)
+	}
+
+	// Each has a table of its own: the slower run's is numbered after the
+	// faster one's, and the snapshot holds both.
+	db = newMemoryDatabase()
+	faster := newNoFolderRun(t, db, runUsers, planAuthors)
+	r = newNoFolderRun(t, db, runUsers, schema.Table{Name: "tags", Columns: runUsers.Columns})
+	r.before(runUsers)
+	d = &rival{memoryDatabase: db, beforeApply: func() { faster.migrate(true) }}
+	res, err = d.run(r, RunOptions{})
+	if err != nil || res.Status != StatusApplied || res.Migration.ID != "0003" || len(db.snapshot.Tables) != 3 {
+		t.Errorf("another change: result = %+v, err = %v, snapshot = %+v; want 0003 and three tables", res, err, db.snapshot)
+	}
+	// The script is the one of the migration that ran.
+	if !strings.HasPrefix(res.Script, "-- 0003, ") {
+		t.Errorf("another change: script = %q, want the one of 0003", res.Script)
+	}
+
+	// The faster run leaves a question behind that this one can't answer.
+	db = newMemoryDatabase()
+	faster = newNoFolderRun(t, db, withColumns(runUsers, nickname))
+	r = newNoFolderRun(t, db, withColumns(runUsers, shorter))
+	d = &rival{memoryDatabase: db, beforeApply: func() { faster.migrate(true) }}
+	res, err = d.run(r, RunOptions{})
+	if !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || !slices.Equal(questionIDs(res.Questions), []string{id}) {
+		t.Errorf("a new question: result = %+v, err = %v; want it listed", res, err)
+	}
+}
+
+// A migration that fails on its own is not tried again.
+func TestNoFolderReturnsAFailureOfItsOwn(t *testing.T) {
+	db := newMemoryDatabase()
+	r := newNoFolderRun(t, db, runUsers)
+	attempts := 0
+	d := &rival{memoryDatabase: db}
+	backend := db.backend()
+	backend.Driver = failingDriver{d, &attempts}
+	_, err := Migrate(context.Background(), r.cfg, r.declared, backend, RunOptions{Confirm: true})
+	if !errs.IsCode(err, errs.CodeMigrationApplyFailed) || attempts != 1 {
+		t.Errorf("err = %v after %d attempt(s), want the failure after one", err, attempts)
+	}
+}
+
+type failingDriver struct {
+	*rival
+	attempts *int
+}
+
+func (d failingDriver) ApplyMigration(context.Context, MigrationRequest) error {
+	*d.attempts++
+	return errors.New("disk full")
+}
+
+// Another run's migration can be half visible. Before a run refuses a
+// database, it waits for the other one and looks again.
+func TestNoFolderWaitsBeforeItRefuses(t *testing.T) {
+	finish := func(db *memoryDatabase, tables ...schema.Table) {
+		live := map[string]schema.Table{}
+		for _, table := range tables {
+			live[table.Name] = table
+		}
+		db.live, db.ledger, db.snapshot = live, []MigrationLedgerEntry{{ID: "0001"}}, &SchemaSnapshot{Version: "0001", Tables: live}
+	}
+	for name, tc := range map[string]struct {
+		start      func(*memoryDatabase)
+		duringWait func(*memoryDatabase)
+		code       string // "" = the run succeeds
+	}{
+		"tables, and the other run finishes": {
+			start:      func(db *memoryDatabase) { db.live["users"] = runUsers },
+			duringWait: func(db *memoryDatabase) { finish(db, runUsers) },
+		},
+		"a ledger row without its snapshot, and the other run finishes": {
+			start:      func(db *memoryDatabase) { db.ledger = []MigrationLedgerEntry{{ID: "0001"}} },
+			duringWait: func(db *memoryDatabase) { finish(db, runUsers) },
+		},
+		"tables, and the other run fails": {
+			start:      func(db *memoryDatabase) { db.live["users"] = runUsers },
+			duringWait: func(*memoryDatabase) {},
+			code:       errs.CodeMigrationTablesWithoutLedger,
+		},
+		"a damaged record": {
+			start:      func(db *memoryDatabase) { db.ledger = []MigrationLedgerEntry{{ID: "0001"}} },
+			duringWait: func(*memoryDatabase) {},
+			code:       errs.CodeMigrationLedgerSnapshotMismatch,
+		},
+	} {
+		db := newMemoryDatabase()
+		r := newNoFolderRun(t, db, runUsers)
+		tc.start(db)
+		d := &rival{memoryDatabase: db, duringWait: func() { tc.duringWait(db) }}
+		res, err := d.run(r, RunOptions{})
+		if tc.code == "" && (err != nil || res.Status != StatusNoChanges) {
+			t.Errorf("%s: result = %+v, err = %v; want no changes", name, res, err)
+		}
+		if tc.code != "" && !errs.IsCode(err, tc.code) {
+			t.Errorf("%s: err = %v, want %s", name, err, tc.code)
+		}
+		if d.waited != 1 || len(db.applied) != 0 {
+			t.Errorf("%s: waited %d time(s), applied %v; want one wait and nothing applied", name, d.waited, db.applied)
+		}
+	}
+
+	// A third run can start while this one looks again: it waits once more.
+	db := newMemoryDatabase()
+	r := newNoFolderRun(t, db, runUsers)
+	db.ledger = []MigrationLedgerEntry{{ID: "0001"}}
+	d := &rival{memoryDatabase: db}
+	d.duringWait = func() {
+		db.ledger = append(db.ledger, MigrationLedgerEntry{ID: "0002"})
+		d.duringWait = func() { finish(db, runUsers) }
+	}
+	if res, err := d.run(r, RunOptions{}); err != nil || res.Status != StatusNoChanges || d.waited != 2 {
+		t.Errorf("a third run: result = %+v, err = %v, waited %d time(s); want no changes after two", res, err, d.waited)
+	}
+
+	// A lock that can't be taken stops the run.
+	db = newMemoryDatabase(runUsers)
+	r = newNoFolderRun(t, db, runUsers)
+	d = &rival{memoryDatabase: db, waitErr: errors.New("no lock")}
+	if _, err := d.run(r, RunOptions{}); err == nil || !strings.Contains(err.Error(), "no lock") {
+		t.Errorf("no lock: err = %v", err)
+	}
+
+	// A database that can be planned from needs no wait.
+	db = newMemoryDatabase()
+	r = newNoFolderRun(t, db, runUsers)
+	d = &rival{memoryDatabase: db}
+	if _, err := d.run(r, RunOptions{}); err != nil || d.waited != 0 {
+		t.Errorf("an empty database: err = %v, waited %d time(s); want none", err, d.waited)
 	}
 }

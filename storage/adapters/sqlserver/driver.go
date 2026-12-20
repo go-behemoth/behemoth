@@ -61,6 +61,7 @@ func NewSQLServerDriver(db *sql.DB, resolver migration.SchemaResolver) *SQLServe
 var (
 	_ migration.SchemaDriver       = (*SQLServerDriver)(nil)
 	_ migration.MigrationRenderer  = (*SQLServerDriver)(nil)
+	_ migration.MigrationWaiter    = (*SQLServerDriver)(nil)
 	_ migration.SchemaIntrospector = (*SQLServerDriver)(nil)
 	_ migration.ColumnNormalizer   = (*SQLServerDriver)(nil)
 )
@@ -112,12 +113,8 @@ func (d *SQLServerDriver) inMigrationTx(ctx context.Context, op string, req migr
 	}()
 
 	work := func() error {
-		// sp_getapplock reports a refused lock through its return value, not an error.
-		const lock = `DECLARE @r int;
-			EXEC @r = sp_getapplock @Resource = @p1, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = -1;
-			IF @r < 0 THROW 50000, 'behemoth: could not take the migration lock', 1;`
-		if _, err := tx.ExecContext(ctx, lock, "behemoth.migration:"+req.LedgerTable); err != nil {
-			return errs.NewMigrationError(op, errs.CodeMigrationLockFailed, err)
+		if err := takeMigrationLock(ctx, tx, op, req.LedgerTable); err != nil {
+			return err
 		}
 		if err := fn(tx); err != nil {
 			return err
@@ -130,6 +127,30 @@ func (d *SQLServerDriver) inMigrationTx(ctx context.Context, op string, req migr
 	}
 	if err := tx.Commit(); err != nil {
 		return errs.NewMigrationError(op, errs.CodeMigrationCommitFailed, err)
+	}
+	return nil
+}
+
+// WaitForMigration implements [migration.MigrationWaiter].
+func (d *SQLServerDriver) WaitForMigration(ctx context.Context, ledgerTable string) error {
+	const op = "SQLServerDriver.WaitForMigration"
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return errs.NewMigrationError(op, errs.CodeMigrationBeginTxFailed, err)
+	}
+	defer tx.Rollback() // gives the lock back
+	return takeMigrationLock(ctx, tx, op, ledgerTable)
+}
+
+// takeMigrationLock waits for the application lock of the ledger table
+// ledgerTable and holds it until tx ends.
+func takeMigrationLock(ctx context.Context, tx *sql.Tx, op, ledgerTable string) error {
+	// sp_getapplock reports a refused lock through its return value, not an error.
+	const lock = `DECLARE @r int;
+		EXEC @r = sp_getapplock @Resource = @p1, @LockMode = 'Exclusive', @LockOwner = 'Transaction', @LockTimeout = -1;
+		IF @r < 0 THROW 50000, 'behemoth: could not take the migration lock', 1;`
+	if _, err := tx.ExecContext(ctx, lock, "behemoth.migration:"+ledgerTable); err != nil {
+		return errs.NewMigrationError(op, errs.CodeMigrationLockFailed, err)
 	}
 	return nil
 }

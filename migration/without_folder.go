@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
+	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/schema"
 )
@@ -55,6 +57,11 @@ func ValidateMigrationConfig(cfg MigrationConfig, custom []CustomMigration) erro
 // schema (declared) and, with opts.Confirm, applies it. Without opts.Confirm
 // the result holds the migration and its script, and the database is
 // unchanged.
+//
+// Several runs can start at once, such as one for each replica of a service.
+// The driver's lock lets one of them apply at a time, and the ledger refuses
+// the others, because they planned the same number. Each of those plans again
+// from the snapshot that the faster run left.
 func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, declared Declared, backend Backend, opts RunOptions) (*RunResult, error) {
 	if opts.Presenter != nil {
 		return nil, errs.NewConfigurationError(op,
@@ -70,12 +77,37 @@ func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, d
 	}
 	runner := NewMigrationRunner(backend.DB, backend.Driver, cfg, opts.Telemetry)
 
-	snapshot, err := startingSnapshot(ctx, declared.Schemas, backend.Introspector, runner)
-	if err != nil {
-		return nil, err
+	for {
+		snapshot, err := startingSnapshot(ctx, declared.Schemas, backend.Introspector, runner)
+		if err != nil {
+			return nil, err
+		}
+		res, err := planWithoutFolder(ctx, snapshot, declared.Schemas, generate.Generator, answers)
+		if err != nil || res.Status == StatusNoChanges {
+			return res, err
+		}
+		err = runWithoutFolder(ctx, res, runner, generate.Renderer, opts.Confirm)
+		if err == nil {
+			return res, nil
+		}
+		// The snapshot only moves when a migration is recorded, so each new
+		// attempt follows one that another run has applied.
+		now, loadErr := runner.LoadSnapshot(ctx)
+		if loadErr != nil || now.Version == snapshot.Version {
+			return nil, err
+		}
+		runner.tel.Logger.Info(ctx, "another run applied a migration first, planning again",
+			behemoth.M{"planned_from": orNone(snapshot.Version), "now": orNone(now.Version)})
 	}
-	report := RunIntrospectionFromSnapshotDiff(snapshotAsRegistry(snapshot), declared.Schemas)
-	plan, issues, err := BuildPlan(report, declared.Schemas)
+}
+
+// planWithoutFolder plans the migration from snapshot to the declared schema
+// (current). The result's status is StatusNoChanges when there is nothing to
+// do, and StatusAwaitingConfirmation when it holds a migration. With an open
+// question, it returns the questions together with the error.
+func planWithoutFolder(ctx context.Context, snapshot SchemaSnapshot, current schema.Registry, generator MigrationGenerator, answers *givenAnswers) (*RunResult, error) {
+	report := RunIntrospectionFromSnapshotDiff(snapshotAsRegistry(snapshot), current)
+	plan, issues, err := BuildPlan(report, current)
 	if err != nil {
 		return nil, err
 	}
@@ -93,7 +125,7 @@ func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, d
 	// same number, and the ledger accepts it once. A number read from the
 	// ledger after another run had finished would be accepted, for a plan
 	// that doesn't know about that run's change. See ADR-0018.
-	m, err := generate.Generator.Generate(resolved, snapshot.Version)
+	m, err := generator.Generate(resolved, snapshot.Version)
 	if errs.IsCode(err, errs.CodeMigrationNothingToGenerate) {
 		return &RunResult{Status: StatusNoChanges, Undeclared: undeclaredColumns(report, resolved.Operations),
 			Message: "Nothing to apply: the snapshot in the database matches the declared schema."}, nil
@@ -101,29 +133,33 @@ func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, d
 	if err != nil {
 		return nil, err
 	}
+	return &RunResult{Status: StatusAwaitingConfirmation, Migration: m, Undeclared: undeclaredColumns(report, m.Up),
+		Message: fmt.Sprintf("Migration %s is ready. Re-run with --confirm to apply it.", m.ID)}, nil
+}
 
-	// Rendered before anything is applied: some drivers derive statements
-	// from the live schema. A failure stops the run, since the result is the
-	// only place that shows the SQL.
-	ddl, err := renderMigrationDDL(ctx, *m, generate.Renderer)
+// runWithoutFolder renders the script of the planned migration into res and,
+// with confirm, applies the migration.
+//
+// The script comes first: some drivers derive statements from the live
+// schema. A failure to render stops the run, since the result is the only
+// place that shows the SQL.
+func runWithoutFolder(ctx context.Context, res *RunResult, runner *DefaultMigrationRunner, renderer MigrationRenderer, confirm bool) error {
+	ddl, err := renderMigrationDDL(ctx, *res.Migration, renderer)
 	if err != nil {
-		return nil, err
+		return err
 	}
-	res := &RunResult{Migration: m, Undeclared: undeclaredColumns(report, m.Up)}
 	if ddl != nil {
 		res.Script = ddl.body
 	}
-	if !opts.Confirm {
-		res.Status = StatusAwaitingConfirmation
-		res.Message = fmt.Sprintf("Migration %s is ready. Re-run with --confirm to apply it.", m.ID)
-		return res, nil
+	if !confirm {
+		return nil
 	}
-	if err := runner.Apply(ctx, []Migration{*m}); err != nil {
-		return nil, err
+	if err := runner.Apply(ctx, []Migration{*res.Migration}); err != nil {
+		return err
 	}
 	res.Status = StatusApplied
-	res.Message = fmt.Sprintf("Migration %s applied.", m.ID)
-	return res, nil
+	res.Message = fmt.Sprintf("Migration %s applied.", res.Migration.ID)
+	return nil
 }
 
 // startingSnapshot returns the schema that the next migration starts from:
@@ -133,41 +169,65 @@ func migrateWithoutFolder(ctx context.Context, op string, cfg MigrationConfig, d
 //   - The ledger and the snapshot disagree about the last migration.
 //   - No migration is recorded, and declared tables (current) exist already.
 //     Creating them would fail, and nothing says what they hold.
+//
+// Both can also be another run's migration that is only half visible. So
+// before it refuses, it waits for that run ([MigrationWaiter]) and reads the
+// database again, for as long as the record of the database keeps changing.
 func startingSnapshot(ctx context.Context, current schema.Registry, introspector SchemaIntrospector, runner *DefaultMigrationRunner) (SchemaSnapshot, error) {
+	seen, refused, err := readState(ctx, current, introspector, runner)
+	for err == nil && refused != nil {
+		if waiter, ok := runner.driver.(MigrationWaiter); ok {
+			if err := waiter.WaitForMigration(ctx, runner.cfg.TableName); err != nil {
+				return SchemaSnapshot{}, err
+			}
+		}
+		before := seen
+		seen, refused, err = readState(ctx, current, introspector, runner)
+		if err == nil && refused != nil && seen.last == before.last && seen.snapshot.Version == before.snapshot.Version {
+			return SchemaSnapshot{}, refused
+		}
+	}
+	return seen.snapshot, err
+}
+
+// databaseState is what a database says about its migrations.
+type databaseState struct {
+	last     string // the ledger's last migration, "" = none
+	snapshot SchemaSnapshot
+}
+
+// readState reads the database's state once. refused says why no migration
+// can be planned from it, and is nil when one can.
+func readState(ctx context.Context, current schema.Registry, introspector SchemaIntrospector, runner *DefaultMigrationRunner) (state databaseState, refused, err error) {
 	const op = "Migration.startingSnapshot"
 	ledger, err := runner.loadLedger(ctx)
 	if err != nil {
-		return SchemaSnapshot{}, err
+		return state, nil, err
 	}
-	snapshot, err := runner.LoadSnapshot(ctx)
-	if err != nil {
-		return SchemaSnapshot{}, err
+	if state.snapshot, err = runner.LoadSnapshot(ctx); err != nil {
+		return state, nil, err
 	}
-	last := ""
 	for _, entry := range ledger {
-		last = max(last, entry.ID) // zero-padded, so they order as strings
+		state.last = max(state.last, entry.ID) // zero-padded, so they order as strings
 	}
-	if snapshot.Version != last {
-		return SchemaSnapshot{}, errs.NewMigrationError(op, errs.CodeMigrationLedgerSnapshotMismatch,
-			fmt.Errorf("the ledger's last migration is %s and the snapshot is of %s: the record of this database is damaged, so no migration can be planned from it", orNone(last), orNone(snapshot.Version)))
+	if state.snapshot.Version != state.last {
+		return state, errs.NewMigrationError(op, errs.CodeMigrationLedgerSnapshotMismatch,
+			fmt.Errorf("the ledger's last migration is %s and the snapshot is of %s: the record of this database is damaged, so no migration can be planned from it", orNone(state.last), orNone(state.snapshot.Version))), nil
 	}
-	if last != "" {
-		return snapshot, nil
+	if state.last != "" {
+		return state, nil, nil
 	}
 
 	existing, _, err := PartitionForBaseline(ctx, current, introspector)
-	if err != nil {
-		return SchemaSnapshot{}, err
+	if err != nil || len(existing) == 0 {
+		return state, nil, err
 	}
-	if len(existing) > 0 {
-		names := make([]string, len(existing))
-		for i, table := range existing {
-			names[i] = table.Table
-		}
-		return SchemaSnapshot{}, errs.NewMigrationError(op, errs.CodeMigrationTablesWithoutLedger,
-			fmt.Errorf("no migration is recorded in this database, but it already has %d of the declared tables: %s. Another tool created them, another run is creating them now, or an earlier run stopped partway on a database that can't roll back DDL, such as MySQL", len(names), strings.Join(names, ", ")))
+	names := make([]string, len(existing))
+	for i, table := range existing {
+		names[i] = table.Table
 	}
-	return snapshot, nil
+	return state, errs.NewMigrationError(op, errs.CodeMigrationTablesWithoutLedger,
+		fmt.Errorf("no migration is recorded in this database, but it already has %d of the declared tables: %s. Another tool created them, or an earlier run stopped partway on a database that can't roll back DDL, such as MySQL", len(names), strings.Join(names, ", "))), nil
 }
 
 func orNone(id string) string {
@@ -306,23 +366,35 @@ func undeclaredColumns(report *IntrospectionReport, ops []SchemaOperation) []Que
 }
 
 // givenAnswers is the [ResolutionPresenter] of a run without a folder. It
-// asks nobody and keeps nothing: the answers come with the run.
+// asks nobody and keeps nothing: the answers come with the run. A run that
+// plans again uses the same value.
 type givenAnswers struct {
 	answers map[string]string   // RunOptions.Answers
 	leave   []string            // RunOptions.Leave
 	keep    map[string]keepRule // by question ID
 
 	decisions map[string]int
-	open      []Question // the questions that are left without an answer
+	open      []Question      // the questions that are left without an answer
+	raised    map[string]bool // the IDs of the questions of every attempt so far
 }
 
 // Present implements [ResolutionPresenter].
 func (g *givenAnswers) Present(_ context.Context, issues []PlanIssue, _ map[string]int) error {
 	entries := make([]draftEntry, len(issues))
+	ids := map[string]bool{}
 	for i, issue := range issues {
 		entries[i] = openEntry(issue)
+		ids[issue.ID] = true
 	}
-	if refused := applyGiven(entries, g.answers); len(refused) > 0 {
+	// A question that an earlier attempt raised and this one doesn't was
+	// settled by the run that was faster. Its answer isn't a mistake.
+	answers := maps.Clone(g.answers)
+	maps.DeleteFunc(answers, func(id, _ string) bool { return g.raised[id] && !ids[id] })
+	if g.raised == nil {
+		g.raised = map[string]bool{}
+	}
+	maps.Copy(g.raised, ids)
+	if refused := applyGiven(entries, answers); len(refused) > 0 {
 		return errs.NewMigrationError("Migration.Answers", errs.CodeMigrationInvalidAnswer, errors.New(strings.Join(refused, "; ")))
 	}
 	g.decisions, g.open = map[string]int{}, nil

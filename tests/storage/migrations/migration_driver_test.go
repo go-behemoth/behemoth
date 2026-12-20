@@ -71,6 +71,13 @@ func TestPostgreSQLDriver(t *testing.T) {
 	t.Run("WithoutFolder", func(t *testing.T) {
 		migrationWithoutFolder(t, db, postgresDialect, tm.DropAllTables)
 	})
+	t.Run("RunsAtOnce", func(t *testing.T) {
+		runsAtOnce(t, db, postgresDialect, tm.DropAllTables)
+	})
+	t.Run("WaitsForAMigration", func(t *testing.T) {
+		require.NoError(t, tm.DropAllTables(ctx))
+		waitsForAMigration(t, db, postgres.NewPostgreSQLDriver(db, nil), "SELECT * FROM zz_gate")
+	})
 }
 
 // TestMySQLDriver runs the database-agnostic suite, then the MySQL-specific
@@ -115,6 +122,13 @@ func TestMySQLDriver(t *testing.T) {
 	t.Run("WithoutFolder", func(t *testing.T) {
 		migrationWithoutFolder(t, db, mysqlDialect, tm.DropAllTables)
 	})
+	t.Run("RunsAtOnce", func(t *testing.T) {
+		runsAtOnce(t, db, mysqlDialect, tm.DropAllTables)
+	})
+	t.Run("WaitsForAMigration", func(t *testing.T) {
+		require.NoError(t, tm.DropAllTables(ctx))
+		waitsForAMigration(t, db, mysql.NewMySQLDriver(db, nil), "SELECT * FROM zz_gate")
+	})
 
 	t.Run("ScriptWentStale", func(t *testing.T) {
 		mysqlScriptWentStale(t, db, tm.DropAllTables)
@@ -153,5 +167,10 @@ func TestSQLServerDriver(t *testing.T) {
 	t.Run("LedgerReadsBackThroughAdapter", func(t *testing.T) {
 		require.NoError(t, tm.DropAllTables(ctx))
 		readBackThroughAdapter(t, sqlserver.NewSQLServerDriver(db, nil), testutils.SetupMSSQLAdapter(db))
+	})
+
+	t.Run("WaitsForAMigration", func(t *testing.T) {
+		require.NoError(t, tm.DropAllTables(ctx))
+		waitsForAMigration(t, db, sqlserver.NewSQLServerDriver(db, nil), "SELECT * FROM zz_gate WITH (TABLOCKX, HOLDLOCK)")
 	})
 }

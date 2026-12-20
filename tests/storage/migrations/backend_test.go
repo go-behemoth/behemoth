@@ -9,7 +9,9 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/cli"
@@ -604,7 +606,7 @@ func migrationWithoutFolder(t *testing.T, db *sql.DB, d backendDialect, dropAll 
 		require.NoError(t, dropAll(ctx))
 		app := prepareApp(t, noFolder, notesTable(64), emailpassword.New(emailpassword.Options{}))
 		failing := ownBackend(d, db, app.Resolver)
-		failing.Driver = failingLastStep{failing.Driver}
+		failing.Driver = lastStep{failing.Driver, addColumnOp("no_such_table", schema.Column{Name: "extra", Type: schema.ColTypeString, Length: 8, Nullable: true})}
 		_, err := migration.Migrate(ctx, app.Migration, app.Declared(), failing, migration.RunOptions{Confirm: true})
 		require.True(t, errs.IsCode(err, errs.CodeMigrationApplyFailed), "%v", err)
 
@@ -619,13 +621,200 @@ func migrationWithoutFolder(t *testing.T, db *sql.DB, d backendDialect, dropAll 
 	})
 }
 
-// failingLastStep adds an operation that the database refuses to the end of
-// each migration it applies: a column on a table that doesn't exist.
-type failingLastStep struct{ migration.SchemaDriver }
+// runsAtOnce starts several runs without a folder on one database, as the
+// replicas of a service do, and checks that each of them ends well.
+func runsAtOnce(t *testing.T, db *sql.DB, d backendDialect, dropAll func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	noFolder := migration.MigrationConfig{Path: migration.PathManaged, NoFolder: true}
+	password := emailpassword.New(emailpassword.Options{})
 
-func (d failingLastStep) ApplyMigration(ctx context.Context, req migration.MigrationRequest) error {
-	req.Migration.Up = append(slices.Clone(req.Migration.Up),
-		addColumnOp("no_such_table", schema.Column{Name: "extra", Type: schema.ColTypeString, Length: 8, Nullable: true}))
+	type outcome struct {
+		res *migration.RunResult
+		err error
+	}
+	start := func(app *engine.PreparedApp, wrap func(migration.SchemaDriver) migration.SchemaDriver, answers map[string]string) <-chan outcome {
+		backend := ownBackend(d, db, app.Resolver)
+		backend.Driver = wrap(backend.Driver)
+		done := make(chan outcome, 1)
+		go func() {
+			res, err := migration.Migrate(ctx, app.Migration, app.Declared(), backend, migration.RunOptions{Confirm: true, Answers: answers})
+			done <- outcome{res, err}
+		}()
+		return done
+	}
+
+	// No run applies before each of them has planned, so all but one lose.
+	// In the second round, the winner uses up the answer they all have.
+	t.Run("Race", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		const runs = 5
+		for _, round := range []struct {
+			id      string
+			notes   schema.Table
+			answers map[string]string
+		}{
+			{"0001", notesTable(64), nil},
+			{"0002", notesTable(32, pinned), map[string]string{"alter_column_notes_title": "Apply alter"}},
+		} {
+			app := prepareApp(t, noFolder, round.notes, password)
+			var planned sync.WaitGroup
+			planned.Add(runs)
+			var all []<-chan outcome
+			for range runs {
+				all = append(all, start(app, func(s migration.SchemaDriver) migration.SchemaDriver {
+					return &gatedDriver{SchemaDriver: s, beforeApply: func() { planned.Done(); planned.Wait() }}
+				}, round.answers))
+			}
+			applied := 0
+			for _, done := range all {
+				o := <-done
+				require.NoError(t, o.err, round.id)
+				if o.res.Status == migration.StatusApplied {
+					applied++
+					require.Equal(t, round.id, o.res.Migration.ID)
+				} else {
+					require.Equal(t, migration.StatusNoChanges, o.res.Status)
+				}
+			}
+			require.Equal(t, 1, applied, round.id)
+			requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		}
+	})
+
+	// The first run is halfway when the second one starts. On MySQL, the
+	// second one sees tables without a ledger row.
+	t.Run("OneStartsWhileAnotherIsHalfway", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		app := prepareApp(t, noFolder, notesTable(64), password)
+		gate := closeGate(t, ctx, db, "SELECT * FROM zz_gate")
+		first := start(app, func(s migration.SchemaDriver) migration.SchemaDriver { return lastStep{s, gateStep} }, nil)
+
+		probe := ownBackend(d, db, app.Resolver)
+		require.Eventually(t, func() bool {
+			if !migrationLockHeld(t, ctx, probe.Driver, app.Migration.TableName) {
+				return false
+			}
+			exists, err := probe.Introspector.TableExists(ctx, "users")
+			require.NoError(t, err)
+			return exists || probe.Driver.AtomicityLevel() == migration.AtomicityFull
+		}, 30*time.Second, 20*time.Millisecond, "the first run never got to the gate")
+
+		arrived := make(chan struct{})
+		var once sync.Once
+		signal := func() { once.Do(func() { close(arrived) }) }
+		second := start(app, func(s migration.SchemaDriver) migration.SchemaDriver {
+			return &gatedDriver{SchemaDriver: s, beforeApply: signal, beforeWait: signal}
+		}, nil)
+		select {
+		case <-arrived:
+		case o := <-second:
+			t.Fatalf("the second run didn't wait: %+v, %v", o.res, o.err)
+		}
+		gate()
+		o := <-first
+		require.NoError(t, o.err)
+		require.Equal(t, migration.StatusApplied, o.res.Status)
+		o = <-second
+		require.NoError(t, o.err)
+		require.Equal(t, migration.StatusNoChanges, o.res.Status)
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+	})
+}
+
+// gatedDriver calls beforeApply before its first ApplyMigration, and
+// beforeWait before each WaitForMigration.
+type gatedDriver struct {
+	migration.SchemaDriver
+	beforeApply, beforeWait func()
+	applied                 bool
+}
+
+func (d *gatedDriver) ApplyMigration(ctx context.Context, req migration.MigrationRequest) error {
+	if !d.applied {
+		d.applied = true
+		d.beforeApply()
+	}
+	return d.SchemaDriver.ApplyMigration(ctx, req)
+}
+
+func (d *gatedDriver) WaitForMigration(ctx context.Context, ledgerTable string) error {
+	if d.beforeWait != nil {
+		d.beforeWait()
+	}
+	return d.SchemaDriver.(migration.MigrationWaiter).WaitForMigration(ctx, ledgerTable)
+}
+
+// gateStep changes the table that closeGate holds, so a migration with it
+// stops there, with its lock held.
+var gateStep = addColumnOp("zz_gate", schema.Column{Name: "extra", Type: schema.ColTypeInteger, Nullable: true})
+
+// closeGate creates the table zz_gate and holds it with hold, a statement of
+// an open transaction that keeps others from changing the table. The returned
+// function opens the gate. The table is dropped when the test ends.
+func closeGate(t *testing.T, ctx context.Context, db *sql.DB, hold string) (open func()) {
+	t.Helper()
+	_, err := db.ExecContext(ctx, "CREATE TABLE zz_gate (id INT)")
+	require.NoError(t, err)
+	tx, err := db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		tx.Rollback()
+		_, err := db.Exec("DROP TABLE IF EXISTS zz_gate")
+		assert.NoError(t, err)
+	})
+	rows, err := tx.QueryContext(ctx, hold)
+	require.NoError(t, err)
+	require.NoError(t, rows.Close())
+	return func() { require.NoError(t, tx.Rollback()) }
+}
+
+// migrationLockHeld reports whether a run holds the migration lock.
+func migrationLockHeld(t *testing.T, ctx context.Context, driver migration.SchemaDriver, ledgerTable string) bool {
+	t.Helper()
+	short, cancel := context.WithTimeout(ctx, 300*time.Millisecond)
+	defer cancel()
+	err := driver.(migration.MigrationWaiter).WaitForMigration(short, ledgerTable)
+	require.NoError(t, ctx.Err())
+	return err != nil
+}
+
+// waitsForAMigration checks a driver's WaitForMigration: it waits while a
+// migration is being applied, and returns at once when none is. hold is the
+// statement for closeGate.
+func waitsForAMigration(t *testing.T, db *sql.DB, driver migration.SchemaDriver, hold string) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	const ledger = "wait_ledger"
+	require.NoError(t, driver.(migration.MigrationWaiter).WaitForMigration(ctx, ledger))
+
+	open := closeGate(t, ctx, db, hold)
+	applied := make(chan error, 1)
+	go func() {
+		applied <- driver.ApplyMigration(ctx, migration.MigrationRequest{
+			Migration:   migration.Migration{ID: "0001", Up: []migration.SchemaOperation{gateStep}},
+			LedgerEntry: migration.MigrationLedgerEntry{ID: "0001", AppliedAt: time.Now()},
+			LedgerTable: ledger, SnapshotTable: ledger + "_snapshot",
+			SnapshotUpdate: migration.SchemaSnapshot{Version: "0001", Tables: map[string]schema.Table{}},
+		})
+	}()
+	require.Eventually(t, func() bool { return migrationLockHeld(t, ctx, driver, ledger) }, 30*time.Second, 20*time.Millisecond)
+	require.False(t, migrationLockHeld(t, ctx, driver, "another_ledger"), "waited for the migration of another ledger")
+
+	open()
+	require.NoError(t, <-applied)
+	require.NoError(t, driver.(migration.MigrationWaiter).WaitForMigration(ctx, ledger))
+}
+
+// lastStep adds step to the end of each migration it applies. The snapshot
+// doesn't hold it.
+type lastStep struct {
+	migration.SchemaDriver
+	step migration.SchemaOperation
+}
+
+func (d lastStep) ApplyMigration(ctx context.Context, req migration.MigrationRequest) error {
+	req.Migration.Up = append(slices.Clone(req.Migration.Up), d.step)
 	return d.SchemaDriver.ApplyMigration(ctx, req)
 }
 

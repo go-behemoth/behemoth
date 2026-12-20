@@ -62,6 +62,7 @@ func NewMySQLDriver(db *sql.DB, resolver migration.SchemaResolver) *MySQLDriver 
 var (
 	_ migration.SchemaDriver       = (*MySQLDriver)(nil)
 	_ migration.MigrationRenderer  = (*MySQLDriver)(nil)
+	_ migration.MigrationWaiter    = (*MySQLDriver)(nil)
 	_ migration.SchemaIntrospector = (*MySQLDriver)(nil)
 	_ migration.ColumnNormalizer   = (*MySQLDriver)(nil)
 )
@@ -81,7 +82,10 @@ func (d *MySQLDriver) AtomicityLevel() migration.AtomicityLevel { return migrati
 // them.
 func (d *MySQLDriver) ApplyMigration(ctx context.Context, req migration.MigrationRequest) error {
 	const op = "MySQLDriver.ApplyMigration"
-	return d.withMigrationLock(ctx, op, req, func(conn *sql.Conn) error {
+	if err := checkRequest(op, req); err != nil {
+		return err
+	}
+	return d.withMigrationLock(ctx, op, req.LedgerTable, func(conn *sql.Conn) error {
 		steps, err := d.plan(ctx, conn, req.Migration.Up)
 		if err != nil {
 			return err
@@ -113,7 +117,10 @@ func (d *MySQLDriver) ApplyMigration(ctx context.Context, req migration.Migratio
 // write as ApplyMigration, with no DDL executed.
 func (d *MySQLDriver) RecordBaseline(ctx context.Context, req migration.MigrationRequest) error {
 	const op = "MySQLDriver.RecordBaseline"
-	return d.withMigrationLock(ctx, op, req, func(conn *sql.Conn) error {
+	if err := checkRequest(op, req); err != nil {
+		return err
+	}
+	return d.withMigrationLock(ctx, op, req.LedgerTable, func(conn *sql.Conn) error {
 		if err := d.prepareLedger(ctx, conn, op, req); err != nil {
 			return err
 		}
@@ -121,8 +128,21 @@ func (d *MySQLDriver) RecordBaseline(ctx context.Context, req migration.Migratio
 	})
 }
 
+// WaitForMigration implements [migration.MigrationWaiter].
+func (d *MySQLDriver) WaitForMigration(ctx context.Context, ledgerTable string) error {
+	return d.withMigrationLock(ctx, "MySQLDriver.WaitForMigration", ledgerTable, func(*sql.Conn) error { return nil })
+}
+
+// checkRequest refuses a request without the names of its two tables.
+func checkRequest(op string, req migration.MigrationRequest) error {
+	if req.LedgerTable == "" || req.SnapshotTable == "" {
+		return errs.NewInternalError(op, fmt.Errorf("ledger table %q / snapshot table %q must both be set", req.LedgerTable, req.SnapshotTable))
+	}
+	return nil
+}
+
 // withMigrationLock runs fn on one connection while holding a named lock
-// keyed on the ledger table. The lock serializes concurrent migrators (several
+// keyed on the ledger table (ledgerTable). The lock serializes concurrent migrators (several
 // app instances booting at once): the second one waits, then finds the ledger
 // row and fails before running any DDL.
 //
@@ -130,17 +150,14 @@ func (d *MySQLDriver) RecordBaseline(ctx context.Context, req migration.Migratio
 // hold one across DDL anyway. GET_LOCK belongs to the session, which is why
 // everything runs on a single *sql.Conn. The server releases the lock itself
 // if the session dies.
-func (d *MySQLDriver) withMigrationLock(ctx context.Context, op string, req migration.MigrationRequest, fn func(conn *sql.Conn) error) error {
-	if req.LedgerTable == "" || req.SnapshotTable == "" {
-		return errs.NewInternalError(op, fmt.Errorf("ledger table %q / snapshot table %q must both be set", req.LedgerTable, req.SnapshotTable))
-	}
+func (d *MySQLDriver) withMigrationLock(ctx context.Context, op, ledgerTable string, fn func(conn *sql.Conn) error) error {
 	conn, err := d.db.Conn(ctx)
 	if err != nil {
 		return errs.NewMigrationError(op, errs.CodeMigrationConnFailed, err)
 	}
 	defer conn.Close()
 
-	lock := migrationLockName(req.LedgerTable)
+	lock := migrationLockName(ledgerTable)
 	var got sql.NullInt64
 	if err := conn.QueryRowContext(ctx, "SELECT GET_LOCK(?, -1)", lock).Scan(&got); err != nil {
 		return errs.NewMigrationError(op, errs.CodeMigrationLockFailed, err)

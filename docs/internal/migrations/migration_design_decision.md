@@ -87,9 +87,10 @@ Both build what the paths share and the caller used to wire by hand: the `FilePr
 | `SchemaDriver` | for Path I | `ApplyMigration`, `RecordBaseline`, `AtomicityLevel`. |
 | `SchemaIntrospector` | yes | `TableExists`, `Introspect`: reverse-maps a live table into the canonical model. |
 | `MigrationRenderer` | optional | Renders a migration as a script (`.sql`) written next to its `.json`. It must be rendered against the state the migration will be applied to. |
+| `MigrationWaiter` | optional; needed by a driver whose runs can overlap and whose `AtomicityLevel` isn't full | Waits until no other run applies a migration. See *The managed path without a folder*. |
 | `ColumnNormalizer` | optional; required in practice for any driver whose DDL loses information | Describes how the driver's DDL changes a declared column, so an unchanged column compares equal. See *Column Comparison*. |
 
-Optional capabilities are discovered by type assertion. The Postgres, SQLite, MySQL, and SQL Server drivers implement all four, and each declares that at compile time.
+Optional capabilities are discovered by type assertion. The Postgres, MySQL, and SQL Server drivers implement all of them, SQLite all but `MigrationWaiter`, and each declares that at compile time.
 
 `[Implementation Detail]` Rendering: Postgres builds every statement with pure SQL builders, so the script is by construction exactly what `ApplyMigration` executes. SQLite's table rebuilds read the live schema, so its renderer executes `Up` in a transaction that is always rolled back and records every statement. A baseline renders the existing definitions of the tables it records, since its `Up` is never executed. MySQL sits between the two: `ApplyMigration` and `RenderMigration` share one planner whose builders are pure except for an index on a `TEXT`/`BLOB` column, where the column's type is read from the live table unless the migration itself defines the column (see *MySQL Driver*). SQL Server renders the way SQLite does, by applying `Up` in a transaction that is rolled back, because most of its operations read the catalog (see *SQL Server Driver*).
 
@@ -1139,7 +1140,7 @@ Both commands start by reading the run state (`DetermineRunState`): whether the 
 
 ### The managed path without a folder
 
-`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first two steps are built, and this section describes them.
+`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first three steps are built, and this section describes them.
 
 With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`migration/without_folder.go`), which writes no file:
 
@@ -1149,12 +1150,16 @@ With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`mi
 4. `renderMigrationDDL` renders the script into `RunResult.Script`. A failure stops the run, because no file shows the SQL.
 5. With `Confirm`, `Runner.Apply` applies the migration and records it.
 
+When step 4 or 5 fails, the run reads the snapshot again. If its version has moved, another run was faster, and this one starts over at step 1. If it hasn't, the run returns the error.
+
 | Ledger rows | Snapshot | Declared tables that exist | `Migrate` |
 | --- | --- | --- | --- |
 | none | none | none | Plans everything from scratch, as `0001`. |
 | none | none | some | Error, `tables_without_ledger`, which names them. |
 | some | of the last one | any | Plans the next migration. |
 | any | missing, or of another migration | any | Error, `ledger_snapshot_mismatch`. |
+
+`[Convention, important]` Another run that is halfway can cause either error for a moment. On MySQL, its tables are visible before its ledger row is. `startingSnapshot` therefore waits for that run through `MigrationWaiter`, reads the database again, and refuses only when nothing has changed. The PostgreSQL, MySQL, and SQL Server drivers implement the interface with the lock that `ApplyMigration` holds. SQLite doesn't, and needs no wait: its migration becomes visible all at once.
 
 `[Convention, important]` The number is the snapshot's version plus one, and not the ledger's highest plus one. Two runs that planned from the same snapshot pick the same number, and the ledger's primary key refuses the second.
 
@@ -1174,7 +1179,6 @@ With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`mi
 
 `[Convention]` A stopped run returns both an error, `unresolved_issues`, and a result with the status `open_questions` and the questions. Every other error of `Migrate` has no result.
 
-`[Known limitation]` Two runs at once do no harm, but the one that loses fails, and `tables_without_ledger` can also mean that another run is creating the tables. That is the next step of the ADR.
 
 ### Path II: generate-only
 

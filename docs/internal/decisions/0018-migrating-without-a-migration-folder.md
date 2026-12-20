@@ -2,7 +2,7 @@
 
 - **Status:** Proposed
 - **Date:** 2026-12-19
-- **Affects:** `migration` (`MigrationConfig`, `Migrate`, `RunOptions`, `RunResult`, a new read-only check), and later the `migrate` and `serve` commands of the standalone service
+- **Affects:** `migration` (`MigrationConfig`, `Migrate`, `RunOptions`, `RunResult`, an optional driver interface, a new read-only check), the PostgreSQL, MySQL, and SQL Server drivers, and later the `migrate` and `serve` commands of the standalone service
 
 ## Context and problem
 
@@ -111,9 +111,9 @@ type RunResult struct {
 
 **Numbering and two runs at once.** The new migration's number is the snapshot's version plus one. Two runs that planned from the same snapshot pick the same number, and the ledger accepts it once. When applying fails, the run reads the snapshot again. If its version has moved, another run was faster, and this run plans again. It then finds nothing to do, or only what its own declaration adds. If the version hasn't moved, the run returns the error.
 
-Another run can also finish, or be halfway, while this one is still working out where to start. It then sees a ledger and a snapshot that disagree for a moment. On MySQL, it can also see new tables with no ledger row yet, which looks like a run that stopped partway. Before it refuses for either reason, the run has to make sure that no other one holds the migration lock.
+Another run can also finish, or be halfway, while this one is still working out where to start. It then sees a ledger and a snapshot that disagree for a moment. On MySQL, it can also see new tables with no ledger row yet, which looks like a run that stopped partway. Before it refuses for either reason, the run takes the migration lock, gives it back, and reads the database again. It refuses when nothing has changed. The lock is the driver's, so an optional interface, `MigrationWaiter`, gives access to it.
 
-**Questions.** An open question stops the run, as today, and the result lists it with its options. `Answers` settles one run, and an answer to a question that the run doesn't raise is an error. `Leave` is for answers that a configuration file keeps. It can only leave things as they are, and an ID that the run doesn't raise is ignored. The result comes with the error: its status is `open_questions`, and `Questions` holds the open ones.
+**Questions.** An open question stops the run, as today, and the result lists it with its options. `Answers` settles one run, and an answer to a question that the run doesn't raise is an error. `Leave` is for answers that a configuration file keeps. It can only leave things as they are, and an ID that the run doesn't raise is ignored. A run that plans again keeps its answers: when the faster run has settled a question, the answer for it isn't an error. The result comes with the error: its status is `open_questions`, and `Questions` holds the open ones.
 
 **A possible rename.** A column that stays can look like the old name of a new one, when the two have the same type and length. With a folder, the question offers a rename, a drop and an add, or "Leave as-is", which leaves the declared column out of the database. Without a folder, the last option becomes "Keep `<old>`, add `<new>`", and `Leave` picks it. The question has to stay: adding the new column without a word would make a real rename look like lost data.
 

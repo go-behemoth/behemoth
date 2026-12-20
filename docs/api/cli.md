@@ -280,6 +280,8 @@ behemoth migrate -confirm    # plan it again, and apply it
 
 One run sets up an empty database, or brings an older one up to date, however many changes lie between. `generate` fails, since it has nowhere to write.
 
+On PostgreSQL and MySQL, several runs can start at the same time, for example one for each replica of your service. One applies the migration. The others wait for it, plan again, and find nothing left to do.
+
 A change that can lose data, such as a shorter column, stops `migrate` before it changes anything. The command lists the question and its options, as `generate` does, but it never prompts. Run it again with an answer, which holds for that run alone:
 
 ```bash
@@ -305,7 +307,6 @@ Know these limits before you choose it:
 - **No custom migrations.** `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
 - **No existing tables.** If the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
 - **A first run that stops partway on MySQL needs a repair.** MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
-- **One run at a time.** When two runs start together, one applies the migration, and the other fails without changing anything. Run it again once the first is done.
 - **No way back to a folder.** You can move a database from a folder to `NoFolder`. A folder can't take over again, since it lacks the migrations that ran without it.
 
 ## `secret generate`

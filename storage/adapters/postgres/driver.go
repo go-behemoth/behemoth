@@ -42,6 +42,7 @@ func NewPostgreSQLDriver(db *sql.DB, resolver migration.SchemaResolver) *Postgre
 var (
 	_ migration.SchemaDriver       = (*PostgreSQLDriver)(nil)
 	_ migration.MigrationRenderer  = (*PostgreSQLDriver)(nil)
+	_ migration.MigrationWaiter    = (*PostgreSQLDriver)(nil)
 	_ migration.SchemaIntrospector = (*PostgreSQLDriver)(nil)
 	_ migration.ColumnNormalizer   = (*PostgreSQLDriver)(nil)
 )
@@ -87,8 +88,8 @@ func (d *PostgreSQLDriver) inMigrationTx(ctx context.Context, op string, req mig
 	}()
 
 	run := func() error {
-		if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", advisoryLockKey(req.LedgerTable)); err != nil {
-			return errs.NewMigrationError(op, errs.CodeMigrationLockFailed, err)
+		if err := takeMigrationLock(ctx, tx, op, req.LedgerTable); err != nil {
+			return err
 		}
 		if err := fn(tx); err != nil {
 			return err
@@ -101,6 +102,26 @@ func (d *PostgreSQLDriver) inMigrationTx(ctx context.Context, op string, req mig
 	}
 	if err := tx.Commit(); err != nil {
 		return errs.NewMigrationError(op, errs.CodeMigrationCommitFailed, err)
+	}
+	return nil
+}
+
+// WaitForMigration implements [migration.MigrationWaiter].
+func (d *PostgreSQLDriver) WaitForMigration(ctx context.Context, ledgerTable string) error {
+	const op = "PostgresDriver.WaitForMigration"
+	tx, err := d.db.BeginTx(ctx, nil)
+	if err != nil {
+		return errs.NewMigrationError(op, errs.CodeMigrationBeginTxFailed, err)
+	}
+	defer tx.Rollback() // gives the lock back
+	return takeMigrationLock(ctx, tx, op, ledgerTable)
+}
+
+// takeMigrationLock waits for the advisory lock of the ledger table
+// ledgerTable and holds it until tx ends.
+func takeMigrationLock(ctx context.Context, tx *sql.Tx, op, ledgerTable string) error {
+	if _, err := tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock($1)", advisoryLockKey(ledgerTable)); err != nil {
+		return errs.NewMigrationError(op, errs.CodeMigrationLockFailed, err)
 	}
 	return nil
 }

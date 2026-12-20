@@ -29,6 +29,22 @@ type SchemaDriver interface {
 	AtomicityLevel() AtomicityLevel
 }
 
+// MigrationWaiter is an optional SchemaDriver capability: waiting for another
+// run that is applying a migration.
+//
+// Migrate with MigrationConfig.NoFolder uses it before it refuses a database.
+// A database can look damaged only because another run is halfway: on a
+// driver without transactional DDL, the tables of an unfinished migration are
+// visible and not recorded yet. Without this capability, Migrate reads the
+// database a second time and waits for nobody. A driver whose runs can overlap
+// and whose AtomicityLevel isn't AtomicityFull needs it.
+type MigrationWaiter interface {
+	// WaitForMigration takes the lock that ApplyMigration holds for the
+	// ledger table ledgerTable, and gives it back. It returns at once when no
+	// other run holds the lock.
+	WaitForMigration(ctx context.Context, ledgerTable string) error
+}
+
 // MigrationRenderer is an optional driver capability: rendering a Migration
 // as a script in the target database's native language, written next to the
 // migration's .json file. Drivers that can't express migrations as a script
