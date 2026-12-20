@@ -3,6 +3,7 @@
 // with Behemoth.
 //
 //	behemothd config validate -config config.yaml   # check the file
+//	behemothd migrate -config config.yaml -confirm  # migrate its database
 //
 // A program with other plugins or databases is a main like this one, which
 // passes its own lists to service.Main.

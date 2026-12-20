@@ -107,10 +107,21 @@ type Migration struct {
 	// Folder is the directory that "generate_only" writes the scripts to,
 	// and is required there. It can't be set with "managed".
 	Folder string `config:"folder"`
+
+	// Leave lists questions, by ID, that every run of the migrate command
+	// settles without losing data, such as alter_column_users_plan for a
+	// column that stays longer than the declared one. It never drops,
+	// renames, or shortens anything. It is migration.RunOptions.Leave, and
+	// can't be set with "generate_only".
+	//
+	// An ID names a column, so it also settles the question about a later
+	// change to that column. Each run prints the columns that differ from
+	// what is declared because they were left as they are.
+	Leave []string `config:"leave"`
 }
 
-// Validate returns a configuration error when Path is unknown, or when
-// Folder is missing or set where Path has no use for it.
+// Validate returns a configuration error when Path is unknown, when Folder is
+// missing, or when Folder or Leave is set where Path has no use for it.
 func (m Migration) Validate() error {
 	const op = "service.Migration.Validate"
 	switch m.Path {
@@ -124,6 +135,10 @@ func (m Migration) Validate() error {
 		if m.Folder == "" {
 			return errs.NewConfigurationError(op, fmt.Sprintf(
 				"folder is empty: name the directory that the path %q writes the scripts to", m.Path), nil)
+		}
+		if len(m.Leave) > 0 {
+			return errs.NewConfigurationError(op, fmt.Sprintf(
+				"leave is set, and the path %q keeps its answers in draft.json in the folder: remove leave", m.Path), nil)
 		}
 	default:
 		return errs.NewConfigurationError(op, fmt.Sprintf(

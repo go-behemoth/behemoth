@@ -59,6 +59,15 @@ type Program struct {
 	// RefuseMigrate returns the reason to print when migrate doesn't apply,
 	// because the path isn't migration.PathManaged. Required.
 	RefuseMigrate func(cfg migration.MigrationConfig) string
+
+	// MigrateAnswerHelp is a sentence to add to the help of migrate's
+	// -answer flag, such as which applications it is for. Empty adds none.
+	MigrateAnswerHelp string
+
+	// Leave returns the questions that every migrate run settles without
+	// losing data (migration.RunOptions.Leave). Command.Run calls it after
+	// the prepare function, which can be what reads them. Nil means none.
+	Leave func() []string
 }
 
 // Command is one of the two migration commands. [Commands] returns them.
@@ -144,8 +153,8 @@ func (cmd Command) Run(ctx context.Context, p Program, args []string, stdin io.R
 		flags += " [-no-input]"
 	}
 	answerHelp := "answer a question, as `ID=LABEL`: the question's id and the label of one of its options. Repeat it for several"
-	if !cmd.asks {
-		answerHelp += ". Only for an application without a migrations folder"
+	if !cmd.asks && p.MigrateAnswerHelp != "" {
+		answerHelp += ". " + p.MigrateAnswerHelp
 	}
 	fs.Var(given, "answer", answerHelp)
 	flags += " [-answer ID=LABEL]..."
@@ -221,6 +230,9 @@ func (cmd Command) Run(ctx context.Context, p Program, args []string, stdin io.R
 		}
 	} else {
 		opts.Answers = given
+		if p.Leave != nil {
+			opts.Leave = p.Leave()
+		}
 	}
 
 	res, err := cmd.run(ctx, app.Migration, app.Declared(), be, opts)

@@ -1,14 +1,18 @@
 package service
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/internal/migratecmd"
 	"github.com/go-behemoth/behemoth/storage/database"
 )
 
@@ -36,23 +40,41 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 // That is the program behemothd. A build of your own adds its plugins and
 // databases to the two lists.
 //
-// The one command so far is "config validate", which checks a configuration
-// file without a database and without the secrets.
+// The commands so far:
+//
+//   - "config validate" checks a configuration file, without a database and
+//     without the secrets.
+//   - "migrate" shows the next migration of the file's database, and applies
+//     it with -confirm.
+//   - "generate" writes the next migration to a folder, for a file that
+//     leaves the migrations to another tool.
+//
+// An interrupt and SIGTERM, which a container's platform sends to stop it,
+// cancel the command.
 func Main(factories []core.PluginFactory, openers []database.Opener) {
-	os.Exit(run(os.Args[1:], os.Environ(), os.Stdout, os.Stderr, factories, openers))
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	code := run(ctx, os.Args[1:], os.Environ(), os.Stdin, os.Stdout, os.Stderr, factories, openers)
+	stop()
+	os.Exit(code)
 }
 
 // run runs the command that the arguments after the program's name (args)
-// name, and returns its exit code. environ is the environment, in the form of
-// os.Environ. Results and the usage that was asked for go to stdout, and
-// everything else to stderr.
-func run(args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+// name, until it ends or ctx does, and returns its exit code. environ is the
+// environment, in the form of os.Environ. "generate" reads the answers to its
+// questions from stdin when that is a terminal. Results and the usage that was
+// asked for go to stdout, and everything else to stderr.
+func run(ctx context.Context, args, environ []string, stdin io.Reader, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	if len(args) > 0 && isHelp(args[0]) {
 		usage(stdout)
 		return exitOK
 	}
 	if len(args) > 1 && args[0] == "config" && args[1] == "validate" {
 		return configValidate(args[2:], environ, stdout, stderr, factories, openers)
+	}
+	for _, cmd := range migratecmd.Commands() {
+		if len(args) > 0 && args[0] == cmd.Name {
+			return runMigration(ctx, cmd, args[1:], environ, stdin, stdout, stderr, factories, openers)
+		}
 	}
 	if len(args) > 0 {
 		// Two words at most: the rest could be anything.
@@ -74,8 +96,17 @@ func isHelp(arg string) bool {
 const validateSummary = "Check the configuration file, without a database and without the secrets."
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "Usage: %s <command> [flags]\n\nCommands:\n  %-16s %s\n\n\"%s <command> -h\" lists a command's flags.\n",
-		program, "config validate", validateSummary, program)
+	fmt.Fprintf(w, "Usage: %s <command> [flags]\n\nCommands:\n  %-16s %s\n", program, "config validate", validateSummary)
+	for _, cmd := range migratecmd.Commands() {
+		fmt.Fprintf(w, "  %-16s %s\n", cmd.Name, cmd.Summary)
+	}
+	fmt.Fprintf(w, "\n\"%s <command> -h\" lists a command's flags.\n", program)
+}
+
+// configFlag adds the flag -config to flags, which sets path to the
+// configuration file's path.
+func configFlag(flags *flag.FlagSet, path *string) {
+	flags.StringVar(path, "config", defaultConfigPath, "the configuration `file`")
 }
 
 // configValidate runs "config validate" with the arguments after it (args).
@@ -84,7 +115,8 @@ func configValidate(args, environ []string, stdout, stderr io.Writer, factories 
 	name := program + " config validate"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
-	path := flags.String("config", defaultConfigPath, "the configuration `file`")
+	var path string
+	configFlag(flags, &path)
 	flags.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: %s [-config file]\n\n%s\nA variable named %s and a key's path, such as\n%sDATABASE__ADAPTER, overrides the key.\n\nFlags:\n",
 			name, validateSummary, overridePrefix, overridePrefix)
@@ -102,7 +134,7 @@ func configValidate(args, environ []string, stdout, stderr io.Writer, factories 
 		return exitUsage
 	}
 
-	_, app, err := prepare(*path, environ, factories, openers)
+	_, app, err := prepare(path, environ, factories, openers)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitFailure
@@ -113,6 +145,6 @@ func configValidate(args, environ []string, stdout, stderr io.Writer, factories 
 	}
 	fmt.Fprintf(stdout, "%s: no problem found. Plugins: %s.\n"+
 		"Not checked: the secrets, the database, and what the service checks when it starts, such as whether a plugin has the mail sender it needs.\n",
-		*path, plugins)
+		path, plugins)
 	return exitOK
 }

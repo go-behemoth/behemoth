@@ -555,6 +555,9 @@ func TestAnswerFlagUsage(t *testing.T) {
 	}
 
 	f := newFixture(t)
+	if code, _, stderr := f.run("migrate", "-h"); code != ExitOK || !strings.Contains(stderr, "Only for an application without a migrations folder") {
+		t.Errorf("migrate -h: exit code = %d, stderr = %q, want whom -answer is for", code, stderr)
+	}
 	if code, _, stderr := f.run("generate", "-h"); code != ExitOK || !strings.Contains(stderr, "-answer ID=LABEL") {
 		t.Errorf("generate -h: exit code = %d, stderr = %q; want -answer described", code, stderr)
 	}

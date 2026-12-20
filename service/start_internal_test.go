@@ -40,6 +40,7 @@ const (
 // parts of engine.Boot that use one: the secret_versions table and the purges.
 type testDatabase struct {
 	openErr, readErr, closeErr error
+	empty                      bool   // the database has no tables
 	lacksTable                 string // the table that the database doesn't have
 	lacksColumn                string // the column that its table users doesn't have
 
@@ -65,8 +66,8 @@ func (db *testDatabase) opener() database.Opener {
 	}}
 }
 
-func (db *testDatabase) TableExists(context.Context, string) (bool, error) {
-	return false, errors.New("not used")
+func (db *testDatabase) TableExists(_ context.Context, name string) (bool, error) {
+	return !db.empty && name != db.lacksTable, db.readErr
 }
 
 func (db *testDatabase) Introspect(_ context.Context, name string) (migration.IntrospectedTable, error) {
@@ -79,7 +80,7 @@ func (db *testDatabase) Introspect(_ context.Context, name string) (migration.In
 			table.Columns = append(table.Columns, schema.Column{Name: column})
 		}
 	}
-	return migration.IntrospectedTable{Schema: table, Kind: migration.ObjectTable, Exists: name != db.lacksTable}, nil
+	return migration.IntrospectedTable{Schema: table, Kind: migration.ObjectTable, Exists: !db.empty && name != db.lacksTable}, nil
 }
 
 // events is what happened during a test, in order.

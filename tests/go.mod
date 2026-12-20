@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/go-behemoth/behemoth v0.2.0
+	github.com/go-behemoth/behemoth/service v0.0.0
 	github.com/go-behemoth/behemoth/storage/adapters/bun v0.0.0
 	github.com/go-behemoth/behemoth/storage/adapters/gorm v0.0.0
 	github.com/go-behemoth/behemoth/storage/adapters/mongo v0.0.0
@@ -73,8 +74,8 @@ require (
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/jackc/pgpassfile v1.0.0 // indirect
 	github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 // indirect
-	github.com/jackc/pgx/v5 v5.7.2
-	github.com/jackc/puddle/v2 v2.2.2 // indirect
+	github.com/jackc/pgx/v5 v5.13.0
+	github.com/jackc/puddle/v2 v2.2.3 // indirect
 	github.com/jinzhu/inflection v1.0.0 // indirect
 	github.com/jinzhu/now v1.1.5 // indirect
 	github.com/klauspost/compress v1.20.3 // indirect
@@ -128,6 +129,8 @@ require (
 )
 
 replace github.com/go-behemoth/behemoth => ../
+
+replace github.com/go-behemoth/behemoth/service => ../service
 
 replace github.com/go-behemoth/behemoth/storage/adapters/bun => ../storage/adapters/bun
 

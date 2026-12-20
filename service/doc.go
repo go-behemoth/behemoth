@@ -11,5 +11,5 @@
 // list. Config is the configuration file.
 //
 // Experimental: the package is being built. The program can check a
-// configuration file, and can't run the service yet.
+// configuration file and migrate its database, and can't run the service yet.
 package service

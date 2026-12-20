@@ -136,7 +136,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 // the user is the developer who set them.
 func migrateProgram() migratecmd.Program {
 	return migratecmd.Program{
-		Name: program,
+		Name:              program,
+		MigrateAnswerHelp: "Only for an application without a migrations folder",
 		RefuseGenerate: func(migration.MigrationConfig) string {
 			return fmt.Sprintf("MigrationConfig.NoFolder is set: this application has no migrations folder to write to. \"%s migrate\" shows the next migration, and applies it with -confirm", program)
 		},

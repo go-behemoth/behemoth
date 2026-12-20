@@ -7,7 +7,7 @@ The code lives in:
 - `migration/backend.go`: `Backend`, `Generate`, `Migrate`, `RunOptions`, `DraftPath`
 - `storage/adapters/postgres/backend.go`, `storage/adapters/mysql/backend.go`: `MigrationBackend`
 - `cli/`: the commands, as a library
-- `internal/migratecmd/`: `generate` and `migrate`, which `cli` runs and the standalone service will
+- `internal/migratecmd/`: `generate` and `migrate`, which `cli` and the standalone service run
 - `cmd/behemoth/`: the launcher, the program a developer installs
 - `internal/secretcmd/`: `behemoth secret generate`, which `cli` and the launcher both run
 - `examples/cli/`: an application that uses both
@@ -66,7 +66,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 `Run` answers `help` and `secret` without calling the application's functions, so the functions may be nil when the first argument is `help` or `secret`. `secret` goes to `secretcmd.Run`, described below.
 
-**`generate` and `migrate`, in `internal/migratecmd`.** `cli.Run` picks the command, and `migratecmd` runs it. Its `Program` holds what differs between two programs that offer the commands: the name in the messages, flags of their own, and the reasons printed when a command doesn't apply. `cli` names the fields of `MigrationConfig` there, because its user is the developer who set them. The operator of a service knows the keys of a file.
+**`generate` and `migrate`, in `internal/migratecmd`.** `cli.Run` picks the command, and `migratecmd` runs it. Its `Program` holds what differs between two programs that offer the commands: the name in the messages, flags of their own, the questions that every `migrate` run leaves, and the reasons printed when a command doesn't apply. `cli` names the fields of `MigrationConfig` there, because its user is the developer who set them. The operator of a service knows the keys of a file.
 
 Each command is a `migratecmd.Command` value, and both run the same steps (`Command.Run`):
 

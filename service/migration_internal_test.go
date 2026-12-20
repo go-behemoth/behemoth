@@ -21,6 +21,7 @@ func TestMigrationSection(t *testing.T) {
 	}{
 		"empty":         {Migration{}, managed},
 		"managed":       {Migration{Path: migration.PathManaged}, managed},
+		"leave":         {Migration{Leave: []string{"alter_column_users_plan"}}, managed},
 		"generate_only": {Migration{Path: migration.PathGenerateOnly, Folder: "/migrations"}, migration.MigrationConfig{Path: migration.PathGenerateOnly, FolderPath: "/migrations"}},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -41,7 +42,9 @@ func TestMigrationSectionRefuses(t *testing.T) {
 		"a folder with the default path": {Migration{Folder: "/migrations"}, `folder is set, and the path "managed" writes no files`},
 		"a folder with managed":          {Migration{Path: migration.PathManaged, Folder: "/migrations"}, `folder is set, and the path "managed" writes no files`},
 		"generate_only without a folder": {Migration{Path: migration.PathGenerateOnly}, `folder is empty: name the directory that the path "generate_only" writes the scripts to`},
-		"an unknown path":                {Migration{Path: "manged"}, `path is "manged"; use "managed" or "generate_only"`},
+		"leave with generate_only": {Migration{Path: migration.PathGenerateOnly, Folder: "/migrations", Leave: []string{"a"}},
+			`leave is set, and the path "generate_only" keeps its answers in draft.json in the folder`},
+		"an unknown path": {Migration{Path: "manged"}, `path is "manged"; use "managed" or "generate_only"`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := tc.section.Validate()

@@ -2,7 +2,7 @@
 
 Package `service` sets Behemoth up from one configuration file, without Go code of your own. `behemothd` is its program. It includes every Behemoth plugin, and the PostgreSQL and MySQL adapters.
 
-**Experimental:** `behemothd` checks a configuration file. It can't run the service yet, and the file's keys can still change.
+**Experimental:** `behemothd` checks a configuration file and migrates its database. It can't run the service yet, and the file's keys can still change.
 
 ## Write the file
 
@@ -71,6 +71,8 @@ Connection strings and secrets stay out of the file. A key such as `dsn` names a
 - `managed`, the default: Behemoth plans the migrations and applies them. Their history is in the database, and there are no migration files.
 - `generate_only`: Behemoth writes each migration to `migration.folder` as a script and applies none. You run the scripts with a tool of your own. `folder` is required.
 
+[Migrate the database](#migrate-the-database) shows the commands for both.
+
 ## Override a key with a variable
 
 An environment variable can set any key of the file except `version`. Its name is `BEHEMOTH_CONFIG__` and the key's path in uppercase, with two underscores between the parts:
@@ -126,6 +128,47 @@ A file without a problem can still be refused when the service starts, which als
 - whether the session cookie's settings fit `router.base_url`: an `http` address needs `router.carrier.cookie_insecure`, and an `https` address refuses it
 
 The exit code is 0 when there is no problem, 1 when there is one, and 2 for an unknown command or flag.
+
+## Migrate the database
+
+Run the migration before you start a new version of the service, and after a change to the file that adds a plugin. The command needs the connection string. It doesn't read the master secret or the `mail` and `sms` secrets, so you don't have to give them to the job that runs it.
+
+On the `managed` path, `migrate` does all of it:
+
+```bash
+behemothd migrate -config config.yaml            # show the next migration and its SQL, and change nothing
+behemothd migrate -config config.yaml -confirm   # plan it again, and apply it
+```
+
+Several runs can start at the same time, for example one for each replica. One applies the migration, and the others find nothing left to do.
+
+On the `generate_only` path, `generate -confirm` writes the next migration and its script to `migration.folder`. `generate` without `-confirm` only shows it.
+
+### Answer a question
+
+A change that can lose data, such as a shorter column, stops `migrate` before it changes anything. The command prints the question and its options. Run it again with an answer, which holds for that run:
+
+```bash
+behemothd migrate -config config.yaml -confirm -answer 'alter_column_users_plan=Apply alter'
+```
+
+To leave the column as it is on every run, for example in a job that nobody watches, put the question's ID in the file:
+
+```yaml
+migration:
+  leave: [alter_column_users_plan]
+```
+
+- `leave` never drops, renames, or shortens anything. An ID that a run doesn't raise is ignored.
+- An ID names a column, so it also settles the question about a later change to that column. Each run prints the columns that differ from what Behemoth declares because they were left as they are. Read that list after an upgrade.
+- An `-answer` comes before `leave`.
+- `leave` is for the `managed` path. With `generate_only`, the answers are in `draft.json` in the folder, and a file that sets both is refused.
+
+[Migrate without a migrations folder](cli.md#migrate-without-a-migrations-folder) explains the other questions and the limits of the `managed` path. `behemoth migrate` there is `behemothd migrate` here.
+
+### Stop a migration
+
+`SIGTERM` and Ctrl+C cancel the command, which then exits with code 1. On PostgreSQL, a canceled migration changes nothing. MySQL can't undo the statements that already ran, so the database can need a repair, as the [limits](cli.md#migrate-without-a-migrations-folder) describe. Give a migration job on MySQL enough time to finish.
 
 ## Add a plugin or a database of your own
 

@@ -24,6 +24,7 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/store` | the store, and the session and token managers | Docker for the store contract on every database; SQLite for the rest |
 | `tests/plugins` | the plugins, booted by `engine.Boot` over SQLite | nothing |
 | `tests/engine` | the `Instance` that `engine.Boot` returns: what `Close` stops and waits for, and how a `Boot` that fails stops what it started | nothing |
+| `tests/service` | the standalone service's program, run as a process with a configuration file | Docker: PostgreSQL and MySQL containers |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
 
 Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.

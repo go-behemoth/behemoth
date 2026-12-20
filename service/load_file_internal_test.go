@@ -88,6 +88,7 @@ database:
 migration:
   path: generate_only
   folder: /migrations
+  leave: [alter_column_users_plan]
 router:
   base_path: /auth
   base_url: https://auth.example.com
@@ -175,7 +176,7 @@ func TestLoadAFileWithEveryKey(t *testing.T) {
 			Adapter: "mysql", DSN: secretsource.Variable{Name: "AUTH_DSN"},
 			Pool: database.Pool{MaxOpenConns: 20, MaxIdleConns: 5, ConnMaxLifetime: 30 * time.Minute, ConnMaxIdleTime: 5 * time.Minute},
 		},
-		Migration: Migration{Path: migration.PathGenerateOnly, Folder: "/migrations"},
+		Migration: Migration{Path: migration.PathGenerateOnly, Folder: "/migrations", Leave: []string{"alter_column_users_plan"}},
 		Router: httpapi.RouterConfig{
 			BasePath: "/auth", BaseURL: "https://auth.example.com", TrustedOrigins: []string{"https://app.example.com"},
 			TrustedProxies: []string{"10.0.0.0/8"}, ClientIPHeader: "X-Real-IP", RequestIDHeader: "X-Correlation-ID",

@@ -10,11 +10,13 @@ The code lives in:
 - `service/validate.go`: `prepare`, which loads the file, checks it, builds the plugins, and calls `engine.Prepare`
 - `service/start.go`: `start`, which opens the database and boots the service, and `running.close`, which stops both
 - `service/builtin.go`: `Factories` and `Openers`, the plugins and databases that come with the service
-- `service/main.go`: `Main` and the commands
+- `service/main.go`: `Main`, the list of commands, and `config validate`
+- `service/migrate.go`: `migrate` and `generate`
+- `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The one command is `config validate`. No command calls `start` yet. Migrating, serving requests, and the image are parts 5 to 10 of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `config validate`, `migrate` and `generate`. No command calls `start` yet. Serving requests and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -52,7 +54,23 @@ start
 
 `Config.bootConfig` copies the sections into `engine.BootConfig`. `TestBootConfigHasEverySetting` loads a file that sets every key, and fails for a field of `BootConfig` that stays zero.
 
-The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `[Not built]` Tests on PostgreSQL and MySQL containers. They belong in `tests/` and run the program, so they need the `migrate` command.
+The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `[Not built]` Tests of `start` on PostgreSQL and MySQL containers. They belong in `tests/service`, which runs the program, so they need a command that calls `start`.
+
+## The migration commands
+
+```
+runMigration
+  migratecmd.Command.Run    the flags, the questions, and the report
+    prepare                 the same as config validate
+    database.Open           reads the DSN, and no other secret
+    migration.Migrate       or Generate
+```
+
+`internal/migratecmd` has the commands, and the `behemoth` command line runs the same ones. [Its page](../migrations/cli.md) explains them. `runMigration` gives it the `-config` flag, the reasons for refusing a command in terms of the file's keys, and `migration.leave`.
+
+- A migration job gets the connection string alone. The job runs outside the service, often with other rights, so it holds no secret that it doesn't use.
+- `Main` cancels the command's context on `SIGTERM`, which a container's platform sends. The command then rolls back or reports what it can't undo, and closes the database.
+- `tests/service` runs its own test binary as the program, with a small plugin added. The length of that plugin's column is a key of the file, so a test can change the declared tables between two runs.
 
 ## Where an error points
 
@@ -86,7 +104,7 @@ An override that isn't valid YAML is reported without its value, and without the
 - *Structs of the service's own, copied into the library's.* The file's format would not follow a change in the library. Each new setting would be written three times, and a missed copy would be a key that does nothing.
 - *The library's structs.* One definition of each key, its default, and its check. A key renamed in the library changes the file's format.
 
-**Decision:** the library's structs. The saved lists of keys show a renamed key in review. `migration` is the exception, with a struct of two keys, because half of `MigrationConfig` makes no sense in a file: `managed` always sets `NoFolder`, as [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) explains, and `generate_only` always needs a folder.
+**Decision:** the library's structs. The saved lists of keys show a renamed key in review. `migration` is the exception, with a struct of its own, because half of `MigrationConfig` makes no sense in a file: `managed` always sets `NoFolder`, as [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) explains, and `generate_only` always needs a folder.
 
 **Revisit if:** a setting of the library has to change its name while files that use the old one still exist.
 
@@ -138,6 +156,18 @@ An override that isn't valid YAML is reported without its value, and without the
 **Decision:** `behemothd` is in the service's module, although `go install` can't install it. In the root module, it would bring the YAML library and the database drivers to every application that imports Behemoth. People will run it from an image, or build a `main` of their own, and neither needs `go install`.
 
 **Revisit if:** the published modules drop their `replace` lines.
+
+### The file can list questions to leave
+
+**Context:** A migration that can lose data stops and asks. An answer is a flag of one run, and a job that a platform starts has the same arguments every time.
+
+**Options considered:**
+
+- *Flags only.* Somebody who wants to keep a longer column has to pass the answer on every run.
+- *Answers in the file.* An answer such as `Apply alter` would outlast the change it was written for, and could shorten the column again at a later upgrade.
+- *A list of questions to leave.* It can't lose data.
+
+**Decision:** the list, as `migration.leave`. An ID also settles a later change to the same column, so each run prints the columns that were left. `generate_only` keeps its answers in the folder's `draft.json`, and refuses the key.
 
 ## Left to `Boot`
 

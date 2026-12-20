@@ -37,6 +37,7 @@ func TestConfigKeys(t *testing.T) {
 		"mail.timeout",
 		"mail.url",
 		"migration.folder",
+		"migration.leave[]",
 		"migration.path",
 		"outbound.follow_redirects",
 		"outbound.timeout",

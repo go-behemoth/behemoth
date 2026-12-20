@@ -7,6 +7,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -144,6 +145,55 @@ func TestProgramFlags(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("stderr = %q, want %q in it", stderr, want)
 		}
+	}
+}
+
+// The questions that the program leaves reach migrate with the answers of the
+// run. The prepare function can be what reads them.
+func TestProgramLeave(t *testing.T) {
+	var got migration.RunOptions
+	migrate := Commands()[1]
+	migrate.run = func(_ context.Context, _ migration.MigrationConfig, _ migration.Declared, _ migration.Backend, opts migration.RunOptions) (*migration.RunResult, error) {
+		got = opts
+		return &migration.RunResult{}, nil
+	}
+	var leave []string
+	prepare := func() (*engine.PreparedApp, error) {
+		leave = []string{"alter_column_notes_id"}
+		return engine.Prepare(nil, engine.PrepareConfig{Migration: migration.MigrationConfig{Path: migration.PathManaged, NoFolder: true}})
+	}
+	open := func(context.Context, *engine.PreparedApp) (migration.Backend, error) { return migration.Backend{}, nil }
+
+	for name, tc := range map[string]struct {
+		leave func() []string
+		want  []string
+	}{
+		"none": {nil, nil},
+		"one":  {func() []string { return leave }, []string{"alter_column_notes_id"}},
+	} {
+		p := notesd()
+		p.Leave = tc.leave
+		var out, errOut bytes.Buffer
+		code := migrate.Run(context.Background(), p, []string{"-answer", "a=b"}, nil, &out, &errOut, prepare, open)
+		if code != exitOK || !slices.Equal(got.Leave, tc.want) || got.Answers["a"] != "b" {
+			t.Errorf("%s: exit code = %d, options = %+v, stderr = %q; want to leave %v", name, code, got, errOut.String(), tc.want)
+		}
+	}
+}
+
+// The help of migrate's -answer says whom it is for, in the program's words.
+func TestProgramAnswerHelp(t *testing.T) {
+	p := notesd()
+	const end = "Repeat it for several\n"
+	if _, _, stderr := runAs(p, "migrate", migration.MigrationConfig{}, "-h"); !strings.Contains(stderr, end) {
+		t.Errorf("stderr = %q, want nothing after %q", stderr, end)
+	}
+	p.MigrateAnswerHelp = "Only on Mondays"
+	if _, _, stderr := runAs(p, "migrate", migration.MigrationConfig{}, "-h"); !strings.Contains(stderr, "Repeat it for several. Only on Mondays\n") {
+		t.Errorf("stderr = %q, want the program's sentence", stderr)
+	}
+	if _, _, stderr := runAs(p, "generate", migration.MigrationConfig{}, "-h"); strings.Contains(stderr, "Mondays") {
+		t.Errorf("stderr = %q; want the sentence on migrate alone", stderr)
 	}
 }
 
