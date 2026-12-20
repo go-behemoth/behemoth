@@ -50,6 +50,7 @@ core                            80
 dispatch                        80
 engine                          80
 errs                            80
+internal/migratecmd             80
 messaging                       80
 migration                       80
 models                          80

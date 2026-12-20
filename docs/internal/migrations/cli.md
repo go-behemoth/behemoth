@@ -7,6 +7,7 @@ The code lives in:
 - `migration/backend.go`: `Backend`, `Generate`, `Migrate`, `RunOptions`, `DraftPath`
 - `storage/adapters/postgres/backend.go`, `storage/adapters/mysql/backend.go`: `MigrationBackend`
 - `cli/`: the commands, as a library
+- `internal/migratecmd/`: `generate` and `migrate`, which `cli` runs and the standalone service will
 - `cmd/behemoth/`: the launcher, the program a developer installs
 - `internal/secretcmd/`: `behemoth secret generate`, which `cli` and the launcher both run
 - `examples/cli/`: an application that uses both
@@ -65,9 +66,11 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 `Run` answers `help` and `secret` without calling the application's functions, so the functions may be nil when the first argument is `help` or `secret`. `secret` goes to `secretcmd.Run`, described below.
 
-`generate` and `migrate` are each a `command` value, and run the same steps (`command.exec`):
+**`generate` and `migrate`, in `internal/migratecmd`.** `cli.Run` picks the command, and `migratecmd` runs it. Its `Program` holds what differs between two programs that offer the commands: the name in the messages, flags of their own, and the reasons printed when a command doesn't apply. `cli` names the fields of `MigrationConfig` there, because its user is the developer who set them. The operator of a service knows the keys of a file.
 
-1. Parse `-confirm` and `-answer`, and `-no-input` for `generate`, the command that asks its questions in a terminal (`asks`). An unknown flag, a malformed or repeated `-answer` (`answers.Set`), or a stray argument ends with the usage and exit code 2.
+Each command is a `migratecmd.Command` value, and both run the same steps (`Command.Run`):
+
+1. Parse the program's own flags, `-confirm` and `-answer`, and `-no-input` for `generate`, the command that asks its questions in a terminal (`asks`). An unknown flag, a malformed or repeated `-answer` (`answers.Set`), or a stray argument ends with the usage and exit code 2.
 2. Call the `PrepareFunc`.
 3. Ask the command whether it applies to `app.Migration` (`refuse`), before the database is opened. `generate` refuses `NoFolder`, and `migrate` refuses `PathGenerateOnly`. Each message names the other command. `migrate` also refuses `-answer` for an application with a migrations folder.
 4. Call the `BackendFunc`, and call the backend's `Close` when the command ends.
@@ -211,6 +214,18 @@ For an application with `MigrationConfig.NoFolder`, the roles change: `generate`
 
 **Decision:** a struct with a `Close` field. `postgres.MigrationBackend` sets it to `db.Close`, as wrappers such as `sqlx.NewDb` close the handle they were given. `core` never calls it. The `cli` package does, and a caller that shares the `*sql.DB` leaves it alone.
 
+## The migration commands are in an internal package
+
+**Context:** the standalone service needs `migrate` and `generate` too. It prepares its application from a configuration file, which a `-config` flag names, and its program is `behemothd`. `cli.Run` has neither the flag nor the name.
+
+**Options considered:**
+
+- *An option of `cli`, such as a function that takes the program's name and flags.* Public API that only Behemoth's own service needs, and that has to keep working once it ships.
+- *A copy in the service.* The questions, the report and their tests would exist twice, and could drift apart.
+- *An internal package that both run.* `service` is a module of its own, and can still import it, because Go decides by the import path.
+
+**Decision:** the internal package, as for `secret generate`. `internal/secretcmd` can't hold the migration commands: the launcher links it, and it may import only the standard library.
+
 ## The launcher runs `secret generate` itself
 
 **Context:** `behemoth secret generate` prints a new master secret, or a webhook secret. It needs nothing of the application, and is useful where there is none: before a project has its setup, or on the machine an operator creates a Kubernetes Secret from.
@@ -253,7 +268,8 @@ A run that writes a migration removes from the draft the answers it used, those 
 | `migration/backend_test.go` | The checks of `Generate` and `Migrate`, the path checks of the entry points below them, the generate-only path from preview to "no changes", and the managed path through both: a new database, an existing one with its baseline, and a baseline that went stale. `memoryDatabase` is an introspector, a driver and a ledger in memory. |
 | `migration/without_folder_test.go` | `Migrate` with `NoFolder`: an empty database, one that is behind, one that a folder started, the databases it refuses, the refused settings, questions with `Answers` and `Leave`, undeclared columns, a rollback and the upgrade after it, and runs at once: planning again after a faster run, and waiting before a refusal. |
 | `migration/missing_test.go` | `MissingTables`: missing tables and columns, physical names, a view or another object under a table's name, and a database that can't be read. |
-| `cli/cli_test.go` | Usage and exit codes, `generate` with and without `-confirm`, `generate` then `migrate` on the managed path, `migrate` refused on `PathGenerateOnly`, failures of the two functions, a run that stops on a question and lists it, a question asked and answered, `-no-input`, an interrupt while asking, `-answer` and its usage errors and refusals, `answerer` on a pipe, a regular file and `os.DevNull`, `describe`, and `secret generate` with nil functions and with functions that fail the test when called. The application is a real `Prepare` with an application table; the database is a map. |
+| `cli/cli_test.go` | Usage and exit codes, `generate` with and without `-confirm`, `generate` then `migrate` on the managed path, `migrate` refused on `PathGenerateOnly`, failures of the two functions, a run that stops on a question and lists it, a question asked and answered, `-no-input`, an interrupt while asking, `-answer` and its usage errors and refusals, and `secret generate` with nil functions and with functions that fail the test when called. The application is a real `Prepare` with an application table; the database is a map. |
+| `internal/migratecmd/*_test.go` | What differs between programs: the name in every message, a program's own flags, its reasons for a refused command, and the caller of a run. `answerer` on a pipe, a regular file and `os.DevNull`, and `describe`. |
 | `migration/prompt_test.go` | A new question left open, `Question.Open`, the prompt asking open questions only, saving each answer, asking again on a bad answer, stopping at the end of the input and on an interrupt, `RunOptions.Presenter` through `Generate`, `columnChange`, a draft written without HTML escapes, a draft never read half written while answers are saved. |
 | `migration/given_test.go` | `FilePresenter.Given`: an answer matched by label and saved, one that replaces the draft's and clears a stale flag, refused answers, and given answers before the prompt. |
 | `cmd/behemoth/main_test.go` | `findApp`, `checkEntryPoints`, the generated source, and `TestLauncherRunsAnApplication`, which writes a module to a temporary directory, runs the launcher in it and checks the migration file, the untouched tree and the exit code. It is skipped with `-short`. `TestLauncherAnswersSecretWithoutAnApplication` runs `secret generate` in an empty directory with an empty `PATH`, where `generate` fails, and with `-app` naming a directory that doesn't exist. `TestLauncherNeedsOnlyTheStandardLibrary` reads the imports of the launcher's and `internal/secretcmd`'s files, those built only on another platform included, and refuses `C` and any path outside the standard library other than the launcher's import of `internal/secretcmd`. |

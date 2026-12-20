@@ -206,7 +206,7 @@ behemoth generate -confirm -answer 'alter_column_users_plan=Apply alter'
 | the change a narrowing makes, in its description | `migration/planner.go` (`columnChange`) |
 | the prompt | `migration/prompt.go` (`PromptPresenter`) |
 | `RunOptions.Presenter` | `migration/backend.go` |
-| the terminal check, `-no-input`, `-answer`, the lists | `cli/cli.go` |
+| the terminal check, `-no-input`, `-answer`, the lists | `internal/migratecmd/migratecmd.go` |
 | the tests | `migration/prompt_test.go`, `migration/given_test.go`, `migration/resolver_test.go`, `cli/cli_test.go` |
 
 `examples/init/migrate.go` builds its own `FilePresenter` and keeps answering by file. An open question stops its `migrate` command with the same error.

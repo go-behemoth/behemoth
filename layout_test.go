@@ -29,7 +29,7 @@ var layoutRows = [][]string{
 	{"auth", "dispatch", "ratelimit", "messaging"},
 	{"httpapi"},
 	{"plugins/*"},
-	{"engine", "cli", "cmd/*"},
+	{"engine", "internal/migratecmd", "cli", "cmd/*"},
 	{"service", "service/*"},
 	{"examples/*", "tests", "tests/*"},
 }
@@ -42,7 +42,8 @@ var sameRow = map[string][]string{
 	"plugins/username":    {"plugins/emailpassword"},
 	"plugins/phonenumber": {"plugins/emailpassword"},
 	"plugins/twofactor":   {"plugins/twofactor/totp", "plugins/phonenumber"},
-	"cli":                 {"engine"},
+	"internal/migratecmd": {"engine"},
+	"cli":                 {"engine", "internal/migratecmd"},
 	"cmd/*":               {"cli", "engine"},
 	"service/*":           {"service"},
 }
