@@ -167,7 +167,7 @@ behemothd migrate -config config.yaml -confirm   # plan it again, and apply it
 
 Several runs can start at the same time, for example one for each replica. One applies the migration, and the others find nothing left to do.
 
-On the `generate_only` path, `generate -confirm` writes the next migration and its script to `migration.folder`. `generate` without `-confirm` only shows it.
+On the `generate_only` path, `generate -confirm` writes the next migration and its script to `migration.folder`. `generate` without `-confirm` only shows it. In a terminal, it asks its questions, and [elsewhere](cli.md#questions) it takes the answers from `-answer` or from `draft.json` in the folder.
 
 ### Answer a question
 
@@ -183,6 +183,8 @@ To leave the column as it is on every run, for example in a job that nobody watc
 migration:
   leave: [alter_column_users_plan]
 ```
+
+These rules apply:
 
 - `leave` never drops, renames, or shortens anything. An ID that a run doesn't raise is ignored.
 - An ID names a column, so it also settles the question about a later change to that column. Each run prints the columns that differ from what Behemoth declares because they were left as they are. Read that list after an upgrade.

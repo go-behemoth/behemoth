@@ -91,6 +91,7 @@ An override that isn't valid YAML is reported without its value, and without the
 - Every field of `engine.BootConfig` and `engine.PrepareConfig` has a section, or a reason for having none. `TestEveryLibrarySettingHasAKeyOrAReason` fails for a field that has neither. Without it, a new setting could be missing from the service and nobody would notice.
 - A key that has shipped keeps its name. `TestConfigKeys` compares the keys with a saved list.
 - `Factories` has every plugin under `plugins/` that has a `factory.go`. `TestFactoriesHoldsEveryPluginOfTheRepository` compares the two.
+- `config validate -database` changes nothing in the database. `tests/service` runs it over a read-only connection, so a write by any later check fails there.
 - The example file and the variables on the API page work. `TestDocumentedFile` reads them from the page.
 
 ## Design decisions
