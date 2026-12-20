@@ -8,12 +8,13 @@ The code lives in:
 - `service/load.go`: `load`, which reads the file into a `Config`
 - `service/overrides.go`: the environment variables that override keys, and `source`, which says where a value came from
 - `service/validate.go`: `prepare`, which loads the file, checks it, builds the plugins, and calls `engine.Prepare`
+- `service/start.go`: `start`, which opens the database and boots the service, and `running.close`, which stops both
 - `service/builtin.go`: `Factories` and `Openers`, the plugins and databases that come with the service
 - `service/main.go`: `Main` and the commands
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The one command is `config validate`. Migrating, serving requests, and the image are parts 5 to 10 of step 4 in `docs/plans.md`.
+`[Status]` In progress. The one command is `config validate`. No command calls `start` yet. Migrating, serving requests, and the image are parts 5 to 10 of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -33,6 +34,25 @@ prepare
 `prepare` reads no secret and opens no connection. A file can then be checked in CI, where neither exists, and a command that does need them starts from the same result.
 
 The version is checked first, so a file in a newer format gets one error instead of one for each key that this version doesn't know. A variable can't override it, since it describes how the file is written.
+
+## From a prepared app to a running service
+
+```
+start
+  database.Open             reads the DSN, and connects once
+  migration.MissingTables   refuses a database that needs a migration
+  messaging.NewMailPoster   and NewSMSPoster, for the sections the file has
+    CheckSecret             so that a missing secret stops the start
+  engine.Boot               reads the master secret
+```
+
+`start` takes the HTTP driver and the telemetry from its caller. Without a driver, `Boot` builds and checks the routes and serves none. A step that fails closes the database before `start` returns, and a `Boot` that fails stops what it started itself.
+
+`running.close` closes the instance and then the database. A purge that is running, or a rotation of the master secret that is being recorded, uses the database until the instance has stopped. The instance also sends the messages that are still queued. When its context ends first, it closes the database all the same and reports what didn't finish. Stopping the HTTP server before it is up to the caller.
+
+`Config.bootConfig` copies the sections into `engine.BootConfig`. `TestBootConfigHasEverySetting` loads a file that sets every key, and fails for a field of `BootConfig` that stays zero.
+
+The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `[Not built]` Tests on PostgreSQL and MySQL containers. They belong in `tests/` and run the program, so they need the `migrate` command.
 
 ## Where an error points
 
@@ -93,6 +113,17 @@ An override that isn't valid YAML is reported without its value, and without the
 **Context:** A plugin runs when it has a section. A variable for an option of a plugin could create the section.
 
 **Decision:** the variable is refused when the plugin has no section. Otherwise a variable left behind would keep a plugin running, with its routes, after its section was removed from the file. `BEHEMOTH_CONFIG__PLUGINS__TWOFACTOR=` says openly that it turns the plugin on, and works.
+
+### The service refuses to start on a database that lacks a table
+
+**Context:** `Boot` doesn't compare the schema with the database. A service started before its migration would pass its probes, and fail the first request that needs the missing table.
+
+**Options considered:**
+
+- *Migrate at start.* No separate step. Every replica would change the schema, with the rights to do so, and a change that can lose data needs an answer that nobody is there to give.
+- *Check and refuse.* The deployment has to run `migrate` first. The platform shows a service that doesn't start, with the missing tables and the command in its log.
+
+**Decision:** check and refuse, on both migration paths. `MissingTables` looks at names only, and ignores what nothing declares. During a rolling upgrade, the previous version therefore still starts on a database that the new version's `migrate` has changed.
 
 ### The openers are an argument of `Main`
 
