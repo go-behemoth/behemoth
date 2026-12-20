@@ -130,6 +130,8 @@ func migrationBackend(t *testing.T, db *sql.DB, d backendDialect) {
 	backend := ownBackend(d, db, resolver)
 	declared := migration.Declared{Schemas: registry}
 
+	requireMissing(t, ctx, declared, backend, "table app_members")
+
 	// Without Confirm the migration is reported and nothing is written.
 	res, err := migration.Generate(ctx, cfg, declared, backend, migration.RunOptions{})
 	require.NoError(t, err)
@@ -153,6 +155,8 @@ func migrationBackend(t *testing.T, db *sql.DB, d backendDialect) {
 	res, err = migration.Generate(ctx, cfg, declared, backend, migration.RunOptions{Confirm: true})
 	require.NoError(t, err)
 	assert.Equal(t, migration.StatusNoChanges, res.Status, res.Message)
+
+	requireMissing(t, ctx, declared, backend)
 
 	// The managed path's halves: what Driver records, DB reads back.
 	runner := migration.NewMigrationRunner(backend.DB, backend.Driver, cfg, nil)
@@ -225,6 +229,19 @@ func requireLiveMatches(t *testing.T, ctx context.Context, app *engine.PreparedA
 	res, err := migration.Generate(ctx, cfg, app.Declared(), backend, migration.RunOptions{})
 	require.NoError(t, err)
 	require.Equal(t, migration.StatusNoChanges, res.Status, "%s\noperations: %s", res.Message, operations(res.Migration))
+}
+
+// requireMissing compares what the database lacks of the declared tables with
+// want, one description for each table.
+func requireMissing(t *testing.T, ctx context.Context, declared migration.Declared, backend migration.Backend, want ...string) {
+	t.Helper()
+	missing, err := migration.MissingTables(ctx, declared, backend)
+	require.NoError(t, err)
+	got := make([]string, len(missing))
+	for i, m := range missing {
+		got[i] = m.String()
+	}
+	require.ElementsMatch(t, want, got)
 }
 
 // requireColumnLength reads table.column's length back from the database.
@@ -471,22 +488,49 @@ func migrationWithoutFolder(t *testing.T, db *sql.DB, d backendDialect, dropAll 
 		exists, err := ownBackend(d, db, app.Resolver).Introspector.TableExists(ctx, "notes")
 		require.NoError(t, err)
 		require.False(t, exists, "a run without Confirm created a table")
+		missing, err := migration.MissingTables(ctx, app.Declared(), ownBackend(d, db, app.Resolver))
+		require.NoError(t, err)
+		require.Len(t, missing, len(app.Schemas.All()), "every declared table is missing")
 
 		require.Equal(t, "0001", requireStatus(t, app, migration.StatusApplied).Migration.ID)
 		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		requireMissing(t, ctx, app.Declared(), ownBackend(d, db, app.Resolver))
 		requireStatus(t, app, migration.StatusNoChanges)
 
 		// A plugin that adds columns to users, and one that adds tables.
+		older := app
 		app = prepareApp(t, noFolder, notesTable(64, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}))
+		requireMissing(t, ctx, app.Declared(), ownBackend(d, db, app.Resolver),
+			"columns users.username, users.display_username", "column notes.pinned",
+			"table two_factor_failures", "table two_factor_methods", "table two_factor_recovery_codes")
 		res = requireStatus(t, app, migration.StatusApplied)
 		require.Equal(t, "0002", res.Migration.ID)
 		assert.Contains(t, res.Script, d.quote("display_username"))
 		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
 		requireStatus(t, app, migration.StatusNoChanges)
+		requireMissing(t, ctx, app.Declared(), ownBackend(d, db, app.Resolver))
+		// During a rolling upgrade, the older version starts on this database.
+		requireMissing(t, ctx, older.Declared(), ownBackend(d, db, older.Resolver))
+
+		// A view is no table to write to.
+		for _, statement := range []string{"DROP TABLE " + d.quote("notes"), "CREATE VIEW " + d.quote("notes") + " AS SELECT * FROM " + d.quote("users")} {
+			_, err = db.ExecContext(ctx, statement)
+			require.NoError(t, err)
+		}
+		requireMissing(t, ctx, older.Declared(), ownBackend(d, db, older.Resolver), "table notes (the database has a view with this name)")
+		_, err = db.ExecContext(ctx, "DROP VIEW "+d.quote("notes"))
+		require.NoError(t, err)
+	})
+
+	t.Run("ANarrowingChangeNeedsAnAnswer", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		password := emailpassword.New(emailpassword.Options{})
+		app := prepareApp(t, noFolder, notesTable(64, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}))
+		requireStatus(t, app, migration.StatusApplied)
 
 		// A change that can lose data has no answer.
 		app = prepareApp(t, noFolder, notesTable(32, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}))
-		_, err = migrate(t, app, true)
+		_, err := migrate(t, app, true)
 		require.True(t, errs.IsCode(err, errs.CodeMigrationUnresolvedIssues), "%v", err)
 		requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 64)
 	})

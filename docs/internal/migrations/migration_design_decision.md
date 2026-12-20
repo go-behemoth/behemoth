@@ -80,6 +80,21 @@ Both build what the paths share and the caller used to wire by hand: the `FilePr
 
 `MigrationConfig.NoFolder` is the exception, for a deployment with nobody between the two steps. `Migrate` plans and applies in one run, and `Generate` is refused. See *The managed path without a folder* and [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md).
 
+### The check at start
+
+```go
+func MissingTables(ctx context.Context, declared Declared, backend Backend) ([]MissingTable, error)
+```
+
+A migration and the start of the application are separate steps, so a process can start before the migration has run. `MissingTables` (`migration/missing.go`) lists the declared tables and columns that the live database lacks, so that the process can refuse to start. `Boot` doesn't call it: an application decides for itself, and the service's `serve` will always call it.
+
+- It reads the live database through `SchemaIntrospector`, and not the ledger. The generate-only path has no ledger, and a ledger says nothing about a table that somebody dropped.
+- It compares names and ignores types, defaults, and indexes. A live column equals its declaration only after normalization, and a mistake in a driver's rules would then keep a working service from starting.
+- It ignores tables and columns that nothing declares. The old version can then still start during a rolling upgrade, and after a rollback that only removes plugins.
+- A view or another object under a table's name counts as missing. `RunIntrospection` treats it as a blocking problem too.
+
+`[Convention]` The names in the result are the physical ones, since whoever reads the message looks at the database. An introspector returns physical column names, so they are compared as they are, without `canonicalNames`.
+
 ### Driver capabilities
 
 | Interface | Required | Purpose |
@@ -1140,7 +1155,7 @@ Both commands start by reading the run state (`DetermineRunState`): whether the 
 
 ### The managed path without a folder
 
-`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first three steps are built, and this section describes them.
+`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first four steps are built. This section describes the first three, and *The check at start* the fourth.
 
 With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`migration/without_folder.go`), which writes no file:
 

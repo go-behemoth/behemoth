@@ -32,6 +32,13 @@ func (s *DriverTestSuite) TestPlannedTablesGetTheirIndexes() {
 	}
 	s.Require().NoError(registry.Freeze())
 
+	missing := func() []migration.MissingTable {
+		missing, err := migration.MissingTables(s.ctx, migration.Declared{Schemas: registry}, migration.Backend{Introspector: introspector})
+		s.Require().NoError(err)
+		return missing
+	}
+	s.Equal([]migration.MissingTable{{Name: "posts"}, {Name: "users"}}, missing(), "before the migration")
+
 	plan := func() []migration.SchemaOperation {
 		report, err := migration.RunIntrospection(s.ctx, registry, introspector, false)
 		s.Require().NoError(err)
@@ -62,4 +69,5 @@ func (s *DriverTestSuite) TestPlannedTablesGetTheirIndexes() {
 
 	// The database matches the declaration after one migration.
 	s.Empty(plan(), "a second plan")
+	s.Empty(missing(), "after the migration")
 }

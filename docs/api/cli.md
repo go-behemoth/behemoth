@@ -453,6 +453,34 @@ res, err := migration.Generate(ctx, app.Migration, app.Declared(), backend, migr
 // res.Status is migration.StatusNoChanges when the database matches
 ```
 
+### Check the database before your application starts
+
+`migration.MissingTables` returns the declared tables and columns that the database lacks. Call it before `engine.Boot`, so that an application doesn't start on a database that still needs a migration. Without the check, it starts, and the first request that uses the missing table fails.
+
+```go
+missing, err := migration.MissingTables(ctx, app.Declared(), backend)
+if err != nil {
+	return err
+}
+if len(missing) > 0 {
+	for _, m := range missing {
+		log.Printf("the database lacks the %s", m)
+	}
+	return errors.New("the database needs a migration")
+}
+```
+
+Each entry prints what is missing under its name in the database:
+
+```text
+the database lacks the table two_factor_methods
+the database lacks the columns users.username, users.display_username
+```
+
+The check works on both migration paths and changes nothing. It reads `Backend.Introspector` and no other field, so on SQLite or SQL Server you can pass `migration.Backend{Introspector: driver}`.
+
+It looks for names only. A column of another type, or a missing index, passes: `migration.Generate` reports those on the generate-only path. Tables and columns that nothing declares pass too. During a rolling upgrade, the old version can therefore still start on a database that the new version has migrated.
+
 ## Limits
 
 The command line has these limits:

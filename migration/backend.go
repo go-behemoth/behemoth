@@ -194,11 +194,8 @@ func Migrate(ctx context.Context, cfg MigrationConfig, declared Declared, backen
 // generateDeps checks what both paths need and builds the dependencies they
 // share. A nil presenter is the FilePresenter at DraftPath.
 func generateDeps(op string, cfg MigrationConfig, declared Declared, backend Backend, presenter ResolutionPresenter) (GenerateDeps, error) {
-	if declared.Schemas == nil {
-		return GenerateDeps{}, errs.NewConfigurationError(op, "Declared.Schemas is nil: pass PreparedApp.Declared()", nil)
-	}
-	if backend.Introspector == nil {
-		return GenerateDeps{}, errs.NewConfigurationError(op, "Backend.Introspector is required", nil)
+	if err := checkInputs(op, declared, backend); err != nil {
+		return GenerateDeps{}, err
 	}
 	if presenter == nil {
 		presenter = NewFilePresenter(DraftPath(cfg))
@@ -209,6 +206,18 @@ func generateDeps(op string, cfg MigrationConfig, declared Declared, backend Bac
 		Generator:    &DefaultMigrationGenerator{},
 		Renderer:     backend.Renderer,
 	}, nil
+}
+
+// checkInputs refuses a call without the declared tables, or without the
+// means to read the database's own.
+func checkInputs(op string, declared Declared, backend Backend) error {
+	if declared.Schemas == nil {
+		return errs.NewConfigurationError(op, "Declared.Schemas is nil: pass PreparedApp.Declared()", nil)
+	}
+	if backend.Introspector == nil {
+		return errs.NewConfigurationError(op, "Backend.Introspector is required", nil)
+	}
+	return nil
 }
 
 // managedDeps adds what PathManaged needs to generate: the runner, built on
