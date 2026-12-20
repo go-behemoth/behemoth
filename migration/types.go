@@ -223,7 +223,7 @@ type MigrationConfig struct {
 	// steps.
 	//
 	// It needs PathManaged, an empty FolderPath, and no custom migrations
-	// (ValidateMigrationConfig). See ADR-0018.
+	// (ValidateMigrationConfig).
 	NoFolder bool
 }
 

@@ -137,7 +137,7 @@ behemoth generate -confirm -answer 'alter_column_users_plan=Apply alter'
 - **Step 3, an editor round trip.** A text file with one line per question and its explanation in comments, opened in `$EDITOR` and parsed back into the draft. To decide after step 2.
 - **Step 4, a local web page.** With the security requirements above. After step 5.
 - **Step 5, richer answers.** A draft entry that holds a value as well as an index, for the options the design document defers.
-- **Step 6, answers as data.** For the standalone service: a mounted draft, or answers in its configuration file. With the service.
+- **Step 6, answers as data.** For the standalone service, which has no migrations folder and so no draft. The engine's side is built ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)): `RunOptions.Answers` settles one run, and `RunOptions.Leave` can come from a configuration file, since it never drops, renames, or narrows. The service's keys and flags come with its `migrate` command.
 
 ## Design decisions
 

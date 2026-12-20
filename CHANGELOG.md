@@ -56,6 +56,10 @@ Tags are never moved or deleted after they are pushed.
   - `service.Config` is the file. Its sections are the settings of `engine.PrepareConfig` and `engine.BootConfig` that a file can hold, the database, the mail and SMS senders, and the plugins.
   - An environment variable overrides a key of the file, such as `BEHEMOTH_CONFIG__DATABASE__ADAPTER`.
   - `service.Main` is the program, for a build with plugins or databases of your own. `service.Factories` and `service.Openers` list the ones that `behemothd` has.
+- `migration.MigrationConfig.NoFolder`, for a deployment where nobody can generate and commit migration files. `migration.Migrate` and `behemoth migrate` then plan the next migration and apply it in one run, and keep the history in the database alone. On PostgreSQL and MySQL, several runs can start at once. It is experimental, and needs `migration.PathManaged`. See [Migrate without a migrations folder](docs/api/cli.md#migrate-without-a-migrations-folder).
+  - `migration.RunOptions.Answers` answers the questions of one run, and `behemoth migrate` takes them with `-answer`. `RunOptions.Leave` lists the questions that every run settles without losing data.
+  - `migration.RunResult` has the fields `Script`, the SQL of the migration, `Questions`, the questions that stopped the run, and `Undeclared`, the columns that stay although nothing declares them anymore.
+  - `migration.MigrationWaiter`, an optional interface of a schema driver, waits for a migration that another process is applying. The PostgreSQL, MySQL, and SQL Server drivers implement it.
 - `migration.MissingTables`, which lists the declared tables and columns that a database lacks. Call it before `engine.Boot`, so that an application doesn't start on a database that still needs a migration. It changes nothing, and works on both migration paths. See [Check the database before your application starts](docs/api/cli.md#check-the-database-before-your-application-starts).
 - `secretsource.Config`, a section of a configuration file that names the master secret's source: a directory (`dir`, with an optional `interval`), or two environment variables (`env.secrets` and `env.current`). Its `Source` method returns the source for `crypto.Config.Secrets`. See [The master secret](docs/api/configuration-files.md#the-master-secret).
 - `secretsource.Decode` takes `{dir: <path>}`, a directory with versions, for a secret such as an OAuth `client_secret`, a `dsn`, or the signing secret of posted messages. The senders of posted messages sign under every version in the directory, so a configuration file can now set up a rotation in which the sender and the receiver change secrets at different times.
@@ -164,6 +168,8 @@ Tags are never moved or deleted after they are pushed.
 
 ### Fixed
 
+- A migration that renames a column renames the existing column to the declared one. It had the two names the wrong way round, so it failed when it was applied.
+- A migration that changes an index or a foreign key together with its columns runs in an order that works: it drops the index or the key before its columns change, and adds it after them.
 - On MySQL and SQL Server, a purge no longer fails when it deadlocks with a purge in another process. `Store.Purge` and the purges of one table run a delete that lost a deadlock again, up to three times.
 - On MySQL and SQL Server, a request that deadlocks with a purge no longer fails when it counts against a rate limit, asks for a new one-time code, or reserves a value. The store runs the statement that lost again. Inside `Store.Transaction`, these operations and the purges still return the error.
 - The GORM and bun adapters report a missing table as `undefined_table` (`errs.IsUndefinedTable`), as the other SQL adapters do. They reported it as a plain database error.

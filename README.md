@@ -25,7 +25,7 @@ Behemoth is at `v0.x`, and the API can change between minor versions until `v1.0
 
 Around the plugins:
 
-- **Migrations.** Behemoth builds a migration from the tables your plugins and your own schema declare, and writes it to a folder for you to review. The `behemoth` command line does it from your application's directory.
+- **Migrations.** Behemoth builds a migration from the tables your plugins and your own schema declare, and writes it to a folder for you to review. The `behemoth` command line does it from your application's directory. It can also apply the migrations, with or without a folder.
 - **Hooks.** Run your code before or after a user is written, or around a whole flow such as sign-up. A handler can change data, stop an operation, or react afterwards.
 - **Sessions and tokens.** Sessions live in your database or a key-value store, and travel as a cookie or a header.
 - **Router adapters.** Mount the routes on `net/http`, Gin, Echo, chi, or Fiber.

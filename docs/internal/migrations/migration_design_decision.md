@@ -1155,7 +1155,7 @@ Both commands start by reading the run state (`DetermineRunState`): whether the 
 
 ### The managed path without a folder
 
-`[Status]` In progress. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the order of the steps. The first four steps are built. This section describes the first three, and *The check at start* the fourth.
+`[Status]` Built, and experimental. [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) has the design and the options that were rejected. The check that a process makes before it serves is in *The check at start*.
 
 With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`migration/without_folder.go`), which writes no file:
 

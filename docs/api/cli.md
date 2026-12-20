@@ -300,6 +300,8 @@ If you add a column with the same type and length as an undeclared one, `migrate
 
 If you call `migration.Migrate` from your own code, pass the same answers in `RunOptions.Answers`. `RunOptions.Leave` lists questions, by ID, that every run settles without losing data. You can keep that list in a configuration file.
 
+To keep your application from starting before `migrate` has run, see [Check the database before your application starts](#check-the-database-before-your-application-starts).
+
 Know these limits before you choose it:
 
 - **The SQL isn't kept.** `migrate` prints the SQL it runs. Keep that output if you need a record of it.
@@ -307,6 +309,7 @@ Know these limits before you choose it:
 - **No custom migrations.** `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
 - **No existing tables.** If the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
 - **A first run that stops partway on MySQL needs a repair.** MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
+- **A later run that stops partway on MySQL needs one too.** The error lists the operations that stay applied. Undo them by hand, then run `migrate` again.
 - **No way back to a folder.** You can move a database from a folder to `NoFolder`. A folder can't take over again, since it lacks the migrations that ran without it.
 
 ## `secret generate`
