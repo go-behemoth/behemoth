@@ -1,0 +1,143 @@
+package service
+
+import (
+	"fmt"
+
+	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/crypto"
+	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/errs"
+	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/messaging"
+	"github.com/go-behemoth/behemoth/migration"
+	"github.com/go-behemoth/behemoth/outbound"
+	"github.com/go-behemoth/behemoth/secretsource"
+	"github.com/go-behemoth/behemoth/storage/database"
+)
+
+// Config is the configuration file. Each field is a section of the file, or
+// a single key at its top level, under the name in its config tag:
+//
+//	version: 1
+//	secrets:
+//	  dir: /run/secrets/behemoth
+//	database:
+//	  adapter: postgres
+//	  dsn: {file: /run/secrets/database-dsn}
+//	router:
+//	  base_url: https://auth.example.com
+//	plugins:
+//	  emailpassword:
+//
+// Most sections decode into the struct that the rest of Behemoth takes for
+// the same settings. Its fields document the keys, their defaults, and the
+// values that are refused.
+type Config struct {
+	// Version is the version of the file's format, which is 1. Required.
+	Version int `config:"version"`
+
+	// Secrets says where the master secret is. Required.
+	Secrets secretsource.Config `config:"secrets"`
+	// AllowMissingSecretVersions lists versions of the master secret that the
+	// service may start without, such as one whose secret is lost. It is
+	// engine.BootConfig.AllowMissingSecretVersions.
+	AllowMissingSecretVersions []int `config:"allow_missing_secret_versions"`
+	// SkipSecretVersions turns off the secret_versions table, which records
+	// the versions of the master secret that the service held. Without it,
+	// the service starts even when a version that stored values still depend
+	// on is missing, and only logs a warning that the check is off. Leave it
+	// false unless the master secret never changes. It is
+	// engine.PrepareConfig.SkipSecretVersions.
+	SkipSecretVersions bool `config:"skip_secret_versions"`
+
+	// Database chooses the database. Its adapter is the name of an opener,
+	// such as one of [Openers]. Required.
+	Database database.Config `config:"database"`
+	// Migration says how the database gets its tables.
+	Migration Migration `config:"migration"`
+
+	// Router configures the routes. Its base_url is required.
+	Router httpapi.RouterConfig `config:"router"`
+	// Session sets the sessions' lifetimes and limits.
+	Session core.SessionConfig `config:"session"`
+	// Token changes how long the tokens of a kind are valid.
+	Token core.TokenConfig `config:"token"`
+	// JWT configures the JWTs that the service issues.
+	JWT crypto.JWTConfig `config:"jwt"`
+	// RateLimit changes the rate-limit rules.
+	RateLimit core.RateLimitConfig `config:"rate_limit"`
+	// Password sets the cost of a password hash. Nil means the defaults.
+	Password *crypto.Params `config:"password"`
+	// PasswordLimit bounds the password hashes that run at once.
+	PasswordLimit crypto.PasswordLimit `config:"password_limit"`
+	// Audit says what the audit events hold.
+	Audit core.AuditConfig `config:"audit"`
+	// Purge sets how often old rows are deleted, and which.
+	Purge engine.PurgeConfig `config:"purge"`
+	// Outbound configures the client that calls other services.
+	Outbound outbound.Options `config:"outbound"`
+
+	// Mail names the URL that each mail is posted to. Nil means no mail
+	// sender, which a plugin that sends mail refuses to start without.
+	Mail *messaging.PostOptions `config:"mail"`
+	// SMS names the URL that each text message is posted to. Nil means no SMS
+	// sender, which a plugin that sends text messages refuses to start
+	// without.
+	SMS *messaging.PostOptions `config:"sms"`
+
+	// Plugins holds a section for each plugin that the service runs, under
+	// the plugin's name. A section stays as the YAML library read it, and
+	// engine.BuildPlugins decodes it into the plugin's options. An empty
+	// section runs the plugin with its defaults.
+	Plugins map[string]any `config:"plugins"`
+}
+
+// Migration is the section of the configuration file that says how the
+// database gets its tables. The zero value means migration.PathManaged.
+type Migration struct {
+	// Path is one of these:
+	//
+	//   - "managed", the default: the service plans its migrations and
+	//     applies them. Their history is in the database, and there are no
+	//     migration files.
+	//   - "generate_only": the service writes each migration to Folder as a
+	//     script and applies none. Another tool, or a person, runs them.
+	Path migration.MigrationPath `config:"path"`
+
+	// Folder is the directory that "generate_only" writes the scripts to,
+	// and is required there. It can't be set with "managed".
+	Folder string `config:"folder"`
+}
+
+// Validate returns a configuration error when Path is unknown, or when
+// Folder is missing or set where Path has no use for it.
+func (m Migration) Validate() error {
+	const op = "service.Migration.Validate"
+	switch m.Path {
+	case "", migration.PathManaged:
+		if m.Folder != "" {
+			return errs.NewConfigurationError(op, fmt.Sprintf(
+				"folder is set, and the path %q writes no files: remove folder, or set path to %q",
+				migration.PathManaged, migration.PathGenerateOnly), nil)
+		}
+	case migration.PathGenerateOnly:
+		if m.Folder == "" {
+			return errs.NewConfigurationError(op, fmt.Sprintf(
+				"folder is empty: name the directory that the path %q writes the scripts to", m.Path), nil)
+		}
+	default:
+		return errs.NewConfigurationError(op, fmt.Sprintf(
+			"path is %q; use %q or %q", m.Path, migration.PathManaged, migration.PathGenerateOnly), nil)
+	}
+	return nil
+}
+
+// migrationConfig returns the settings that engine.Prepare takes for m,
+// which Validate has accepted. The managed path keeps no migration folder: a
+// container has no place for one that outlives it. See ADR-0018.
+func (m Migration) migrationConfig() migration.MigrationConfig {
+	if m.Path == migration.PathGenerateOnly {
+		return migration.MigrationConfig{Path: migration.PathGenerateOnly, FolderPath: m.Folder}
+	}
+	return migration.MigrationConfig{Path: migration.PathManaged, NoFolder: true}
+}

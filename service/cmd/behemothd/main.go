@@ -1,0 +1,17 @@
+// Command behemothd runs Behemoth as a service of its own, which a
+// configuration file sets up, with the plugins and the databases that come
+// with Behemoth.
+//
+//	behemothd config validate -config config.yaml   # check the file
+//
+// A program with other plugins or databases is a main like this one, which
+// passes its own lists to service.Main.
+//
+// Experimental: the service is being built, and can't serve requests yet.
+package main
+
+import "github.com/go-behemoth/behemoth/service"
+
+func main() {
+	service.Main(service.Factories(), service.Openers())
+}

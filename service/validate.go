@@ -1,0 +1,211 @@
+package service
+
+import (
+	"errors"
+	"fmt"
+	"maps"
+	"slices"
+	"strings"
+
+	"github.com/go-behemoth/behemoth/config"
+	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/crypto"
+	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/errs"
+	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/secretsource"
+	"github.com/go-behemoth/behemoth/storage/database"
+)
+
+// prepare loads the configuration file at path with the overrides of the
+// environment (environ), checks it, and builds its plugins with the factories
+// into the app that engine.Boot takes. It opens no connection and reads no
+// secret, so a file can be checked on a machine that has neither.
+//
+// openers are the databases that the file can name. prepare joins every
+// problem it finds in one error, each naming the file or the variable to
+// correct.
+//
+// engine.Boot checks more, such as the mail sender that a plugin needs, and
+// a cookie setting that doesn't fit the base URL.
+func prepare(path string, environ []string, factories []core.PluginFactory, openers []database.Opener) (*Config, *engine.PreparedApp, error) {
+	cfg, src, err := load(path, environ)
+	if err != nil {
+		return nil, nil, err
+	}
+	found := cfg.check(openers)
+
+	var app *engine.PreparedApp
+	plugins, err := engine.BuildPlugins(factories, cfg.Plugins, config.With(secretsource.Decode))
+	if err != nil {
+		found = append(found, pluginProblems(err)...)
+	} else {
+		app, err = engine.Prepare(plugins, engine.PrepareConfig{
+			Migration:          cfg.Migration.migrationConfig(),
+			SkipSecretVersions: cfg.SkipSecretVersions,
+		})
+		if err != nil {
+			found = append(found, at("plugins", err))
+		} else {
+			found = append(found, cfg.checkNames(app)...)
+		}
+	}
+	if len(found) > 0 {
+		return nil, nil, errors.Join(src.problems(errors.Join(found...))...)
+	}
+	return cfg, app, nil
+}
+
+// at returns the problem err with the value at the key path, in the form that
+// source.problems finds the value's place by. It leaves out the name of the
+// Go function that a configuration error starts with.
+func at(path string, err error) error {
+	var domain *errs.DomainError
+	if errors.As(err, &domain) && domain.Op != "" {
+		if text, ok := strings.CutPrefix(err.Error(), domain.Op+": "); ok {
+			err = errors.New(text)
+		}
+	}
+	return &config.Error{Path: path, Err: err}
+}
+
+// atf is at with a message of the service's own.
+func atf(path, format string, args ...any) error {
+	return &config.Error{Path: path, Err: fmt.Errorf(format, args...)}
+}
+
+// pluginProblems returns the problems of engine.BuildPlugins (err), with
+// paths from the top of the file: BuildPlugins starts a path with the
+// plugin's name.
+func pluginProblems(err error) []error {
+	list := []error{err}
+	if joined, ok := err.(interface{ Unwrap() []error }); ok {
+		list = joined.Unwrap()
+	}
+	for i, p := range list {
+		var key *config.Error
+		if errors.As(p, &key) {
+			list[i] = &config.Error{Path: "plugins." + key.Path, Err: key.Err}
+		} else {
+			list[i] = at("plugins", p)
+		}
+	}
+	return list
+}
+
+// check returns the problems of c's sections, except the plugins': a missing
+// setting that the service needs, and a value that can't work. openers are
+// the databases that c can name.
+func (c *Config) check(openers []database.Opener) []error {
+	var found []error
+	section := func(path string, err error) {
+		if err != nil {
+			found = append(found, at(path, err))
+		}
+	}
+
+	section("secrets", c.Secrets.Validate())
+	for i, v := range c.AllowMissingSecretVersions {
+		if v < 1 {
+			found = append(found, atf(fmt.Sprintf("allow_missing_secret_versions[%d]", i), "%d is not a version of the master secret: they start at 1", v))
+		}
+	}
+	if c.SkipSecretVersions && len(c.AllowMissingSecretVersions) > 0 {
+		found = append(found, atf("allow_missing_secret_versions", "it does nothing while skip_secret_versions is true: remove one of the two"))
+	}
+
+	found = append(found, c.checkDatabase(openers)...)
+	section("migration", c.Migration.Validate())
+	found = append(found, c.checkRouter()...)
+	section("session", c.Session.Validate())
+	jwt := c.JWT.WithDefaults()
+	if jwt.Issuer == "" {
+		jwt.Issuer = c.Router.BaseURL // as engine.Boot does
+	}
+	section("jwt", jwt.Validate())
+	// The constructor is what checks these two. The hasher isn't used, so it
+	// needs no keys.
+	_, err := crypto.NewArgon2idHasher(c.Password, crypto.PasswordLimit{}, nil, nil)
+	section("password", err)
+	_, err = crypto.NewArgon2idHasher(nil, c.PasswordLimit, nil, nil)
+	section("password_limit", err)
+	section("purge", c.Purge.Validate())
+	section("outbound", c.Outbound.Validate())
+	if c.Mail != nil {
+		section("mail", c.Mail.Validate())
+	}
+	if c.SMS != nil {
+		section("sms", c.SMS.Validate())
+	}
+	return found
+}
+
+// checkDatabase returns the problems of the database section. database.Open
+// refuses the same ones, after it needs the secret that holds the DSN.
+func (c *Config) checkDatabase(openers []database.Opener) []error {
+	var found []error
+	names := make([]string, len(openers))
+	for i, o := range openers {
+		names[i] = o.Name
+	}
+	slices.Sort(names)
+	switch known := strings.Join(names, ", "); {
+	case c.Database.Adapter == "":
+		found = append(found, atf("database.adapter", "it is required: name the database (known: %s)", known))
+	case !slices.Contains(names, c.Database.Adapter):
+		found = append(found, atf("database.adapter", "no database is named %q (known: %s)", c.Database.Adapter, known))
+	}
+	if c.Database.DSN == nil {
+		found = append(found, atf("database.dsn", "it is required: name the place of the connection string, such as {file: /run/secrets/database-dsn}"))
+	}
+	if err := c.Database.Pool.Validate(); err != nil {
+		found = append(found, at("database", err))
+	}
+	return found
+}
+
+// checkRouter returns the problems of the router section. The base URL is
+// required here, and not by the library: the service runs behind a proxy,
+// where the Host header that the origin check falls back to can be the
+// proxy's own.
+func (c *Config) checkRouter() []error {
+	var found []error
+	if c.Router.BaseURL == "" {
+		found = append(found, atf("router.base_url", "it is required: set the address that browsers reach the service at, such as https://auth.example.com"))
+	} else if _, err := core.ParseOrigin(c.Router.BaseURL); err != nil {
+		found = append(found, at("router.base_url", err))
+	}
+	for i, origin := range c.Router.TrustedOrigins {
+		if _, err := core.ParseOrigin(origin); err != nil {
+			found = append(found, at(fmt.Sprintf("router.trusted_origins[%d]", i), err))
+		}
+	}
+	if _, err := httpapi.NewClientConfig(c.Router.TrustedProxies, c.Router.ClientIPHeader); err != nil {
+		found = append(found, at("router.trusted_proxies", err))
+	}
+	if err := c.Router.Carrier.Validate(); err != nil {
+		found = append(found, at("router.carrier", err))
+	}
+	return found
+}
+
+// checkNames returns the names in c that nothing in app declares: a token
+// kind or a rate-limit rule that is misspelled, or whose plugin the file has
+// no section for. The setting under it would change nothing.
+func (c *Config) checkNames(app *engine.PreparedApp) []error {
+	var found []error
+	for _, kind := range slices.Sorted(maps.Keys(c.Token.TTLOverrides)) {
+		path := "token.ttl_overrides." + string(kind)
+		if _, ok := app.Tokens.Lookup(kind); !ok {
+			found = append(found, atf(path, "no plugin in the file has tokens of this kind"))
+		} else if ttl := c.Token.TTLOverrides[kind]; ttl < 0 {
+			found = append(found, atf(path, "the lifetime is negative: %s", ttl))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.RateLimit.Rules)) {
+		if !app.RateLimits.HasRule(name) {
+			found = append(found, atf(fmt.Sprintf("rate_limit.rules[%q]", name), "no rule has this name"))
+		}
+	}
+	return found
+}

@@ -7,7 +7,7 @@
 #
 # VERSION is a semantic version with a leading "v", such as v0.2.0.
 #
-# The published modules are the root module and every module under
+# The published modules are the root module, service/, and every module under
 # storage/adapters/, plugins/adapters/ and telemetry/adapters/. They are
 # released in lockstep: each gets the same version. tests/ and examples/ are
 # modules too, but they are never tagged. A go.mod anywhere else stops the
@@ -23,7 +23,10 @@
 # the same commit. Go ignores replace directives in a dependency's go.mod, so
 # users get the versions the modules require. One constraint follows: go
 # install PKG@VERSION refuses a module whose go.mod has replace directives, so
-# a command belongs in the root module, which has none.
+# a command belongs in the root module, which has none. The exception is
+# service/cmd/behemothd, which can't be installed that way: in the root
+# module, it would bring a YAML library and the database drivers to every
+# application.
 #
 # Keep the replaces while the published modules are released in lockstep from
 # this repository. A module that gets its own release cycle, or its own
@@ -98,7 +101,7 @@ set -euo pipefail
 
 # Directories whose go.mod files are published. The root module is published
 # too and is handled apart, because its tag has no directory prefix.
-PUBLISHED_GLOBS=(storage/adapters/* plugins/adapters/* telemetry/adapters/*)
+PUBLISHED_GLOBS=(service storage/adapters/* plugins/adapters/* telemetry/adapters/*)
 
 # Directories whose go.mod files are never published or tagged.
 UNPUBLISHED_GLOBS=(tests examples/*)

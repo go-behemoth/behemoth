@@ -1,6 +1,6 @@
 # Components that run without application code
 
-This document explains what a component needs so that behemoth can also run as a standalone service, and what follows for anyone who adds an option, a constructor, an extension point, background work or a schema change. Behemoth is a library today: the application's code sets it up, schedules its upkeep and shuts it down. A service configured by a YAML or TOML file and run in Docker or Kubernetes is planned, for stacks that can't import a Go library.
+This document explains what a component needs so that behemoth can also run as a standalone service, and what follows for anyone who adds an option, a constructor, an extension point, background work or a schema change. Behemoth is a library today: the application's code sets it up, schedules its upkeep and shuts it down. A service configured by a YAML file and run in Docker or Kubernetes, for stacks that can't import a Go library, is in progress in the `service` module. [`../service/service.md`](../service/service.md) explains how it is built.
 
 The guidelines are suggestions for new code and for changes. They do not describe a finished state: *Where the code differs today* lists the places that do not follow them yet. Nearly all of them also make a library application easier to run, so none waits for the service.
 
@@ -22,6 +22,7 @@ The code it refers to lives in:
 - `messaging/`: `DefaultMailer` and `DefaultSMS`, whose shared send queue (`sendqueue.go`) runs background workers
 - `store/purge.go`: `Store.Purge`, which runs every purge once
 - `engine/purge.go`: `PurgeConfig` and the timer that runs `Store.Purge` in an instance
+- `service/config.go`: `Config`, the configuration file of the service
 
 The other guideline documents are [`http_contract.md`](http_contract.md), about what a client of the routes depends on, and [`transport_neutral_flows.md`](transport_neutral_flows.md), about flows and their wrappers.
 
@@ -66,6 +67,7 @@ A new option of a plugin follows these rules:
 - The plugin's saved list of keys, in `options_keys_test.go`, gets the new key. The test fails until it does. apidiff doesn't see tags, so this test is what shows a changed key in review.
 - The options table on the plugin's page in `docs/api/` gives the key in its *File key* column.
 - A settings struct of `BootConfig`, such as `core.SessionConfig`, follows the same rules. Its package's `config_keys_test.go` holds the saved list, and `docs/api/configuration-files.md` lists the keys.
+- A new field of `BootConfig` or `PrepareConfig` gets a section in `service.Config`, or a reason for having none in `service/config_keys_test.go`. The test there fails until it has one of the two.
 - A number whose unit isn't clear from its name has the unit in its key. `crypto.Params.Memory` is in KiB and its key is `memory_kib`, since `memory: 64`, meant as MiB, would give a weak hash and no error.
 - The keys of a map are names that `config.Decode` can't check, such as a token kind or a rate-limit rule. `Boot` or `Validate` refuses a name that nothing has, so that a typo in a file doesn't turn into a setting that does nothing.
 - A key that has shipped keeps its name. Renaming it breaks every file that sets it, as renaming a body key breaks a client ([`http_contract.md`](http_contract.md)).
@@ -144,7 +146,7 @@ A bound on the process's own resources is the exception, and belongs in memory. 
 
 ### Core reads no environment, file, or flag
 
-Settings arrive as values. `Boot` and the plugins read no environment variable. The composition root does: the application's `main` today, the service's `main` later. The migration code reads the migration folder, whose path it was given, and the sources of `secretsource` read the files and variables they were given.
+Settings arrive as values. `Boot` and the plugins read no environment variable. The composition root does: the application's `main`, or `service.Main`. The migration code reads the migration folder, whose path it was given, and the sources of `secretsource` read the files and variables they were given.
 
 A component that reads `os.Getenv` itself has a setting that the file does not show and a test can't set per case.
 
@@ -164,7 +166,7 @@ An application manages users and sessions by calling `Store.DeleteUser` or `Sess
 
 ### A new dependency gets a module of its own
 
-The framework and storage adapters are modules of their own, and the root `go.mod` stays small. A package that needs a YAML decoder, an SMTP client or a cloud SDK is packaged the same way. The service is such a module: it wires what the library offers.
+The framework and storage adapters are modules of their own, and the root `go.mod` stays small. A package that needs a YAML decoder, an SMTP client or a cloud SDK is packaged the same way. The service is such a module: it wires what the library offers, and holds the YAML library and the database drivers.
 
 ## Where the code differs today
 

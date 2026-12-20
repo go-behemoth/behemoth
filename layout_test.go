@@ -30,6 +30,7 @@ var layoutRows = [][]string{
 	{"httpapi"},
 	{"plugins/*"},
 	{"engine", "cli", "cmd/*"},
+	{"service", "service/*"},
 	{"examples/*", "tests", "tests/*"},
 }
 
@@ -43,6 +44,7 @@ var sameRow = map[string][]string{
 	"plugins/twofactor":   {"plugins/twofactor/totp", "plugins/phonenumber"},
 	"cli":                 {"engine"},
 	"cmd/*":               {"cli", "engine"},
+	"service/*":           {"service"},
 }
 
 // noImport lists the rows a row may not import although they come earlier:

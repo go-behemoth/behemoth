@@ -10,8 +10,8 @@
 # Packages that decide who is signed in, or that hold keys and secrets, have
 # 90%: the cryptography, the key and secret sources, the command that makes a
 # master secret, the session and token managers, the HTTP side, the caller,
-# the outbound client, the signed webhooks, the plugins and the router
-# adapters. Every other package has 80%.
+# the outbound client, the signed webhooks, the plugins, the router adapters
+# and the standalone service. Every other package has 80%.
 
 # --- 90% ------------------------------------------------------------------------
 
@@ -36,6 +36,8 @@ plugins/twofactor               90
 plugins/twofactor/totp          90
 plugins/username                90
 secretsource                    90
+service                         90
+service/cmd/behemothd           90
 webhook                         90
 
 # --- 80% ------------------------------------------------------------------------

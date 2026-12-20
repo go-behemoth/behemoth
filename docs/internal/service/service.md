@@ -1,0 +1,117 @@
+# The standalone service
+
+This document explains the `service` module: how a configuration file becomes the input of `engine.Boot`, and why the parts are built as they are. The service is for stacks that can't import a Go library. It is a second composition root over the same packages, as [`../guidelines/service_ready_components.md`](../guidelines/service_ready_components.md) describes.
+
+The code lives in:
+
+- `service/config.go`: `Config`, the configuration file, and `Migration`, the one section that isn't a struct of the library
+- `service/load.go`: `load`, which reads the file into a `Config`
+- `service/overrides.go`: the environment variables that override keys, and `source`, which says where a value came from
+- `service/validate.go`: `prepare`, which loads the file, checks it, builds the plugins, and calls `engine.Prepare`
+- `service/builtin.go`: `Factories` and `Openers`, the plugins and databases that come with the service
+- `service/main.go`: `Main` and the commands
+- `service/cmd/behemothd/`: the program
+- [`../../api/service.md`](../../api/service.md): the page for the people who write the file
+
+`[Status]` In progress. The one command is `config validate`. Migrating, serving requests, and the image are parts 5 to 10 of step 4 in `docs/plans.md`.
+
+## From the file to a prepared app
+
+```
+prepare
+  load
+    parse             one YAML document with a map at its top
+    checkVersion      before any other key
+    applyOverrides    BEHEMOTH_CONFIG__* variables, into the map
+    config.Decode     the map into a Config, over defaultConfig
+  Config.check        each section's own checks
+  engine.BuildPlugins
+  engine.Prepare
+  Config.checkNames   token kinds and rate-limit rules, against the catalogs of Prepare
+```
+
+`prepare` reads no secret and opens no connection. A file can then be checked in CI, where neither exists, and a command that does need them starts from the same result.
+
+The version is checked first, so a file in a newer format gets one error instead of one for each key that this version doesn't know. A variable can't override it, since it describes how the file is written.
+
+## Where an error points
+
+Every error starts with the place to correct: the variable that set the value, or the file. `config.Error` carries the path of the key, and `source.find` looks for the variable that set that key or the closest section above it.
+
+A value can also be put together from both. The file gives a secret as `{file: ...}`, a variable adds `env`, and the result has two places. Neither the file nor the variable is wrong alone. The error names the file, and adds the variables that set a part of the value.
+
+Three things need a step in between:
+
+- `engine.BuildPlugins` starts a path with the plugin's name. `pluginProblems` puts `plugins.` in front.
+- A `Validate` of the library returns an error without a path. `at` gives it the path of the section. The text still names the Go field, such as `SessionConfig.FreshAge`.
+- A configuration error starts with the name of a Go function. `at` removes it.
+
+An override that isn't valid YAML is reported without its value, and without the YAML library's message, which can quote it. Somebody may have put a secret there by mistake.
+
+## Invariants
+
+- Every field of `engine.BootConfig` and `engine.PrepareConfig` has a section, or a reason for having none. `TestEveryLibrarySettingHasAKeyOrAReason` fails for a field that has neither. Without it, a new setting could be missing from the service and nobody would notice.
+- A key that has shipped keeps its name. `TestConfigKeys` compares the keys with a saved list.
+- `Factories` has every plugin under `plugins/` that has a `factory.go`. `TestFactoriesHoldsEveryPluginOfTheRepository` compares the two.
+- The example file and the variables on the API page work. `TestDocumentedFile` reads them from the page.
+
+## Design decisions
+
+### The sections are the library's own structs
+
+**Context:** The library's settings structs have `config` tags, so they decode from a file as they are.
+
+**Options considered:**
+
+- *Structs of the service's own, copied into the library's.* The file's format would not follow a change in the library. Each new setting would be written three times, and a missed copy would be a key that does nothing.
+- *The library's structs.* One definition of each key, its default, and its check. A key renamed in the library changes the file's format.
+
+**Decision:** the library's structs. The saved lists of keys show a renamed key in review. `migration` is the exception, with a struct of two keys, because half of `MigrationConfig` makes no sense in a file: `managed` always sets `NoFolder`, as [ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md) explains, and `generate_only` always needs a folder.
+
+**Revisit if:** a setting of the library has to change its name while files that use the old one still exist.
+
+### The base URL is required
+
+**Context:** Without a base URL, the origin check compares a request's `Origin` with its `Host` header. The library allows this, for an application that is reached directly.
+
+**Decision:** the service refuses a file without `router.base_url`. It is meant to run behind a proxy or an ingress. One that rewrites `Host` would make the origin check refuse every browser request.
+
+### The service purges by default
+
+**Context:** In the library, `PurgeConfig.Interval` is 0 by default, so nothing is purged: an application can run `Store.Purge` from a schedule of its own.
+
+**Decision:** one hour. The service has no application beside it to run the purge. It is the only default that differs from the library's, and `defaultConfig` is the place for such a difference.
+
+### The prefix of the overrides ends in two underscores
+
+**Context:** Kubernetes sets variables such as `BEHEMOTH_PORT` and `BEHEMOTH_SERVICE_HOST` in each pod beside a Service named `behemoth`.
+
+**Decision:** `BEHEMOTH_CONFIG__`. With the prefix `BEHEMOTH_`, those variables would be read as keys, and the service would refuse to start because of the name of a Kubernetes object. Keys contain single underscores, so two separate the parts of a path.
+
+### An override can't turn a plugin on by its option
+
+**Context:** A plugin runs when it has a section. A variable for an option of a plugin could create the section.
+
+**Decision:** the variable is refused when the plugin has no section. Otherwise a variable left behind would keep a plugin running, with its routes, after its section was removed from the file. `BEHEMOTH_CONFIG__PLUGINS__TWOFACTOR=` says openly that it turns the plugin on, and works.
+
+### The openers are an argument of `Main`
+
+**Context:** `Factories` is an argument, so that a custom build can add a plugin.
+
+**Decision:** the databases are an argument too. A custom build can then add a database that `behemothd` doesn't ship, without a change here. `behemothd` has the dialects that have an opener, PostgreSQL and MySQL.
+
+### `behemothd` is in the service's module
+
+**Context:** `go install PKG@VERSION` refuses a module whose `go.mod` has `replace` lines. Every module here but the root has them, so the command `behemoth` is in the root module.
+
+**Decision:** `behemothd` is in the service's module, although `go install` can't install it. In the root module, it would bring the YAML library and the database drivers to every application that imports Behemoth. People will run it from an image, or build a `main` of their own, and neither needs `go install`.
+
+**Revisit if:** the published modules drop their `replace` lines.
+
+## Left to `Boot`
+
+`config validate` can't find these problems, because only `Boot` checks them:
+
+- a plugin that sends mail or SMS, in a file without the section for it
+- a session cookie that doesn't fit the base URL (`checkCookieAgainstBaseURL` in `engine`)
+- a secret or a database that can't be read

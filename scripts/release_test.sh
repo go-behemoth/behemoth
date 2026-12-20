@@ -7,14 +7,15 @@
 # RELEASE_SH is the script to test, scripts/release.sh by default.
 #
 # The scratch repository has the module layout of Behemoth: a root module,
-# published adapter modules under storage/adapters/, plugins/adapters/ and
-# telemetry/adapters/, and an unpublished tests/ module. Its remote is a bare
-# repository on disk whose hook logs the refs of every push, so the test sees
-# exactly what a release pushes. The modules depend on a module that the test
-# serves from a proxy directory, so that they have go.sum files as Behemoth's
-# do, and nothing is fetched from the network. Stubs stand in for govulncheck
-# and apidiff. The apidiff stub prints the report a scenario sets in
-# APIDIFF_REPORT, and logs the directory each side of a comparison loads in.
+# a published service/ module, published adapter modules under
+# storage/adapters/, plugins/adapters/ and telemetry/adapters/, and an
+# unpublished tests/ module. Its remote is a bare repository on disk whose
+# hook logs the refs of every push, so the test sees exactly what a release
+# pushes. The modules depend on a module that the test serves from a proxy
+# directory, so that they have go.sum files as Behemoth's do, and nothing is
+# fetched from the network. Stubs stand in for govulncheck and apidiff. The
+# apidiff stub prints the report a scenario sets in APIDIFF_REPORT, and logs
+# the directory each side of a comparison loads in.
 #
 # The test walks through a release: the refusals before the version change is
 # merged, the --prepare run on a branch, a rebase merge of its pull request,
@@ -145,7 +146,7 @@ chmod +x "$T/remote.git/hooks/post-receive"
 # --- the repository ----------------------------------------------------------
 
 W=$T/work
-SUBMODULES=(storage/adapters/a storage/adapters/b plugins/adapters/c telemetry/adapters/d)
+SUBMODULES=(service storage/adapters/a storage/adapters/b plugins/adapters/c telemetry/adapters/d)
 
 mkdir -p "$W/scripts"
 cp "$SCRIPT" "$W/scripts/release.sh"
@@ -249,7 +250,7 @@ check "runs govulncheck and the tests" 'says release "Run govulncheck" && says r
 check "makes no commit" '[ "$(git -C "$W" rev-parse HEAD)" = "$head" ] && says release "nothing to commit"'
 check "tags HEAD for every published module" '[ "$(git -C "$W" tag --points-at HEAD | wc -l)" = $((${#SUBMODULES[@]} + 1)) ]'
 check "makes two pushes" '[ "$(pushes)" = 2 ]'
-check "pushes the submodule tags first, and no branch" '[ "$(sed -n 1p "$T/pushes.log")" = "push: refs/tags/plugins/adapters/c/v0.2.0 refs/tags/storage/adapters/a/v0.2.0 refs/tags/storage/adapters/b/v0.2.0 refs/tags/telemetry/adapters/d/v0.2.0 " ]'
+check "pushes the submodule tags first, and no branch" '[ "$(sed -n 1p "$T/pushes.log")" = "push: refs/tags/plugins/adapters/c/v0.2.0 refs/tags/service/v0.2.0 refs/tags/storage/adapters/a/v0.2.0 refs/tags/storage/adapters/b/v0.2.0 refs/tags/telemetry/adapters/d/v0.2.0 " ]'
 check "pushes the root tag alone, last" '[ "$(sed -n 2p "$T/pushes.log")" = "push: refs/tags/v0.2.0 " ]'
 check "leaves every tag on the remote, on dev" '[ "$(git -C "$T/remote.git" tag --points-at dev | wc -l)" = $((${#SUBMODULES[@]} + 1)) ]'
 

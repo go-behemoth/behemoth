@@ -29,6 +29,7 @@ Behemoth is one repository with several Go modules. These modules are published,
 | Storage adapters | `github.com/go-behemoth/behemoth/storage/adapters/NAME` |
 | Router adapters | `github.com/go-behemoth/behemoth/plugins/adapters/NAME` |
 | Telemetry adapters | `github.com/go-behemoth/behemoth/telemetry/adapters/NAME` |
+| Service | `github.com/go-behemoth/behemoth/service` |
 
 NAME is the adapter's directory name, such as `postgres`, `gin`, or `otel`.
 
@@ -43,7 +44,7 @@ Releases are tagged on the `dev` branch until `v1.0.0`, and on `main` after it. 
 A tag names a version of one module:
 
 - The core module is tagged `v0.2.0`.
-- An adapter is tagged with its directory in front of the version, such as `storage/adapters/postgres/v0.2.0`.
+- Every other module is tagged with its directory in front of the version, such as `storage/adapters/postgres/v0.2.0`.
 
 Tags are never moved or deleted after they are pushed.
 
@@ -51,6 +52,10 @@ Tags are never moved or deleted after they are pushed.
 
 ### Added
 
+- The `service` module, and its program `behemothd`, for running Behemoth from one configuration file instead of Go code. It is experimental, and can't serve requests yet. `behemothd config validate` checks a file without a database and without the secrets, and prints every problem it finds. See [The service](docs/api/service.md).
+  - `service.Config` is the file. Its sections are the settings of `engine.PrepareConfig` and `engine.BootConfig` that a file can hold, the database, the mail and SMS senders, and the plugins.
+  - An environment variable overrides a key of the file, such as `BEHEMOTH_CONFIG__DATABASE__ADAPTER`.
+  - `service.Main` is the program, for a build with plugins or databases of your own. `service.Factories` and `service.Openers` list the ones that `behemothd` has.
 - `secretsource.Config`, a section of a configuration file that names the master secret's source: a directory (`dir`, with an optional `interval`), or two environment variables (`env.secrets` and `env.current`). Its `Source` method returns the source for `crypto.Config.Secrets`. See [The master secret](docs/api/configuration-files.md#the-master-secret).
 - `secretsource.Decode` takes `{dir: <path>}`, a directory with versions, for a secret such as an OAuth `client_secret`, a `dsn`, or the signing secret of posted messages. The senders of posted messages sign under every version in the directory, so a configuration file can now set up a rotation in which the sender and the receiver change secrets at different times.
 - A configuration file can hold the settings of `BootConfig`. `core.SessionConfig`, `core.TokenConfig`, `core.RateLimitConfig`, `core.AuditConfig`, `httpapi.RouterConfig`, `crypto.JWTConfig`, `crypto.Params`, `crypto.PasswordLimit`, and `outbound.Options` have `config` tags, so `config.Decode` fills each from a section. See [Set Boot's options](docs/api/configuration-files.md#set-boots-options).

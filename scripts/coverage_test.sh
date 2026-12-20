@@ -7,10 +7,11 @@
 # COVERAGE_SH is the script to test, scripts/coverage.sh by default.
 #
 # The scratch repository has the module layout of Behemoth: a root module, a
-# published adapter module, and an unpublished tests/ module. The profiles
-# are written by hand, so the test needs no Go: the report reads them with
-# awk. It checks how profiles merge, which packages count, how modules and
-# packages are reported, and each way the check of the targets fails.
+# published adapter module, a published service/ module, and an unpublished
+# tests/ module. The profiles are written by hand, so the test needs no Go:
+# the report reads them with awk. It checks how profiles merge, which packages
+# count, how modules and packages are reported, and each way the check of the
+# targets fails.
 #
 # It works in a temporary directory, which it removes at the end unless the
 # test failed or --keep is given.
@@ -83,10 +84,11 @@ row() {
 targets() { printf '%s\n' "# targets" "$@" > "$W/scripts/coverage_targets.txt"; }
 
 W=$T/repo
-mkdir -p "$W/scripts" "$W/storage/adapters/db" "$W/tests"
+mkdir -p "$W/scripts" "$W/storage/adapters/db" "$W/service" "$W/tests"
 cp "$SCRIPT" "$W/scripts/coverage.sh"
 printf 'module example.com/m\n\ngo 1.26.0\n' > "$W/go.mod"
 printf 'module example.com/m/storage/adapters/db\n\ngo 1.26.0\n' > "$W/storage/adapters/db/go.mod"
+printf 'module example.com/m/service\n\ngo 1.26.0\n' > "$W/service/go.mod"
 printf 'module example.com/m/tests\n\ngo 1.26.0\n' > "$W/tests/go.mod"
 git -C "$W" init -q
 git -C "$W" add .
@@ -124,6 +126,14 @@ check "the merged profile has each block once" '[ "$(grep -c "b/b.go" "$T/merged
 check "the merged profile leaves out tests/" '! grep -q "tests/helper" "$T/merged.out"'
 check "the merged profile starts with its mode" '[ "$(head -1 "$T/merged.out")" = "mode: atomic" ]'
 check "the summary has the package table in Markdown" 'grep -qF "| a | 4 | 100.0% | 100% | ok |" "$T/summary.md"'
+
+echo "== the service module"
+printf 'mode: atomic\nexample.com/m/service/s.go:1.1,2.1 3 1\nexample.com/m/service/cmd/d/d.go:1.1,2.1 1 0\n' > "$T/service.out"
+targets "service 90" "service/cmd/d 0"
+run service "$T/service.out"
+check "exits 0" '[ "$(code service)" = 0 ]'
+check "counts its package" 'row service "service 3 100.0% 90%"'
+check "counts a command below it" 'row service "service/cmd/d 1 0.0% 0%"'
 
 echo "== a package below its target"
 targets "a 100" "b 50" "storage/adapters/db 90"

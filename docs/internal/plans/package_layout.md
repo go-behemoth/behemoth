@@ -72,7 +72,8 @@ The table lists the packages in the order they may import each other. A package 
 | 11 | `httpapi`, in part 2 | rows 1 to 9 |
 | 12 | `plugins/*`, the framework adapters included | rows 1 to 9 and 11. `plugins/username` and `plugins/phonenumber` also import `plugins/emailpassword`. |
 | 13 | `engine`, `cli`, `cmd/behemoth` | every earlier row. `cli` also imports `engine`, and `cmd/behemoth` imports `cli`. |
-| 14 | `examples/*`, `tests` | every earlier row |
+| 14 | `service`, in a module of its own, and the packages below it | every earlier row. The packages below it also import `service`. |
+| 15 | `examples/*`, `tests` | every earlier row |
 
 A plugin imports no package of row 10. It reaches the implementations through the contracts in `core`, so that an application can replace an implementation without breaking a plugin.
 
@@ -99,6 +100,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `messaging` | the mailer, the SMS sender, and their send queue. `MailPoster` and `SMSPoster`, the senders that post each message to a URL. | `types/init` |
 | `httpapi` | the HTTP types, their implementations, and the routes of core's own features | `core`, `errs`, and `auth`, in part 2 |
 | `engine` | `Prepare`, `Boot`, their configuration, and core's own declarations. `BuildPlugins`, which builds plugins from a configuration file | `types/init` |
+| `service` | the standalone service: it runs Behemoth from a configuration file. It is a module of its own, so that the root module doesn't depend on a YAML library or a database driver. In progress. | new |
 
 `store.Hooks` stays where it is. It is an interface that the store declares for what it consumes, which is the Go convention. Its implementation moves out of `types/init` with the dispatcher.
 

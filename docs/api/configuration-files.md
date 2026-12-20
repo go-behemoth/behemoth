@@ -4,6 +4,8 @@
 
 `BuildPlugins` needs no database, so it reports a mistake in the file before your program connects to anything.
 
+This page is for a program of your own that reads a file. [The service](service.md) describes `behemothd`, which takes one file for all of Behemoth's settings.
+
 ## Build the plugins
 
 Each plugin has a `Factory` function, which returns a `core.PluginFactory`. List the factories of the plugins your program can build, and pass them to `BuildPlugins` with the file's sections:

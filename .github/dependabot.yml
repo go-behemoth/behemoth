@@ -8,6 +8,7 @@ updates:
     # One entry covers every module: each directory has a go.mod of its own.
     directories:
       - "/"
+      - "/service"
       - "/storage/adapters/*"
       - "/plugins/adapters/*"
       - "/telemetry/adapters/*"

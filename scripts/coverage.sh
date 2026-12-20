@@ -44,7 +44,7 @@ set -euo pipefail
 
 # Directories whose go.mod files are published, as in scripts/release.sh. The
 # root module is published too.
-PUBLISHED_GLOBS=(storage/adapters/* plugins/adapters/* telemetry/adapters/*)
+PUBLISHED_GLOBS=(service storage/adapters/* plugins/adapters/* telemetry/adapters/*)
 
 die() { echo "coverage: $*" >&2; exit 1; }
 
