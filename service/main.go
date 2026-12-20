@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/internal/migratecmd"
+	"github.com/go-behemoth/behemoth/internal/secretcmd"
 	"github.com/go-behemoth/behemoth/storage/database"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
@@ -52,6 +54,8 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 //     it with -confirm.
 //   - "generate" writes the next migration to a folder, for a file that
 //     leaves the migrations to another tool.
+//   - "secret generate" prints a new master secret, or with -webhook a secret
+//     that signs the posted messages. It reads no configuration file.
 //
 // An interrupt and SIGTERM, which a container's platform sends to stop it,
 // cancel the command.
@@ -74,6 +78,9 @@ func run(ctx context.Context, args, environ []string, stdin io.Reader, stdout, s
 	}
 	if len(args) > 1 && args[0] == "config" && args[1] == "validate" {
 		return configValidate(ctx, args[2:], environ, stdout, stderr, factories, openers)
+	}
+	if len(args) > 0 && args[0] == "secret" {
+		return secretcmd.Run(program, args[1:], rand.Reader, stdout, stderr)
 	}
 	for _, cmd := range migratecmd.Commands() {
 		if len(args) > 0 && args[0] == cmd.Name {
@@ -104,6 +111,7 @@ func usage(w io.Writer) {
 	for _, cmd := range migratecmd.Commands() {
 		fmt.Fprintf(w, "  %-16s %s\n", cmd.Name, cmd.Summary)
 	}
+	fmt.Fprintf(w, "  %-16s %s\n", "secret generate", secretcmd.Summary)
 	fmt.Fprintf(w, "\n\"%s <command> -h\" lists a command's flags.\n", program)
 }
 

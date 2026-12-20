@@ -3,10 +3,13 @@ package service
 import (
 	"bytes"
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // runWith runs the program with args and returns its exit code and output.
@@ -57,6 +60,8 @@ func TestUsage(t *testing.T) {
 		"an unknown command":  {[]string{"sevre"}, 2, "", `behemothd: unknown command "sevre"`},
 		"config alone":        {[]string{"config"}, 2, "", `behemothd: unknown command "config"`},
 		"an unknown config":   {[]string{"config", "check", "x"}, 2, "", `behemothd: unknown command "config check"`},
+		"secret alone":        {[]string{"secret"}, 2, "", "Usage: behemothd secret generate [-webhook]"},
+		"an unknown secret":   {[]string{"secret", "rotate"}, 2, "", `behemothd secret: unknown command "rotate"`},
 		"an unknown flag":     {[]string{"config", "validate", "-file", "x"}, 2, "", "flag provided but not defined: -file"},
 		"a file without flag": {[]string{"config", "validate", "x.yaml"}, 2, "", `behemothd config validate: unexpected argument "x.yaml"`},
 	} {
@@ -72,4 +77,25 @@ func TestUsage(t *testing.T) {
 			}
 		})
 	}
+}
+
+// secret generate needs no configuration file, and what it prints fits the
+// sections that take it: the master secret, and the secret of the mail and
+// SMS URLs.
+func TestSecretGenerate(t *testing.T) {
+	dir := secretFiles(t)
+	for flags, file := range map[string]string{"": "master/1", "-webhook": "mail"} {
+		code, stdout, stderr := runWith(append([]string{"secret", "generate"}, strings.Fields(flags)...))
+		require.Equal(t, 0, code, stderr)
+		assert.Empty(t, stderr)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(stdout), 0o600))
+	}
+	svc, err := startWith(t, startFile(dir, "https://m.example.com", nil), &testDatabase{events: &events{}}, nil)
+	require.NoError(t, err)
+	require.NoError(t, svc.close(t.Context()))
+
+	_, stdout, _ := runWith([]string{"help"})
+	assert.Contains(t, stdout, "\n  secret generate  Print a new master secret")
+	_, _, stderr := runWith([]string{"secret", "generate", "-h"})
+	assert.Contains(t, stderr, "(umask 077; behemothd secret generate > secrets/2)")
 }

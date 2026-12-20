@@ -30,7 +30,7 @@ var anySecret = regexp.MustCompile(`[0-9a-f]{64}|whsec_[A-Za-z0-9+/]{8}`)
 // flags, and returns its exit code and output.
 func generate(random io.Reader, flags ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = secretcmd.Run(append([]string{"generate"}, flags...), random, &out, &errOut)
+	code = secretcmd.Run("behemoth", append([]string{"generate"}, flags...), random, &out, &errOut)
 	return code, out.String(), errOut.String()
 }
 
@@ -107,7 +107,7 @@ func TestGenerateReportsAFailure(t *testing.T) {
 		"a failed write": {bytes.NewReader(random), failingWriter{}, "behemoth secret generate: writing the secret: no space left on device"},
 	} {
 		var errOut bytes.Buffer
-		code := secretcmd.Run([]string{"generate"}, tc.random, tc.stdout, &errOut)
+		code := secretcmd.Run("behemoth", []string{"generate"}, tc.random, tc.stdout, &errOut)
 		if code != 1 || !strings.Contains(errOut.String(), tc.inStderr) {
 			t.Errorf("%s: exit code = %d, stderr = %q; want 1 and %q", name, code, errOut.String(), tc.inStderr)
 		}
@@ -203,7 +203,7 @@ func TestUsage(t *testing.T) {
 		"unknown flag":                  {[]string{"generate", "-bytes", "64"}, 2, "", "flag provided but not defined: -bytes"},
 	} {
 		var out, errOut bytes.Buffer
-		code := secretcmd.Run(tc.args, rand.Reader, &out, &errOut)
+		code := secretcmd.Run("behemoth", tc.args, rand.Reader, &out, &errOut)
 		stdout, stderr := out.String(), errOut.String()
 		if code != tc.code {
 			t.Errorf("%s: exit code = %d, want %d", name, code, tc.code)
@@ -217,5 +217,23 @@ func TestUsage(t *testing.T) {
 		if anySecret.MatchString(stdout + stderr) {
 			t.Errorf("%s: printed a secret: stdout = %q, stderr = %q", name, stdout, stderr)
 		}
+	}
+}
+
+// Every usage and message names the program that runs the command, and no
+// other.
+func TestTheProgramsName(t *testing.T) {
+	for _, args := range [][]string{nil, {"help"}, {"rotate"}, {"generate", "-h"}, {"generate", "now"}} {
+		var out, errOut bytes.Buffer
+		secretcmd.Run("notesd", args, rand.Reader, &out, &errOut)
+		text := out.String() + errOut.String()
+		if !strings.Contains(text, "notesd secret") || strings.Contains(text, "behemoth") {
+			t.Errorf("%v: %q; want the name notesd and no behemoth", args, text)
+		}
+	}
+	var errOut bytes.Buffer
+	secretcmd.Run("notesd", []string{"generate"}, iotest.ErrReader(errors.New("no entropy")), io.Discard, &errOut)
+	if got, want := errOut.String(), "notesd secret generate: reading random bytes: no entropy\n"; got != want {
+		t.Errorf("stderr = %q, want %q", got, want)
 	}
 }

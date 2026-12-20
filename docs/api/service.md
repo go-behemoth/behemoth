@@ -64,6 +64,19 @@ Two more keys sit at the top level:
 
 Connection strings and secrets stay out of the file. A key such as `dsn` names a file, a directory, or an environment variable that holds the value, as it does for a [client secret](configuration-files.md#the-oauth-client-secret).
 
+### Make the secrets
+
+`behemothd secret generate` prints a new master secret, and with `-webhook` a secret for the `mail` and `sms` sections. It reads no configuration file. These commands fill a directory for `secrets.dir`, and write a file for `mail.secret.file`:
+
+```bash
+mkdir secrets
+(umask 077; behemothd secret generate > secrets/1)
+echo 1 > secrets/current
+(umask 077; behemothd secret generate -webhook > messages-webhook-secret)
+```
+
+[Secrets](secrets.md) explains the files of the directory, and how to rotate the master secret. Give the webhook secret to the service that receives the messages too, as [Post messages to a URL](message-posting.md) shows.
+
 ### Choose a migration path
 
 `migration.path` has two values:

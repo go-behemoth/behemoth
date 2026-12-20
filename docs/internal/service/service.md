@@ -16,7 +16,7 @@ The code lives in:
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `config validate`, `migrate` and `generate`. `config validate -database` is the only command that calls `start` so far. Serving requests and the image are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `config validate -database` is the only command that calls `start` so far. Serving requests and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 

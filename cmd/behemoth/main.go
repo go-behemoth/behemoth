@@ -110,7 +110,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// secret generate needs no application, so the launcher answers it
 	// before it looks for the go command and the application's setup.
 	if rest := flags.Args(); len(rest) > 0 && rest[0] == "secret" {
-		return secretcmd.Run(rest[1:], rand.Reader, stdout, stderr)
+		return secretcmd.Run("behemoth", rest[1:], rand.Reader, stdout, stderr)
 	}
 
 	fail := func(err error) int {

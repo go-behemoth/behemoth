@@ -119,7 +119,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case "secret":
 		// Nothing has called the application's functions yet, so a secret
 		// is printed even when they are nil or would fail.
-		return secretcmd.Run(args[1:], rand.Reader, stdout, stderr)
+		return secretcmd.Run(program, args[1:], rand.Reader, stdout, stderr)
 	}
 	for _, cmd := range migratecmd.Commands() {
 		if cmd.Name == args[0] {
