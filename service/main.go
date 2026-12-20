@@ -6,14 +6,17 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
 
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/internal/migratecmd"
 	"github.com/go-behemoth/behemoth/storage/database"
+	"github.com/go-behemoth/behemoth/telemetry"
 )
 
 // The exit codes of the program, which are those of package cli.
@@ -42,8 +45,9 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 //
 // The commands so far:
 //
-//   - "config validate" checks a configuration file, without a database and
-//     without the secrets.
+//   - "config validate" checks a configuration file. With -database, it also
+//     checks whether the service can start with the file's secrets and
+//     database.
 //   - "migrate" shows the next migration of the file's database, and applies
 //     it with -confirm.
 //   - "generate" writes the next migration to a folder, for a file that
@@ -69,7 +73,7 @@ func run(ctx context.Context, args, environ []string, stdin io.Reader, stdout, s
 		return exitOK
 	}
 	if len(args) > 1 && args[0] == "config" && args[1] == "validate" {
-		return configValidate(args[2:], environ, stdout, stderr, factories, openers)
+		return configValidate(ctx, args[2:], environ, stdout, stderr, factories, openers)
 	}
 	for _, cmd := range migratecmd.Commands() {
 		if len(args) > 0 && args[0] == cmd.Name {
@@ -93,7 +97,7 @@ func isHelp(arg string) bool {
 	return false
 }
 
-const validateSummary = "Check the configuration file, without a database and without the secrets."
+const validateSummary = "Check the configuration file. With -database, also check its secrets and its database."
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, "Usage: %s <command> [flags]\n\nCommands:\n  %-16s %s\n", program, "config validate", validateSummary)
@@ -111,14 +115,15 @@ func configFlag(flags *flag.FlagSet, path *string) {
 
 // configValidate runs "config validate" with the arguments after it (args).
 // Its other parameters are those of run.
-func configValidate(args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+func configValidate(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	name := program + " config validate"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var path string
 	configFlag(flags, &path)
+	withDatabase := flags.Bool("database", false, "also check whether the service can start with the file's secrets and database, without changing the database")
 	flags.Usage = func() {
-		fmt.Fprintf(stderr, "Usage: %s [-config file]\n\n%s\nA variable named %s and a key's path, such as\n%sDATABASE__ADAPTER, overrides the key.\n\nFlags:\n",
+		fmt.Fprintf(stderr, "Usage: %s [-config file] [-database]\n\n%s\nA variable named %s and a key's path, such as\n%sDATABASE__ADAPTER, overrides the key.\n\nFlags:\n",
 			name, validateSummary, overridePrefix, overridePrefix)
 		flags.PrintDefaults()
 	}
@@ -134,7 +139,7 @@ func configValidate(args, environ []string, stdout, stderr io.Writer, factories 
 		return exitUsage
 	}
 
-	_, app, err := prepare(path, environ, factories, openers)
+	cfg, app, err := prepare(path, environ, factories, openers)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitFailure
@@ -143,8 +148,29 @@ func configValidate(args, environ []string, stdout, stderr io.Writer, factories 
 	if len(app.Order) > 0 {
 		plugins = strings.Join(app.Order, ", ")
 	}
-	fmt.Fprintf(stdout, "%s: no problem found. Plugins: %s.\n"+
-		"Not checked: the secrets, the database, and what the service checks when it starts, such as whether a plugin has the mail sender it needs.\n",
-		path, plugins)
+	if !*withDatabase {
+		fmt.Fprintf(stdout, "%s: no problem found. Plugins: %s.\n"+
+			"Not checked: the secrets, the database, and what the service checks when it starts, such as whether a plugin has the mail sender it needs. Add -database to check them.\n",
+			path, plugins)
+		return exitOK
+	}
+	if err := checkStart(ctx, cfg, app, openers, stderr); err != nil {
+		fmt.Fprintf(stderr, "%s: the file has no problem, and the service can't start with it: %v\n", path, err)
+		return exitFailure
+	}
+	fmt.Fprintf(stdout, "%s: no problem found, and the service can start. Plugins: %s.\n", path, plugins)
 	return exitOK
+}
+
+// checkStart reports whether the service can start with the secrets and the
+// database of a configuration file, without changing the database. cfg and app
+// are the results of prepare for the file, and openers are the databases it
+// could name. Warnings about the settings go to stderr.
+func checkStart(ctx context.Context, cfg *Config, app *engine.PreparedApp, openers []database.Opener, stderr io.Writer) error {
+	tel := telemetry.New(telemetry.NewTextLogger(stderr, slog.LevelWarn), nil, nil)
+	svc, err := start(ctx, cfg, app, openers, nil, tel)
+	if err != nil {
+		return err
+	}
+	return svc.close(ctx)
 }

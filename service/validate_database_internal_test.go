@@ -1,0 +1,70 @@
+package service
+
+import (
+	"bytes"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/go-behemoth/behemoth/storage/database"
+)
+
+// validateOn runs config validate with the flags against db, with the
+// configuration file content. It returns the file's path too. The tests in
+// tests/service run it on PostgreSQL and MySQL.
+func validateOn(t *testing.T, db *testDatabase, content string, flags ...string) (path string, code int, stdout, stderr string) {
+	t.Helper()
+	db.events = &events{}
+	path = writeFile(t, content)
+	var out, errOut bytes.Buffer
+	args := append([]string{"config", "validate", "-config", path}, flags...)
+	code = run(t.Context(), args, nil, nil, &out, &errOut, Factories(), []database.Opener{db.opener()})
+	return path, code, out.String(), errOut.String()
+}
+
+// With -database, the command opens the database, does the checks of a start,
+// and closes the database. Boot's warnings about the settings show.
+func TestValidateWithTheDatabase(t *testing.T) {
+	db := &testDatabase{}
+	file := startFile(secretFiles(t), "https://m.example.com", nil)
+	path, code, stdout, stderr := validateOn(t, db, file, "-database")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, path+": no problem found, and the service can start. Plugins: emailpassword.\n", stdout)
+	assert.Contains(t, stderr, "RateLimitConfig.Timeout is not set")
+	assert.Equal(t, "the-dsn", db.dsn)
+	assert.Equal(t, []string{"database closed"}, db.events.all())
+
+	// Without it, neither is read.
+	db = &testDatabase{openErr: errors.New("the database was opened")}
+	_, code, stdout, stderr = validateOn(t, db, file)
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, "Not checked: the secrets, the database,")
+	assert.Contains(t, stdout, "Add -database to check them.")
+}
+
+func TestValidateReportsAServiceThatCantStart(t *testing.T) {
+	dir := secretFiles(t)
+	for name, tc := range map[string]struct {
+		db      testDatabase
+		changes map[string]string
+		want    string
+	}{
+		"no database":       {testDatabase{openErr: errors.New("connection refused for the-dsn")}, nil, "connection refused"},
+		"no tables":         {testDatabase{empty: true}, nil, `the database needs a migration. It lacks: table `},
+		"no master secret":  {testDatabase{}, map[string]string{"secrets": "{dir: " + dir + "/nowhere}"}, "nowhere"},
+		"no mail sender":    {testDatabase{}, map[string]string{"mail": ""}, "no mail sender is configured"},
+		"it fails to close": {testDatabase{closeErr: errors.New("the pool is stuck")}, nil, "close the database: the pool is stuck"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			path, code, stdout, stderr := validateOn(t, &tc.db, startFile(dir, "https://m.example.com", tc.changes), "-database")
+			assert.Equal(t, 1, code)
+			assert.Empty(t, stdout)
+			assert.Contains(t, stderr, path+": the file has no problem, and the service can't start with it: ")
+			assert.Contains(t, stderr, tc.want)
+			assert.NotContains(t, stderr, "the-dsn")
+			assert.NotContains(t, stderr, masterSecret)
+		})
+	}
+}

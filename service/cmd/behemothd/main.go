@@ -4,6 +4,7 @@
 //
 //	behemothd config validate -config config.yaml   # check the file
 //	behemothd migrate -config config.yaml -confirm  # migrate its database
+//	behemothd config validate -config config.yaml -database  # check whether the service can start
 //
 // A program with other plugins or databases is a main like this one, which
 // passes its own lists to service.Main.

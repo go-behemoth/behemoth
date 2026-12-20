@@ -79,16 +79,18 @@ type dialect struct {
 	// script returns the DSN for a connection that runs several statements
 	// at once.
 	script func(dsn string) string
+	// readOnly is added to a DSN for a connection that can't write.
+	readOnly string
 }
 
 var dialects = []dialect{
-	{"postgres", "postgres", testutils.StartPostgres, func(dsn string) string { return dsn }},
-	{"mysql", "mysql", testutils.StartMySQL, func(dsn string) string { return dsn + "&multiStatements=true" }},
+	{"postgres", "postgres", testutils.StartPostgres, func(dsn string) string { return dsn }, "&default_transaction_read_only=on"},
+	{"mysql", "mysql", testutils.StartMySQL, func(dsn string) string { return dsn + "&multiStatements=true" }, "&transaction_read_only=1"},
 }
 
 // deployment is a directory with a configuration file and the connection
-// string it names. The master secret that the file names doesn't exist, since
-// migrating doesn't need it.
+// string it names. The master secret that the file names doesn't exist at
+// first, since migrating doesn't need it.
 type deployment struct {
 	t       *testing.T
 	adapter string
@@ -118,7 +120,7 @@ func (d deployment) configure(migration, plugins string) {
 // run runs a command of the program with the file, in a process of its own.
 func (d deployment) run(command string, args ...string) (code int, stdout, stderr string) {
 	d.t.Helper()
-	cmd := exec.CommandContext(d.t.Context(), os.Args[0], append([]string{command, "-config", filepath.Join(d.dir, "config.yaml")}, args...)...)
+	cmd := exec.CommandContext(d.t.Context(), os.Args[0], append(append(strings.Fields(command), "-config", filepath.Join(d.dir, "config.yaml")), args...)...)
 	cmd.Env = append(os.Environ(), runAsProgram+"=1")
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
@@ -162,12 +164,17 @@ func TestMigrationCommands(t *testing.T) {
 			dsn, stop := dialect.start(t, ctx)
 			t.Cleanup(stop)
 			db := openDatabase(t, dialect.driver, dsn)
-			_, err := db.ExecContext(ctx, "CREATE DATABASE second")
-			require.NoError(t, err)
+			for _, name := range []string{"second", "third"} {
+				_, err := db.ExecContext(ctx, "CREATE DATABASE "+name)
+				require.NoError(t, err)
+			}
 
 			t.Run("Managed", func(t *testing.T) { managed(t, ctx, dialect, dsn, db) })
 			t.Run("GenerateOnly", func(t *testing.T) {
 				generateOnly(t, ctx, dialect, strings.Replace(dsn, "/testdb", "/second", 1))
+			})
+			t.Run("ValidateWithTheDatabase", func(t *testing.T) {
+				validate(t, ctx, dialect, strings.Replace(dsn, "/testdb", "/third", 1))
 			})
 			t.Run("AWrongPassword", func(t *testing.T) {
 				d := newDeployment(t, dialect.adapter, strings.Replace(dsn, "secret", "hunter2", 1))
@@ -241,6 +248,58 @@ func managed(t *testing.T, ctx context.Context, dialect dialect, dsn string, db 
 	code, _, stderr = d.run("generate")
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr, `migration.path is "managed"`)
+}
+
+// validate runs config validate -database on a database without tables, and
+// then on a migrated one. The connection of the check is read-only, so the
+// check fails if it writes.
+func validate(t *testing.T, ctx context.Context, dialect dialect, dsn string) {
+	db := openDatabase(t, dialect.driver, dsn)
+	d := newDeployment(t, dialect.adapter, dsn)
+	d.configure("{}", "{emailpassword: , username: }")
+	check := func() (code int, stdout, stderr string) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(filepath.Join(d.dir, "dsn"), []byte(dsn+dialect.readOnly), 0o600))
+		defer func() { require.NoError(t, os.WriteFile(filepath.Join(d.dir, "dsn"), []byte(dsn), 0o600)) }()
+		return d.run("config validate", "-database")
+	}
+	const cantStart = "config.yaml: the file has no problem, and the service can't start with it: "
+
+	code, stdout, stderr := check()
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, cantStart+"the database needs a migration. It lacks: table ")
+	assert.Contains(t, stderr, `"behemothd migrate -confirm"`)
+	d.succeeds("migrate", "-confirm")
+
+	code, _, stderr = check()
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, filepath.Join(d.dir, "nowhere"), "the master secret is missing")
+
+	secrets := filepath.Join(d.dir, "nowhere")
+	require.NoError(t, os.Mkdir(secrets, 0o700))
+	for name, content := range map[string]string{"2": strings.Repeat("ab", 32), "current": "2"} {
+		require.NoError(t, os.WriteFile(filepath.Join(secrets, name), []byte(content), 0o600))
+	}
+	code, stdout, stderr = check()
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, "config.yaml: no problem found, and the service can start. Plugins: emailpassword, username.")
+	var versions int
+	require.NoError(t, db.QueryRowContext(ctx, "SELECT COUNT(*) FROM secret_versions").Scan(&versions))
+	assert.Zero(t, versions, "the check recorded a version")
+
+	// The running service has version 1, which this deployment lacks.
+	_, err := db.ExecContext(ctx, "INSERT INTO secret_versions (version, recorded_at) VALUES (1, CURRENT_TIMESTAMP)")
+	require.NoError(t, err)
+	code, _, stderr = check()
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "that aren't retired: 1.")
+
+	// The connection is read-only, or the checks above show nothing.
+	readOnly := openDatabase(t, dialect.driver, dsn+dialect.readOnly)
+	_, err = readOnly.ExecContext(ctx, "DELETE FROM secret_versions")
+	require.Error(t, err)
+	assert.Contains(t, strings.ToLower(err.Error()), "read")
 }
 
 func generateOnly(t *testing.T, ctx context.Context, dialect dialect, dsn string) {

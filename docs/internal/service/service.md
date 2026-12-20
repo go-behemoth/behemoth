@@ -16,7 +16,7 @@ The code lives in:
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `config validate`, `migrate` and `generate`. No command calls `start` yet. Serving requests and the image are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `config validate`, `migrate` and `generate`. `config validate -database` is the only command that calls `start` so far. Serving requests and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -48,13 +48,13 @@ start
   engine.Boot               reads the master secret
 ```
 
-`start` takes the HTTP driver and the telemetry from its caller. Without a driver, `Boot` builds and checks the routes and serves none. A step that fails closes the database before `start` returns, and a `Boot` that fails stops what it started itself.
+`start` takes the HTTP driver and the telemetry from its caller. Without a driver, it only checks: it sets `BootConfig.CheckOnly`, so `Boot` builds and checks the routes, writes nothing, and starts nothing. A step that fails closes the database before `start` returns, and a `Boot` that fails stops what it started itself.
 
 `running.close` closes the instance and then the database. A purge that is running, or a rotation of the master secret that is being recorded, uses the database until the instance has stopped. The instance also sends the messages that are still queued. When its context ends first, it closes the database all the same and reports what didn't finish. Stopping the HTTP server before it is up to the caller.
 
 `Config.bootConfig` copies the sections into `engine.BootConfig`. `TestBootConfigHasEverySetting` loads a file that sets every key, and fails for a field of `BootConfig` that stays zero.
 
-The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `[Not built]` Tests of `start` on PostgreSQL and MySQL containers. They belong in `tests/service`, which runs the program, so they need a command that calls `start`.
+The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `tests/service` runs `config validate -database` on PostgreSQL and MySQL, over a connection that can't write. `[Not built]` A test of a start that serves, and of its close, on the two databases. It needs a command that does both.
 
 ## The migration commands
 
@@ -157,6 +157,18 @@ An override that isn't valid YAML is reported without its value, and without the
 
 **Revisit if:** the published modules drop their `replace` lines.
 
+### The check of a start is `Boot` itself
+
+**Context:** `config validate -database` tells whether the service can start. `Boot` records the versions of the master secret it holds, and refuses a later start that lacks one.
+
+**Options considered:**
+
+- *The checks alone, called from the service.* They would be a second list beside `Boot`'s, and a check added to `Boot` could be missing from it.
+- *A normal `Boot`, closed at once.* A secret that was only validated would be recorded, and the service in production would refuse to start without it.
+- *An option of `Boot` that leaves out its effects.* One more field in `BootConfig`.
+
+**Decision:** the option, `BootConfig.CheckOnly`. It also starts neither the secret watch nor the purges. A plugin's `Init` still runs. The first-party plugins write nothing there, and a plugin of a custom build has to keep to that for the check to change nothing.
+
 ### The file can list questions to leave
 
 **Context:** A migration that can lose data stops and asks. An answer is a flag of one run, and a job that a platform starts has the same arguments every time.
@@ -171,7 +183,7 @@ An override that isn't valid YAML is reported without its value, and without the
 
 ## Left to `Boot`
 
-`config validate` can't find these problems, because only `Boot` checks them:
+`config validate` finds these problems only with `-database`, because `Boot` checks them:
 
 - a plugin that sends mail or SMS, in a file without the section for it
 - a session cookie that doesn't fit the base URL (`checkCookieAgainstBaseURL` in `engine`)

@@ -226,6 +226,19 @@ func TestFailedBootStartsNoPurges(t *testing.T) {
 	assert.False(t, sessionGone(plugin.store, old))
 }
 
+// With CheckOnly, Boot checks the purge settings and starts no purges.
+func TestCheckOnlyStartsNoPurges(t *testing.T) {
+	_, err := boot(t, t.Context(), engine.BootConfig{CheckOnly: true, Purge: engine.PurgeConfig{KeepTokens: time.Hour}})
+	require.ErrorContains(t, err, "PurgeConfig sets how long rows are kept and no Interval")
+
+	plugin := &storeKeeper{}
+	_, err = boot(t, t.Context(), engine.BootConfig{CheckOnly: true, Purge: engine.PurgeConfig{Interval: purgeOften}}, plugin)
+	require.NoError(t, err)
+	old := addSession(t, plugin.store, "old", 1000*time.Hour)
+	time.Sleep(5 * purgeOften)
+	assert.False(t, sessionGone(plugin.store, old))
+}
+
 // storeKeeper keeps the store it was started with, for a test whose Boot
 // fails.
 type storeKeeper struct{ store *store.Store }

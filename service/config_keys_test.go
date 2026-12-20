@@ -117,6 +117,7 @@ func TestEveryLibrarySettingHasAKeyOrAReason(t *testing.T) {
 		"PrepareConfig.SkipSecretVersions":      "skip_secret_versions",
 
 		"BootConfig.KV":                         noKey + "the service has no key-value storage yet, so the database holds the sessions and counters",
+		"BootConfig.CheckOnly":                  noKey + "config validate -database sets it",
 		"BootConfig.Telemetry":                  noKey + "the service builds it",
 		"BootConfig.HTTP":                       noKey + "the service builds it",
 		"BootConfig.Hooks":                      noKey + "hook handlers are code, which a plugin of a custom build registers",

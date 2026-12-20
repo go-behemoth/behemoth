@@ -35,8 +35,10 @@ type running struct {
 //     sign with can be read.
 //  4. It calls engine.Boot, which reads the master secret.
 //
-// driver serves the routes, and nil boots without serving any. tel receives
-// the logs, the audit events, the metrics, and the traces. It is required.
+// driver serves the routes. With a nil driver, start only checks whether the
+// service can start (engine.BootConfig.CheckOnly): it does the same steps and
+// writes nothing to the database. tel receives the logs, the audit events, the
+// metrics, and the traces. It is required.
 //
 // ctx bounds start alone. When a step fails, start closes what it opened
 // before it returns.
@@ -82,6 +84,7 @@ func bootOn(ctx context.Context, opened *database.Opened, cfg *Config, app *engi
 
 	boot := cfg.bootConfig()
 	boot.HTTP = driver
+	boot.CheckOnly = driver == nil
 	boot.Telemetry = tel
 	if boot.Crypto.Secrets, err = cfg.Secrets.Source(tel); err != nil {
 		return nil, fmt.Errorf("secrets: %w", err)

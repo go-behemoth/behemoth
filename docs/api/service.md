@@ -103,7 +103,7 @@ Without `-config`, it reads `/etc/behemoth/config.yaml`. When the file has no pr
 
 ```text
 config.yaml: no problem found. Plugins: emailpassword, magiclink.
-Not checked: the secrets, the database, and what the service checks when it starts, such as whether a plugin has the mail sender it needs.
+Not checked: the secrets, the database, and what the service checks when it starts, such as whether a plugin has the mail sender it needs. Add -database to check them.
 ```
 
 Otherwise it prints every problem it finds, one per line. Each line starts with the file or the variable to correct, and then names the key:
@@ -121,13 +121,25 @@ Some problems show only after others are fixed:
 - The sections are checked once the file is valid YAML, its version is right, and every key and value in it can be read.
 - The token kinds in `token.ttl_overrides` and the rule names in `rate_limit.rules` are checked once the plugins have no problem, since the plugins declare them.
 
-A file without a problem can still be refused when the service starts, which also checks these points:
+The exit code is 0 when there is no problem, 1 when there is one, and 2 for an unknown command or flag.
 
-- whether the secrets and the database can be read
+### Check the secrets and the database
+
+A file without a problem can still be refused when the service starts. Add `-database` to run the checks of a start too, for example in a deployment, after `migrate` and before the new version starts:
+
+```bash
+behemothd config validate -config config.yaml -database
+```
+
+The command needs every secret that the file names, and checks these points:
+
+- whether the secrets can be read, and whether the database can be reached
+- whether the database has the tables and columns that the service needs
+- whether the source of the master secret still has every version that [values can depend on](secrets.md#the-check-at-start)
 - whether a plugin that sends mail or SMS has the `mail` or `sms` section it needs
 - whether the session cookie's settings fit `router.base_url`: an `http` address needs `router.carrier.cookie_insecure`, and an `https` address refuses it
 
-The exit code is 0 when there is no problem, 1 when there is one, and 2 for an unknown command or flag.
+It writes nothing to the database, and a new version of the master secret isn't recorded. It sends no message, so it can't tell whether the `mail` and `sms` URLs answer. Warnings about the settings, such as a rate limit that is off, go to standard error.
 
 ## Migrate the database
 
@@ -190,5 +202,7 @@ func main() {
 ```
 
 `webhooks.Factory` returns the `core.PluginFactory` of your plugin. [Write a factory for your own plugin](configuration-files.md#write-a-factory-for-your-own-plugin) shows how to write one. A plugin of your own can't have the name `app`, which Behemoth keeps for the application.
+
+Don't write to the database in your plugin's `Init`. `config validate -database` calls it too, and is meant to change nothing.
 
 To set an option that only code can set, replace the plugin's entry in the list with a factory that sets it. [Options a file can't set](configuration-files.md#options-a-file-cant-set) lists these options.

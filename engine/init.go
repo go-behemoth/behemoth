@@ -339,6 +339,21 @@ type BootConfig struct {
 	// instance, e.g. ginadapter.New(engine). nil = routes are built and
 	// checked but not served (workers, CLIs).
 	HTTP httpapi.FrameworkDriver
+
+	// CheckOnly makes Boot run every check of a start without its effects,
+	// for a command that tells whether an application can start with its
+	// settings, its secrets, and its database. Boot then writes nothing to
+	// the database, and starts neither the secret watch nor the purges. It
+	// checks the versions of the master secret against the secret_versions
+	// table and doesn't record them: once recorded, a version that was only
+	// tried would have to stay in the secret source.
+	//
+	// Boot still calls each plugin's Init. The plugins that come with
+	// Behemoth write nothing there.
+	//
+	// Close the Instance after the check, and don't run the application on
+	// it. Boot fails when HTTP is set too. Default false.
+	CheckOnly bool
 }
 
 // IndexChecker is an optional interface of a Database on which a missing
@@ -387,6 +402,9 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		if err := checker.CheckTransactions(ctx); err != nil {
 			return nil, fmt.Errorf("database transaction check failed: %w", err)
 		}
+	}
+	if cfg.CheckOnly && cfg.HTTP != nil {
+		return nil, errs.NewConfigurationError("Boot", "BootConfig.CheckOnly is set together with BootConfig.HTTP: an instance that only checks can't serve requests", nil)
 	}
 	plugins, order := app.plugins, app.Order
 	kv := cfg.KV
@@ -629,8 +647,14 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 	var allowedMissing []int
 	if !app.SkipSecretVersions {
-		allowedMissing, err = checkAndRecordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, cfg.AllowMissingSecretVersions, bootLog)
+		allowedMissing, err = checkSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, cfg.AllowMissingSecretVersions)
 		if err != nil {
+			return nil, err
+		}
+	}
+	if !app.SkipSecretVersions && !cfg.CheckOnly {
+		// After the check, so that a start it refuses records nothing.
+		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, bootLog); err != nil {
 			return nil, err
 		}
 		// Before the watch starts, so that no rotation goes unrecorded. Its
@@ -641,6 +665,9 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 
 	watchable := cryptoSuite.Watchable()
 	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, cfg, app.SkipSecretVersions, allowedMissing)
+	if cfg.CheckOnly {
+		return inst, nil
+	}
 	// The watch and the purges start last, so that a Boot that fails has
 	// started neither.
 	// A source that can't report new secrets doesn't get a new goroutine and
@@ -740,7 +767,11 @@ func bootLogger(tel *telemetry.Telemetry, w io.Writer) telemetry.Logger {
 // the versions of the master secret that cfg.AllowMissingSecretVersions let
 // this start go on without (logSecretVersionWarnings).
 func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, cfg BootConfig, skipSecretVersions bool, allowedMissing []int) {
-	log.Info(ctx, "behemoth booted", behemoth.M{
+	message := "behemoth booted"
+	if cfg.CheckOnly {
+		message = "behemoth can boot; BootConfig.CheckOnly is set, so nothing was recorded or started"
+	}
+	log.Info(ctx, message, behemoth.M{
 		"plugins":        order,
 		"routes":         routes,
 		"routes_mounted": cfg.HTTP != nil,             // false: built and checked, not served (a worker, a CLI)
@@ -754,8 +785,9 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, r
 	}
 	// Only where routes are served with the session token in a cookie: a
 	// worker or a CLI answers no request, and a bearer delivery sets no
-	// cookie and runs no origin check.
-	if cfg.HTTP != nil && cfg.Router.Carrier.WithDefaults().Delivery.ReadsCookie() {
+	// cookie and runs no origin check. A check can't know which start it is
+	// for, so it warns as one that serves.
+	if (cfg.HTTP != nil || cfg.CheckOnly) && cfg.Router.Carrier.WithDefaults().Delivery.ReadsCookie() {
 		if cfg.Router.BaseURL == "" {
 			log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host", nil)
 		}

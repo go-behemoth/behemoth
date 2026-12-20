@@ -12,6 +12,7 @@ import (
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
 	"github.com/go-behemoth/behemoth/schema"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
@@ -94,6 +95,24 @@ func TestBootWarnsAboutAnInsecureCookieAndAMissingBaseURL(t *testing.T) {
 			assert.Equal(t, tc.want, got)
 		})
 	}
+}
+
+// A check (CheckOnly) warns about the cookie and the origins as a start that
+// serves routes does, and refuses a driver, since it serves none.
+func TestCheckOnlyWarnsAsAStartThatServes(t *testing.T) {
+	cfg := engine.BootConfig{
+		CheckOnly: true,
+		RateLimit: core.RateLimitConfig{Timeout: core.DefaultRateLimitTimeout},
+		Router:    httpapi.RouterConfig{BaseURL: "http://localhost:8080", Carrier: httpapi.TokenCarrierConfig{CookieInsecure: true}},
+	}
+	warnings := bootWarnings(t, cfg)
+	require.Len(t, warnings, 1)
+	assert.Contains(t, warnings[0].Message, "RouterConfig.Carrier.CookieInsecure is set")
+
+	cfg.HTTP = mountNothing{}
+	_, err := boot(t, t.Context(), cfg)
+	assert.ErrorContains(t, err, "BootConfig.CheckOnly is set together with BootConfig.HTTP")
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
 }
 
 // Boot warns about the trusted origins served over plain HTTP while the

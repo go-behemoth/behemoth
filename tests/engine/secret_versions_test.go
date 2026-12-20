@@ -515,3 +515,65 @@ func TestCloseCutsARotationWriteShort(t *testing.T) {
 	assert.NoError(t, inst.Close(ctx), "Close cut the write short")
 	<-r.applied
 }
+
+// watchedSource is a secret source that counts the watches on it.
+type watchedSource struct {
+	crypto.StaticSecretSource
+	watches *atomic.Int32
+}
+
+func (s watchedSource) Watch(ctx context.Context, _ func(map[int]string, int)) error {
+	s.watches.Add(1)
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+// With CheckOnly, Boot checks the versions against the table and changes
+// nothing: it records no version, keeps the retired mark of a current one,
+// and doesn't watch the source.
+func TestBootCheckOnlyRecordsNothing(t *testing.T) {
+	prepared, err := engine.Prepare(nil, engine.PrepareConfig{})
+	require.NoError(t, err)
+	db := versionsDB(t, prepared)
+	var watches atomic.Int32
+	// bootAndClose returns the messages of the boot's Info lines.
+	bootAndClose := func(checkOnly bool, version int) ([]string, error) {
+		tel, rec := telemetrytest.New()
+		inst, err := engine.Boot(t.Context(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
+			Crypto:    crypto.Config{Secrets: watchedSource{crypto.StaticSecretSource{Secrets: secrets(version), Current: version}, &watches}},
+			Telemetry: tel,
+			CheckOnly: checkOnly,
+		})
+		if err != nil {
+			return nil, err
+		}
+		require.NoError(t, inst.Close(t.Context())) // waits for the watch, if there is one
+		var messages []string
+		for _, e := range rec.Logger.At(slog.LevelInfo) {
+			messages = append(messages, e.Message)
+		}
+		return messages, nil
+	}
+
+	messages, err := bootAndClose(true, 1)
+	require.NoError(t, err)
+	assert.Empty(t, recorded(t, prepared, db))
+	assert.Zero(t, watches.Load())
+	assert.NotContains(t, messages, "behemoth booted")
+	assert.Contains(t, messages, "behemoth can boot; BootConfig.CheckOnly is set, so nothing was recorded or started")
+
+	// A real start does both, so the test would see them.
+	messages, err = bootAndClose(false, 1)
+	require.NoError(t, err)
+	assert.Contains(t, messages, "behemoth booted")
+	assert.Len(t, recorded(t, prepared, db), 1)
+	assert.Equal(t, int32(1), watches.Load())
+
+	_, err = bootAndClose(true, 2)
+	require.ErrorContains(t, err, "aren't retired: 1.", "a missing version fails the check too")
+
+	require.NoError(t, versionsStore(prepared, db).MarkSecretVersionRetired(t.Context(), 1))
+	_, err = bootAndClose(true, 1)
+	require.NoError(t, err)
+	assert.NotNil(t, recorded(t, prepared, db)[1].RetiredAt)
+}

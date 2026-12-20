@@ -184,7 +184,7 @@ A reservation behaves as follows:
 
 ## Secret versions
 
-`secret_versions` records each version of the master secret that the application held, and when the version retired. Values sealed, hashed, or signed under a version that hasn't retired may still depend on it. At every start, `engine.Boot` records each version its key manager holds. After each rotation that the secret watch applies, it records them again. `Instance.RetireVersion` marks a version retired ([Reseal, count, and retire a version](secrets.md#reseal-count-and-retire-a-version)). Don't write the table from a plugin. To read it, use `Store.ListSecretVersions`, which returns the rows in the order of the versions.
+`secret_versions` records each version of the master secret that the application held, and when the version retired. Values sealed, hashed, or signed under a version that hasn't retired may still depend on it. At every start, `engine.Boot` records each version its key manager holds, unless `BootConfig.CheckOnly` is set. After each rotation that the secret watch applies, it records them again. `Instance.RetireVersion` marks a version retired ([Reseal, count, and retire a version](secrets.md#reseal-count-and-retire-a-version)). Don't write the table from a plugin. To read it, use `Store.ListSecretVersions`, which returns the rows in the order of the versions.
 
 At every start, `Boot` also refuses to start while a version that the table records, and that isn't retired, is missing from the secret source, unless `BootConfig.AllowMissingSecretVersions` lists it ([The check at start](secrets.md#the-check-at-start)).
 

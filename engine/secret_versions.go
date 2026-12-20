@@ -15,25 +15,23 @@ import (
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
-// checkAndRecordSecretVersions checks the versions of the master secret
-// that secret_versions records against those keys holds, then records each
-// version keys holds and removes the retired mark of the current version,
-// if it has one (ADR-0016). Boot calls it unless
-// PrepareConfig.SkipSecretVersions is set.
+// checkSecretVersions checks the versions of the master secret that
+// secret_versions records against those keys holds (ADR-0016). It writes
+// nothing. Boot calls it unless PrepareConfig.SkipSecretVersions is set, and
+// then calls recordSecretVersions.
 //
 // A recorded version that isn't retired and that keys doesn't hold is
 // missing: values may still depend on it. Boot refuses to start with a
 // missing version, with a configuration error that names every such
 // version, unless allowed (BootConfig.AllowMissingSecretVersions) lists it.
 // It returns the missing versions that allowed let through, in order, for
-// Boot's warning. The check comes before any write, so a start it refuses
-// records nothing.
+// Boot's warning.
 //
 // A missing table is a configuration error that says to apply the migration
 // that creates it, or to turn the table off: recording nothing would leave
 // the table nothing to check a later start against. resolver gives the
 // table's name in the database, for the messages.
-func checkAndRecordSecretVersions(ctx context.Context, st *store.Store, keys crypto.KeyManager, resolver behemoth.SchemaResolver, allowed []int, log telemetry.Logger) ([]int, error) {
+func checkSecretVersions(ctx context.Context, st *store.Store, keys crypto.KeyManager, resolver behemoth.SchemaResolver, allowed []int) ([]int, error) {
 	table := resolver.Resolve(models.SecretVersionTable)
 	rows, err := st.ListSecretVersions(ctx)
 	if err != nil {
@@ -52,10 +50,18 @@ func checkAndRecordSecretVersions(ctx context.Context, st *store.Store, keys cry
 				"Instance.RetireVersion before you remove it. To start without one, such as one whose secret is lost, "+
 				"list it in BootConfig.AllowMissingSecretVersions, then retire it", table, joinVersions(refused)), nil)
 	}
+	return allowedMissing, nil
+}
+
+// recordSecretVersions records each version of the master secret that keys
+// holds in secret_versions, and removes the retired mark of the current
+// version, if it has one. Boot calls it after checkSecretVersions, unless
+// BootConfig.CheckOnly is set.
+func recordSecretVersions(ctx context.Context, st *store.Store, keys crypto.KeyManager, log telemetry.Logger) error {
 	if err := st.RecordSecretVersions(ctx, keys.Versions()); err != nil {
-		return nil, fmt.Errorf("recording the versions of the master secret: %w", err)
+		return fmt.Errorf("recording the versions of the master secret: %w", err)
 	}
-	return allowedMissing, unretireCurrentVersion(ctx, st, keys.CurrentVersion(), log)
+	return unretireCurrentVersion(ctx, st, keys.CurrentVersion(), log)
 }
 
 // missingVersions returns the versions in rows, the rows of
@@ -109,7 +115,7 @@ func checkAllowedMissingVersions(allowed []int) error {
 //   - allowed (BootConfig.AllowMissingSecretVersions) isn't empty and the
 //     table is on: Boot starts without the versions it lists. The line
 //     names them, and the missing ones at this start (allowedMissing, as
-//     checkAndRecordSecretVersions returned them).
+//     checkSecretVersions returned them).
 func logSecretVersionWarnings(ctx context.Context, log telemetry.Logger, skipped bool, allowed, allowedMissing []int) {
 	if skipped {
 		log.Warn(ctx, "PrepareConfig.SkipSecretVersions is set; Boot records no version of the master secret, "+
@@ -126,7 +132,7 @@ func logSecretVersionWarnings(ctx context.Context, log telemetry.Logger, skipped
 // recordOnRotation returns the function Boot gives keys.OnRotation, unless
 // PrepareConfig.SkipSecretVersions is set. After each rotation it records
 // every version keys holds, and removes the retired mark of the current
-// version, as checkAndRecordSecretVersions does at Boot. Since it records every
+// version, as recordSecretVersions does at Boot. Since it records every
 // held version, a version whose earlier write failed gets its row too.
 //
 // ctx is the instance's, so Close cancels a write that hangs. A failed

@@ -52,7 +52,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Added
 
-- The `service` module, and its program `behemothd`, for running Behemoth from one configuration file instead of Go code. It is experimental, and can't serve requests yet. `behemothd config validate` checks a file without a database and without the secrets, and prints every problem it finds. See [The service](docs/api/service.md).
+- The `service` module, and its program `behemothd`, for running Behemoth from one configuration file instead of Go code. It is experimental, and can't serve requests yet. `behemothd config validate` checks a file without a database and without the secrets, and prints every problem it finds. With `-database`, it also checks whether the service can start with the file's secrets and database, and writes nothing. See [The service](docs/api/service.md).
   - `service.Config` is the file. Its sections are the settings of `engine.PrepareConfig` and `engine.BootConfig` that a file can hold, the database, the mail and SMS senders, and the plugins.
   - An environment variable overrides a key of the file, such as `BEHEMOTH_CONFIG__DATABASE__ADAPTER`.
   - `behemothd migrate` shows the next migration of the file's database, and applies it with `-confirm`. `behemothd generate` writes it to a folder instead, for a file whose `migration.path` is `generate_only`. Both need the database's connection string and no other secret. `migration.leave` in the file lists the questions that every run settles without losing data.
@@ -128,6 +128,7 @@ Tags are never moved or deleted after they are pushed.
 - `Instance.RetireVersion`, which retires a version of the master secret once no value is sealed under it. With `RetireOptions.Drop` it first drops what can't move: it ends the version's sessions through the session manager, deletes its tokens and one-time codes, and runs each `core.HashedValuesPlugin`'s `DropHashed`. Without it, it refuses while any of them is left. It then marks the version retired in `secret_versions`, and records the audit event `crypto.secret.retired` (`telemetry.AuditSecretRetired`).
 - `Instance.Ready`, which reports whether the instance can serve requests: whether the database answers, and the key-value storage when `Boot` was given one. It returns `engine.ErrInstanceClosed` from the start of `Close`. Wire it to a readiness route of your own: see [Check readiness](docs/api/routers.md#check-readiness).
 - `engine.BootConfig.AllowMissingSecretVersions`, which lists versions of the master secret that `Boot` may start without although `secret_versions` records them and they aren't retired, such as a version whose secret is lost. `Boot` logs a warning at every start while the list isn't empty. See [The check at start](docs/api/secrets.md#the-check-at-start).
+- `engine.BootConfig.CheckOnly`, which makes `Boot` run every check of a start and write nothing to the database. It records no version of the master secret, and starts neither the secret watch nor the purges. Use it in a command that tells whether your application can start. See [The check at start](docs/api/secrets.md#the-check-at-start).
 
 ### Changed
 

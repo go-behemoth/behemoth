@@ -157,6 +157,8 @@ One Info line, `behemoth booted`:
 | `secret_watch` | false when the secret source can't report new secrets: rotating a secret needs a restart |
 | `purge_interval` | the time between two purges; `0s` when `BootConfig.Purge` has no interval and the application schedules `Store.Purge` |
 
+With `BootConfig.CheckOnly`, the line says that behemoth can boot, and that nothing was recorded or started. The Warn lines that depend on a process serving routes are then logged as for one that does, since the check can't know which start it is for.
+
 One Warn line per configuration that is valid but probably a mistake, or that weakens a protection:
 
 - `RouterConfig.ClientIPHeader` is set and `TrustedProxies` is empty. `httpapi.ClientIP` ignores the header unless the direct peer is a trusted proxy, so every request is attributed to its direct peer. Behind a load balancer that means one address for all clients, and per-IP rate limits apply to everyone together.

@@ -315,6 +315,7 @@ func TestBootConfigHasEverySetting(t *testing.T) {
 		"HTTP":                       "start adds it",
 		"Mail":                       "start adds it",
 		"SMS":                        "start adds it",
+		"CheckOnly":                  "start sets it when nothing is to be served",
 		"Hooks":                      "code, which a plugin of a custom build registers",
 		"AllowUnenforcedForeignKeys": "for SQLite, which the service has no opener for",
 	}
