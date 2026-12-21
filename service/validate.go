@@ -122,6 +122,9 @@ func (c *Config) check(openers []database.Opener) []error {
 	found = append(found, c.checkDatabase(openers)...)
 	section("migration", c.Migration.Validate())
 	found = append(found, c.checkServer()...)
+	if _, ok := c.Log.level(); !ok {
+		found = append(found, atf("log.level", "want debug, info, warn, or error, got %q", c.Log.Level))
+	}
 	found = append(found, c.checkRouter()...)
 	section("session", c.Session.Validate())
 	jwt := c.JWT.WithDefaults()

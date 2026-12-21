@@ -106,6 +106,8 @@ server:
     cert_file: /run/tls/tls.crt
     key_file: /run/tls/tls.key
     interval: 1m
+log:
+  level: warn
 router:
   base_path: /auth
   base_url: https://auth.example.com
@@ -200,6 +202,7 @@ func TestLoadAFileWithEveryKey(t *testing.T) {
 			ShutdownDelay: 5 * time.Second, ShutdownTimeout: 25 * time.Second,
 			TLS: TLS{CertFile: "/run/tls/tls.crt", KeyFile: "/run/tls/tls.key", Interval: time.Minute},
 		},
+		Log: Log{Level: "warn"},
 		Router: httpapi.RouterConfig{
 			BasePath: "/auth", BaseURL: "https://auth.example.com", TrustedOrigins: []string{"https://app.example.com"},
 			TrustedProxies: []string{"10.0.0.0/8"}, ClientIPHeader: "X-Real-IP", RequestIDHeader: "X-Correlation-ID",

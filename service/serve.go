@@ -42,9 +42,9 @@ const (
 //
 // The steps:
 //
-//  1. It checks the file, as config validate does, and sizes the password
-//     hashes and the Go runtime's memory limit to the container's memory
-//     limit (fitMemory).
+//  1. It checks the file, as config validate does, and sets the log's level
+//     from log.level. It sizes the password hashes and the Go runtime's
+//     memory limit to the container's memory limit (fitMemory).
 //  2. It loads the certificate of server.tls, when the file names one, and
 //     takes the port. A pair that can't be used, or a port in use, fails the
 //     start before the database is opened.
@@ -76,7 +76,10 @@ func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stde
 		return exitUsage
 	}
 
-	handler := slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: slog.LevelInfo})
+	// The level is Info until the file is read. The problems of the file are
+	// at Error, so they are in the log whatever level the file sets.
+	var level slog.LevelVar
+	handler := slog.NewJSONHandler(stdout, &slog.HandlerOptions{Level: &level})
 	tel := telemetry.New(telemetry.NewSlogLogger(slog.New(handler)), nil, nil)
 	logger := telemetry.Named(tel.Logger, program)
 	// net/http logs a few errors of its own, such as a failed accept.
@@ -89,6 +92,8 @@ func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stde
 		}
 		return exitFailure
 	}
+	fileLevel, _ := cfg.Log.level() // prepare has checked it
+	level.Set(fileLevel)
 	fit := fitMemory(root, environ, cfg, runtime.GOMAXPROCS(0))
 	fit.apply(cfg)
 	fit.log(ctx, logger)

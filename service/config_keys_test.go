@@ -33,6 +33,7 @@ func TestConfigKeys(t *testing.T) {
 		"jwt.issuer",
 		"jwt.jwks_path",
 		"jwt.ttl.*",
+		"log.level",
 		"mail.secret",
 		"mail.timeout",
 		"mail.url",
@@ -129,7 +130,7 @@ func TestEveryLibrarySettingHasAKeyOrAReason(t *testing.T) {
 
 		"BootConfig.KV":                         noKey + "the service has no key-value storage yet, so the database holds the sessions and counters",
 		"BootConfig.CheckOnly":                  noKey + "config validate -database sets it",
-		"BootConfig.Telemetry":                  noKey + "the service builds it",
+		"BootConfig.Telemetry":                  "log",
 		"BootConfig.HTTP":                       noKey + "the service builds it",
 		"BootConfig.Hooks":                      noKey + "hook handlers are code, which a plugin of a custom build registers",
 		"BootConfig.AllowUnenforcedForeignKeys": noKey + "it is for SQLite, which the service has no opener for",

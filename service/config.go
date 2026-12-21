@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/go-behemoth/behemoth/core"
@@ -59,6 +60,8 @@ type Config struct {
 
 	// Server configures the listener of the serve command.
 	Server Server `config:"server"`
+	// Log sets what the serve command writes to its log.
+	Log Log `config:"log"`
 	// Router configures the routes. Its base_url is required.
 	Router httpapi.RouterConfig `config:"router"`
 	// Session sets the sessions' lifetimes and limits.
@@ -246,4 +249,41 @@ func (t TLS) interval() time.Duration {
 		return defaultTLSInterval
 	}
 	return t.Interval
+}
+
+// Log is the log section of the configuration file. It applies to the serve
+// command, which writes its log to standard output as JSON lines. The other
+// commands write their messages to standard error, as text.
+type Log struct {
+	// Level is the lowest level of the lines that the log keeps. It is one
+	// of these:
+	//
+	//   - "debug": also the requests that the service refused, such as a
+	//     sign-in with a wrong password, and the text of each SQL statement,
+	//     without its arguments
+	//   - "info", the default: also the start, the stop, and the changes of
+	//     the service's state, such as a new certificate
+	//   - "warn": also what needs a look, such as a readiness probe that
+	//     fails
+	//   - "error": only what failed
+	//
+	// The problems of the configuration file are at "error", so they are in
+	// the log at every level.
+	Level string `config:"level"`
+}
+
+// level returns the level of log/slog that l.Level names, and false when it
+// names none. An empty Level means "info".
+func (l Log) level() (slog.Level, bool) {
+	switch l.Level {
+	case "debug":
+		return slog.LevelDebug, true
+	case "", "info":
+		return slog.LevelInfo, true
+	case "warn":
+		return slog.LevelWarn, true
+	case "error":
+		return slog.LevelError, true
+	}
+	return 0, false
 }

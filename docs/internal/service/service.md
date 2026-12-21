@@ -23,7 +23,7 @@ The code lives in:
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The log's level, the traces and metrics, the image, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The traces and metrics, the image, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -104,7 +104,7 @@ The answers to a trusted origin echo its `Origin` as the browser sent it, since 
 
 `Main` cancels the context on `SIGTERM`. `serveUntil` then turns keep-alives off, which closes the idle connections at once and each of the others after its next response. `/readyz` fails, and the listener takes connections for `server.shutdown_delay`. A load balancer that sends a request in that time still gets an answer. The stop then gets a context of its own, with `server.shutdown_timeout` for the rest of its steps, and keeps the values of the first. When the requests in progress outlast it, `Shutdown` gives up, `Server.Close` cuts their connections, and `running.close` runs with a context that has ended: the instance names what didn't finish, and the database is closed all the same. A handler that is still running can then fail on the closed database. The process exits right after, with code 1.
 
-Once its flags are read, `serve` writes every line as JSON to standard output: the problems of the file, `Boot`'s own lines, net/http's errors (a `log.Logger` over the same handler, with the component `net/http`), and the result of the stop. A platform then reads one stream, in one format. The lines `serving`, `stopping`, and `stopped` are constants, which `tests/service` waits for. `serving` names the address that the listener got, so a test can listen on port 0.
+Once its flags are read, `serve` writes every line as JSON to standard output: the problems of the file, `Boot`'s own lines, net/http's errors (a `log.Logger` over the same handler, with the component `net/http`), and the result of the stop. A platform then reads one stream, in one format. The handler's level is an `slog.LevelVar`, at Info until `prepare` returns and at `log.level` after. The problems of the file are at Error, so they show at every level. The key takes the four names of slog's levels in lowercase, and not what `slog.Level.UnmarshalText` takes (`DEBUG`, `warn+2`): four names are easy to list in an error, and the numbers between them mean nothing to an operator. The lines `serving`, `stopping`, and `stopped` are constants, which `tests/service` waits for. `serving` names the address that the listener got, so a test can listen on port 0.
 
 `tests/service` checks the order of the stop from outside the process: it sends `SIGTERM` while a sign-in is still sending its body and a mail is held by the receiver. During the delay, `/readyz` answers 503, and another sign-in gets its answer with `Connection: close`. The first sign-in gets its answer after the delay, and the process exits only after the receiver has answered the mail.
 

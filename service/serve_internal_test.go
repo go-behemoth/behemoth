@@ -193,6 +193,48 @@ func TestServe(t *testing.T) {
 	assert.Empty(t, cmd.stderr.String())
 }
 
+// log.level sets the lowest level of the lines in the log. The router writes
+// a request that it refused as a line at Debug.
+func TestServeLogsAtTheLevelOfTheFile(t *testing.T) {
+	for level, want := range map[string]int{"debug": 1, "info": 0, "": 0} {
+		t.Run("level "+level, func(t *testing.T) {
+			db := &testDatabase{events: &events{}}
+			cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{
+				"server": "{address: '127.0.0.1:0'}",
+				"log":    "{level: '" + level + "'}",
+			}), db)
+			response, err := http.Post("http://"+cmd.address(t)+"/api/auth/sign-in/email", "application/json", strings.NewReader("not JSON"))
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+			assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+			cmd.signal()
+			assert.Equal(t, 0, cmd.wait(t), cmd.stdout.String())
+			lines := cmd.stdout.withMessage(t, "request rejected")
+			require.Len(t, lines, want, cmd.stdout.String())
+			if want > 0 {
+				assert.Equal(t, "DEBUG", lines[0]["level"])
+			}
+		})
+	}
+}
+
+// A level above Info leaves out the lines of the start and the stop, and
+// keeps the problems of the file, which come before the level is known.
+func TestServeAtTheErrorLevel(t *testing.T) {
+	path := writeFile(t, fileWith(map[string]string{"log": "{level: error}", "router": ""}))
+	stdout := &logBuffer{}
+	assert.Equal(t, 1, serve(t.Context(), []string{"-config", path}, nil, noCgroup, stdout, &logBuffer{}, Factories(), Openers()))
+	assert.Equal(t, []string{"the configuration can't be used"}, stdout.messages(t))
+
+	db := &testDatabase{events: &events{}}
+	stdout = &logBuffer{}
+	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"log": "{level: error}", "server": "{address: '127.0.0.1:0'}"})
+	ctx, stop := context.WithCancel(t.Context())
+	stop() // a stop that comes at once, so that the service stops after its start
+	assert.Equal(t, 0, serve(ctx, []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()}))
+	assert.Empty(t, stdout.String())
+}
+
 // Each problem of the file is a line of the log, with the place to correct.
 func TestServeLogsTheProblemsOfTheFile(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"router": "", "server": "{idle_timeout: 0s}"}))

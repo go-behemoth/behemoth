@@ -52,6 +52,7 @@ Every other key keeps its default when you leave it out. The sections are:
 | `database` | [The database and its connection pool](configuration-files.md#open-the-database). `adapter` is `postgres` or `mysql`. |
 | `migration` | [How the database gets its tables](#choose-a-migration-path) |
 | `server` | [The listener](#set-the-listener): its address, its timeouts, and the time a stop may take |
+| `log` | [The level of the log](#read-the-log) |
 | `router` | [Router settings](configuration-files.md#router-settings), and how the session token travels |
 | `session`, `token`, `jwt`, `rate_limit`, `password`, `password_limit`, `audit`, `outbound` | [Boot's options](configuration-files.md#set-boots-options). Without `password_limit.max_concurrent`, `serve` sets it from the container's memory limit: see [Fit the container's memory limit](#fit-the-containers-memory-limit). |
 | `purge` | [The removal of old rows](configuration-files.md#purge-old-rows). The service purges every hour unless you set `interval`, and `interval: 0s` turns the purges off. |
@@ -356,7 +357,23 @@ The platform's wait has to cover the delay and the stop together. Docker kills a
 
 ### Read the log
 
-The service writes its log to standard output, one JSON object per line, at the `INFO` level and above. These lines report the start, the stop, the certificate, and the changes of `/readyz`:
+The service writes its log to standard output, one JSON object per line. `log.level` sets the lowest level of the lines it keeps:
+
+```yaml
+log:
+  level: info
+```
+
+The level is one of these:
+
+- `debug`: also the requests that the service refused, such as a sign-in with a wrong password, and the text of each SQL statement, without its arguments. Turn it on to find a problem, and off again: it writes a line for each refused request.
+- `info`, the default: also the lines of the table below.
+- `warn`: also what needs a look, such as a readiness probe that fails.
+- `error`: only what failed.
+
+A problem of the file is at the `ERROR` level, so it is in the log at every level. `BEHEMOTH_CONFIG__LOG__LEVEL=debug` sets the level for one run without a change to the file.
+
+At the `INFO` level, these lines report the start, the stop, the certificate, and the changes of `/readyz`:
 
 | `msg` | When |
 | --- | --- |

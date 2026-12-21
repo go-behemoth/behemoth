@@ -1,6 +1,7 @@
 package service
 
 import (
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -81,6 +82,8 @@ func TestPrepareAccepts(t *testing.T) {
 		"a certificate":                             {"server": "{tls: {cert_file: /run/tls/tls.crt, key_file: /run/tls/tls.key}}"},
 		"a certificate read every minute":           {"server": "{tls: {cert_file: /run/tls/tls.crt, key_file: /run/tls/tls.key, interval: 1m}}"},
 		"an interval of 0":                          {"server": "{tls: {interval: 0s}}"},
+		"the debug lines":                           {"log": "{level: debug}"},
+		"no level":                                  {"log": "{level: ''}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := prepare(writeFile(t, fileWith(changes)), nil, Factories(), Openers())
@@ -143,6 +146,8 @@ func TestPrepareRefuses(t *testing.T) {
 			"FILE: server.tls.interval: it does nothing without cert_file and key_file: set them, or remove it"}},
 		"a negative interval without files": {map[string]string{"server": "{tls: {interval: -1s}}"}, []string{
 			"FILE: server.tls.interval: it is -1s, and can't be negative"}},
+		"a level in capitals": {map[string]string{"log": "{level: DEBUG}"}, []string{
+			`FILE: log.level: want debug, info, warn, or error, got "DEBUG"`}},
 		"no base URL": {map[string]string{"router": ""}, []string{
 			"FILE: router.base_url: it is required: set the address that browsers reach the service at"}},
 		"a base URL with a path": {map[string]string{"router": "{base_url: https://example.com/auth}"}, []string{
@@ -241,4 +246,18 @@ func TestPrepareReportsAConflictBetweenPlugins(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"plugins": "{app: }"}))
 	_, _, err := prepare(path, nil, factories, Openers())
 	assert.ErrorContains(t, err, path+`: plugins: plugin name "app" is the application's name`)
+}
+
+// Each value of log.level is a level of log/slog.
+func TestLogLevel(t *testing.T) {
+	for value, want := range map[string]slog.Level{
+		"debug": slog.LevelDebug, "info": slog.LevelInfo, "": slog.LevelInfo,
+		"warn": slog.LevelWarn, "error": slog.LevelError,
+	} {
+		level, ok := Log{Level: value}.level()
+		assert.True(t, ok, value)
+		assert.Equal(t, want, level, value)
+	}
+	_, ok := Log{Level: "warning"}.level()
+	assert.False(t, ok)
 }
