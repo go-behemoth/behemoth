@@ -43,7 +43,8 @@ const (
 //  2. It takes the port, so that a port in use fails the start before the
 //     database is opened.
 //  3. It starts the service (start) with the routes on a mux of its own,
-//     which has the probes already.
+//     which has the probes already. The limit on a request's body is in
+//     front of the mux.
 //  4. It serves until ctx ends, and then stops (serveUntil).
 func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	name := program + " serve"
@@ -96,8 +97,15 @@ func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer
 	}
 	health.ready = svc.instance.Ready
 
+	// The header of the request ID, as httpapi.NewRouter picks it.
+	requestIDHeader := cfg.Router.RequestIDHeader
+	if requestIDHeader == "" {
+		requestIDHeader = telemetry.DefaultRequestIDHeader
+	}
+	routes := limitBodies(mux, cfg.Server.MaxBodyBytes, requestIDHeader, logger)
+
 	logger.Info(ctx, logServing, behemoth.M{"address": listener.Addr().String()})
-	server := cfg.Server.httpServer(mux, errorLog)
+	server := cfg.Server.httpServer(routes, errorLog)
 	if err := serveUntil(ctx, listener, server, cfg.Server, logger, health.stop, svc.close); err != nil {
 		logger.Error(ctx, "the service didn't stop cleanly", behemoth.M{telemetry.FieldError: err.Error()})
 		return exitFailure

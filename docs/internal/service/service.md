@@ -13,12 +13,13 @@ The code lives in:
 - `service/main.go`: `Main`, the list of commands, and `config validate`
 - `service/serve.go`: `serve`, the command that runs the service, and `serveUntil`, which serves and then stops in order
 - `service/probes.go`: `/healthz` and `/readyz`, which a container's platform checks
+- `service/bodylimit.go`: `limitBodies`, the limit on a request's body in front of the mux
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no CORS, body limit, or TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no CORS or TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -66,6 +67,7 @@ serve
   net.Listen          server.address
   probes.register     GET /healthz and GET /readyz on a ServeMux
   start               the routes on the same mux, through the nethttp adapter
+  limitBodies         in front of the mux: server.max_body_bytes
   serveUntil
     http.Server.Serve   with the timeouts of the server section
     once ctx ends:
@@ -79,6 +81,8 @@ serve
 The probes are on the mux before `start` mounts the routes. The mux panics on a second pattern that matches the same requests, and `nethttp`'s `Mount` returns that panic as an error, so a route at `GET /healthz` or `GET /readyz` fails the start. A plugin's route can be there under `base_path: /`, and the key set's route is at `jwt.jwks_path`, which the file sets. Registered after `Boot`, a probe would make `serve` panic instead.
 
 `/readyz` calls `Instance.Ready` with a deadline of 800 milliseconds, under the one second that Kubernetes gives a probe by default. The answer has no reason, since the error can hold the text of a database error. The log has it, once when the answer turns to 503 and once when it turns back: during an outage, a probe every few seconds would otherwise add a line every few seconds. An atomic flag holds the last answer. Once a stop has begun, `/readyz` answers 503 without a check.
+
+`limitBodies` answers 413 to a request whose `Content-Length` is over `server.max_body_bytes`, before the mux, and doesn't read its body. The answer is in the shape of every error, with `errs.CodeRequestTooLarge`, and carries a request ID as the router's answers do: the request's own when `telemetry.ValidRequestID` accepts it, else a new one, in `router.request_id_header`. The router logs a rejection at Debug, and so does `limitBodies`. Every other body goes through `http.MaxBytesReader`. A body sent in chunks has no `Content-Length`, so the limit only cuts it off: the route's decoder fails there, and the route answers 400 (L89).
 
 `Main` cancels the context on `SIGTERM`. `serveUntil` then turns keep-alives off, which closes the idle connections at once and each of the others after its next response. `/readyz` fails, and the listener takes connections for `server.shutdown_delay`. A load balancer that sends a request in that time still gets an answer. The stop then gets a context of its own, with `server.shutdown_timeout` for the rest of its steps, and keeps the values of the first. When the requests in progress outlast it, `Shutdown` gives up, `Server.Close` cuts their connections, and `running.close` runs with a context that has ended: the instance names what didn't finish, and the database is closed all the same. A handler that is still running can then fail on the closed database. The process exits right after, with code 1.
 
@@ -220,6 +224,18 @@ An override that isn't valid YAML is reported without its value, and without the
 - *The delay comes first.* `shutdown_timeout` keeps its meaning whatever the delay, and the platform has to wait for the two together.
 
 **Decision:** the delay comes first. The API page says to keep the two together under the platform's wait.
+
+### A body over the limit gets 413 only when its length is known
+
+**Context:** Each plugin decodes its own body with `json.NewDecoder`, and turns any error into `request_validation_error` (400). A limit in front of the mux sees the `Content-Length`, when there is one, and otherwise only the bytes as they come.
+
+**Options considered:**
+
+- *Read each body in front of the mux, up to the limit and one byte, and pass the bytes on.* A body in chunks gets 413 too. The service then reads every body before the route's rate limits, including the bodies of requests that a limit refuses.
+- *A decoder in `httpapi` that the plugins share.* It would turn an `*http.MaxBytesError` into 413 in every route, for a library application too. That changes each plugin and the error mapper, which has no category for 413.
+- *413 for a `Content-Length` over the limit, and the cut-off alone for a body in chunks.* A client that sends a large body in chunks gets 400, with the code of a body that isn't JSON.
+
+**Decision:** the third, as *Running it* in step 4 of the standalone service in `docs/plans.md` accepts. A client that builds a JSON body in memory, as a browser's `fetch` does, sends its `Content-Length`. L89 in `docs/ongoing.md` records the shared decoder.
 
 ### The openers are an argument of `Main`
 

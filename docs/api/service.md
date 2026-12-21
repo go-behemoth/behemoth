@@ -2,7 +2,7 @@
 
 Package `service` sets Behemoth up from one configuration file, without Go code of your own. `behemothd` is its program. It includes every Behemoth plugin, and the PostgreSQL and MySQL adapters.
 
-**Experimental:** the file's keys can still change. `behemothd serve` doesn't answer CORS preflight requests, limit the size of a request body, or serve TLS yet.
+**Experimental:** the file's keys can still change. `behemothd serve` doesn't answer CORS preflight requests or serve TLS yet.
 
 ## Write the file
 
@@ -219,6 +219,7 @@ server:
   read_timeout: 15s
   write_timeout: 30s
   idle_timeout: 2m
+  max_body_bytes: 1048576
   shutdown_delay: 0s
   shutdown_timeout: 8s
 ```
@@ -228,10 +229,25 @@ server:
 - `read_timeout`: the time a client may take to send a whole request, its body included.
 - `write_timeout`: the time from the end of a request's headers to the end of its response. A sign-in with an OAuth provider calls the provider twice, each call within `outbound.timeout`, so keep `write_timeout` above twice that.
 - `idle_timeout`: how long a connection stays open between two requests. Behind a load balancer or an ingress, make it longer than the proxy's own idle timeout. Otherwise the proxy can send a request on a connection that the service is closing, and its client gets an error, often 502. AWS Application Load Balancers and ingress-nginx keep an idle connection for 60 seconds by default. Google Cloud's Application Load Balancers keep one for 600 seconds, so set `idle_timeout: 11m` behind them.
+- `max_body_bytes`: the size of the largest request body, in bytes. See [Limit the size of a request body](#limit-the-size-of-a-request-body).
 - `shutdown_delay`: how long the service goes on taking requests once a stop has begun, while `/readyz` answers 503.
 - `shutdown_timeout`: the time that the rest of a stop may take.
 
-[Stop the service](#stop-the-service) describes the two. Each duration has to be positive, except `shutdown_delay`, which can be 0.
+[Stop the service](#stop-the-service) describes the two. Each duration has to be positive, except `shutdown_delay`, which can be 0, and `max_body_bytes` has to be positive.
+
+### Limit the size of a request body
+
+A request whose `Content-Length` is over `server.max_body_bytes` gets `413`, and the route doesn't see it:
+
+```json
+{"error": "request body too large", "code": "request_too_large"}
+```
+
+The answer carries a request ID in the header that `router.request_id_header` names, as the routes' answers do.
+
+A body sent without a `Content-Length`, in chunks, is cut off at the limit. The route can't read it as JSON then, and answers `400` with `request_validation_error`.
+
+The default of 1 MiB is far above the size of the JSON bodies that Behemoth's routes take.
 
 ### Check the health
 

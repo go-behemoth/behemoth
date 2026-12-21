@@ -58,7 +58,7 @@ plugins:
 		Database: database.Config{Adapter: "postgres", DSN: secretsource.File{Path: "/run/secrets/database-dsn"}},
 		Server: Server{
 			Address: ":8080", ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
-			WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, ShutdownTimeout: 8 * time.Second,
+			WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, MaxBodyBytes: 1 << 20, ShutdownTimeout: 8 * time.Second,
 		},
 		Router: httpapi.RouterConfig{BaseURL: "https://auth.example.com"},
 		Purge:  engine.PurgeConfig{Interval: time.Hour},
@@ -99,6 +99,7 @@ server:
   read_timeout: 20s
   write_timeout: 45s
   idle_timeout: 11m
+  max_body_bytes: 65536
   shutdown_delay: 5s
   shutdown_timeout: 25s
 router:
@@ -191,7 +192,8 @@ func TestLoadAFileWithEveryKey(t *testing.T) {
 		Migration: Migration{Path: migration.PathGenerateOnly, Folder: "/migrations", Leave: []string{"alter_column_users_plan"}},
 		Server: Server{
 			Address: "127.0.0.1:9090", ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 20 * time.Second,
-			WriteTimeout: 45 * time.Second, IdleTimeout: 11 * time.Minute, ShutdownDelay: 5 * time.Second, ShutdownTimeout: 25 * time.Second,
+			WriteTimeout: 45 * time.Second, IdleTimeout: 11 * time.Minute, MaxBodyBytes: 65536,
+			ShutdownDelay: 5 * time.Second, ShutdownTimeout: 25 * time.Second,
 		},
 		Router: httpapi.RouterConfig{
 			BasePath: "/auth", BaseURL: "https://auth.example.com", TrustedOrigins: []string{"https://app.example.com"},
@@ -287,6 +289,7 @@ func TestLoadServerDefaults(t *testing.T) {
 		"one key":          {"server: {idle_timeout: 11m}", func(s *Server) { s.IdleTimeout = 11 * time.Minute }},
 		"a duration of 0":  {"server: {write_timeout: 0s}", func(s *Server) { s.WriteTimeout = 0 }},
 		"a delay":          {"server: {shutdown_delay: 5s}", func(s *Server) { s.ShutdownDelay = 5 * time.Second }},
+		"a body size":      {"server: {max_body_bytes: 4096}", func(s *Server) { s.MaxBodyBytes = 4096 }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, _, err := load(writeFile(t, "version: 1\n"+tc.section+"\n"), nil)

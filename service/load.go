@@ -40,6 +40,7 @@ func defaultConfig() Config {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       2 * time.Minute,
+		MaxBodyBytes:      1 << 20,
 		ShutdownTimeout:   8 * time.Second,
 	}
 	return cfg

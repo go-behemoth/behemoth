@@ -78,6 +78,7 @@ func TestConfigKeys(t *testing.T) {
 		"secrets.interval",
 		"server.address",
 		"server.idle_timeout",
+		"server.max_body_bytes",
 		"server.read_header_timeout",
 		"server.read_timeout",
 		"server.shutdown_delay",

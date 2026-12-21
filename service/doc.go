@@ -12,6 +12,5 @@
 //
 // Experimental: the package is being built. The program runs the service,
 // checks a configuration file, and migrates its database. The service doesn't
-// answer CORS preflight requests, limit the size of a request body, or serve
-// TLS yet.
+// answer CORS preflight requests or serve TLS yet.
 package service

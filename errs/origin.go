@@ -37,3 +37,10 @@ func NewUnsupportedContentType(op, contentType string) *DomainError {
 		InternalMessage: op + ": " + contentType,
 	}
 }
+
+// CodeRequestTooLarge is the code of the error (413) for a request whose body
+// is larger than the server takes. The standalone service answers with it
+// when a request's Content-Length is over server.max_body_bytes. The library
+// sets no limit of its own: an application limits the body in its own
+// server.
+const CodeRequestTooLarge = "request_too_large"

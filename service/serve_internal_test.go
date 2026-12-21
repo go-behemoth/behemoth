@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -228,6 +229,37 @@ func TestServeWhenTheStartFails(t *testing.T) {
 	again, err := net.Listen("tcp", address)
 	require.NoError(t, err, "the port is still taken")
 	require.NoError(t, again.Close())
+}
+
+// A body over server.max_body_bytes doesn't reach the route when its
+// Content-Length shows it. Sent in chunks, it reaches the route, whose
+// decoder fails at the limit.
+func TestServeLimitsTheBody(t *testing.T) {
+	db := &testDatabase{events: &events{}}
+	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0', max_body_bytes: 64}"}), db)
+	url := "http://" + cmd.address(t) + "/api/auth/sign-in/email"
+	post := func(content io.Reader) (int, map[string]any, http.Header) {
+		t.Helper()
+		response, err := http.Post(url, "application/json", content)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		var answer map[string]any
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&answer))
+		return response.StatusCode, answer, response.Header
+	}
+
+	// The route would answer this body with 400, since it isn't JSON.
+	code, answer, header := post(strings.NewReader(strings.Repeat("a", 65)))
+	require.Equal(t, http.StatusRequestEntityTooLarge, code, answer)
+	assert.Equal(t, "request_too_large", answer["code"])
+	assert.Regexp(t, "^[0-9a-f]{32}$", header.Get("X-Request-ID"))
+
+	// Valid JSON, cut off at the limit. io.MultiReader hides the length, so
+	// the client sends the body in chunks.
+	body := `{"email": "ada@example.com", "password": "` + strings.Repeat("a", 64) + `"}`
+	code, answer, _ = post(io.MultiReader(strings.NewReader(body)))
+	assert.Equal(t, http.StatusBadRequest, code)
+	assert.Equal(t, "request_validation_error", answer["code"])
 }
 
 // A route at the path of a probe makes the start fail, and the log names it.

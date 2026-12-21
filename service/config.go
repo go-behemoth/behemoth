@@ -161,8 +161,8 @@ func (m Migration) migrationConfig() migration.MigrationConfig {
 }
 
 // Server is the section of the configuration file for the listener of the
-// serve command: where it listens, how long a connection may take, and how
-// long a stop may take. A key that the file leaves out keeps the default that
+// serve command: where it listens, how long a connection may take, how large
+// a request body may be, and how long a stop may take. A key that the file leaves out keeps the default that
 // its field names. Every duration has to be positive, except ShutdownDelay,
 // which can be 0.
 type Server struct {
@@ -188,6 +188,12 @@ type Server struct {
 	// timeout. A proxy that reuses a connection which the service is closing
 	// answers its client with an error, often 502.
 	IdleTimeout time.Duration `config:"idle_timeout"`
+
+	// MaxBodyBytes is the size of the largest request body, in bytes.
+	// Default 1048576 (1 MiB), far above what a route of Behemoth takes. A
+	// request whose Content-Length is over it gets 413. A body sent without a
+	// Content-Length is cut off after it, and the route answers 400.
+	MaxBodyBytes int64 `config:"max_body_bytes"`
 
 	// ShutdownDelay is how long the service goes on taking requests once a
 	// stop has begun, while /readyz answers 503. The platform and the load

@@ -76,6 +76,7 @@ func TestPrepareAccepts(t *testing.T) {
 		"a host and a port to listen on":            {"server": "{address: 'localhost:443'}"},
 		"a free port":                               {"server": "{address: '[::1]:0'}"},
 		"a delay before the stop":                   {"server": "{shutdown_delay: 5s}"},
+		"a smaller body":                            {"server": "{max_body_bytes: 4096}"},
 		"no delay before the stop":                  {"server": "{shutdown_delay: 0s}"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -122,6 +123,10 @@ func TestPrepareRefuses(t *testing.T) {
 			"FILE: server.shutdown_timeout: it is -1s, and has to be positive: with 0, a stop would drop the requests in progress"}},
 		"a negative delay": {map[string]string{"server": "{shutdown_delay: -1s}"}, []string{
 			"FILE: server.shutdown_delay: it is -1s, and can't be negative"}},
+		"no body": {map[string]string{"server": "{max_body_bytes: 0}"}, []string{
+			"FILE: server.max_body_bytes: it is 0, and has to be positive: with 0, every request with a body would get 413"}},
+		"a negative body size": {map[string]string{"server": "{max_body_bytes: -1}"}, []string{
+			"FILE: server.max_body_bytes: it is -1, and has to be positive"}},
 		"no base URL": {map[string]string{"router": ""}, []string{
 			"FILE: router.base_url: it is required: set the address that browsers reach the service at"}},
 		"a base URL with a path": {map[string]string{"router": "{base_url: https://example.com/auth}"}, []string{
