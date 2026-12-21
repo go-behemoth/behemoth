@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"time"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
@@ -41,7 +42,8 @@ const (
 //  1. It checks the file, as config validate does.
 //  2. It takes the port, so that a port in use fails the start before the
 //     database is opened.
-//  3. It starts the service (start) with the routes on a mux of its own.
+//  3. It starts the service (start) with the routes on a mux of its own,
+//     which has the probes already.
 //  4. It serves until ctx ends, and then stops (serveUntil).
 func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	name := program + " serve"
@@ -84,15 +86,19 @@ func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer
 		return exitFailure
 	}
 	mux := http.NewServeMux()
+	health := &probes{logger: logger}
+	health.register(mux)
 	svc, err := start(ctx, cfg, app, openers, nethttp.New(mux), tel)
 	if err != nil {
 		_ = listener.Close() // nothing has used it
 		logger.Error(ctx, "the service can't start", behemoth.M{telemetry.FieldError: err.Error()})
 		return exitFailure
 	}
+	health.ready = svc.instance.Ready
 
 	logger.Info(ctx, logServing, behemoth.M{"address": listener.Addr().String()})
-	if err := serveUntil(ctx, listener, mux, cfg.Server, errorLog, logger, svc.close); err != nil {
+	server := cfg.Server.httpServer(mux, errorLog)
+	if err := serveUntil(ctx, listener, server, cfg.Server, logger, health.stop, svc.close); err != nil {
 		logger.Error(ctx, "the service didn't stop cleanly", behemoth.M{telemetry.FieldError: err.Error()})
 		return exitFailure
 	}
@@ -109,21 +115,24 @@ func problemsOf(err error) []error {
 	return []error{err}
 }
 
-// serveUntil serves handler on listener, with the timeouts of settings, until
-// ctx ends or the listener fails. Then it stops in this order, within
-// settings.ShutdownTimeout in all:
+// serveUntil serves on listener with server until ctx ends or the listener
+// fails. Then it stops in this order:
 //
-//  1. The server stops taking connections, and waits for the requests in
+//  1. The server turns keep-alives off: it closes its idle connections, and
+//     each of the others after its next response. notReady runs, which makes
+//     /readyz answer 503. The server goes on taking connections for
+//     settings.ShutdownDelay, so that the platform and the load balancers in
+//     front have time to stop sending requests.
+//  2. The server stops taking connections, and waits for the requests in
 //     progress. When the time runs out first, it closes their connections.
-//  2. stop runs, which closes the instance and then the database. The
+//  3. stop runs, which closes the instance and then the database. The
 //     instance sends the messages that are still queued.
 //
-// errorLog receives the errors that net/http logs itself, and logger the line
-// that says the stop began. serveUntil returns the listener's failure,
-// joined with the errors of the stop, or nil when the service stopped
-// cleanly after ctx ended.
-func serveUntil(ctx context.Context, listener net.Listener, handler http.Handler, settings Server, errorLog *log.Logger, logger telemetry.Logger, stop func(context.Context) error) error {
-	server := settings.httpServer(handler, errorLog)
+// Steps 2 and 3 share settings.ShutdownTimeout. A listener that fails skips
+// step 1, or ends its delay. logger receives the line that says the stop
+// began. serveUntil returns the listener's failure, joined with the errors of
+// the stop, or nil when the service stopped cleanly after ctx ended.
+func serveUntil(ctx context.Context, listener net.Listener, server *http.Server, settings Server, logger telemetry.Logger, notReady func(), stop func(context.Context) error) error {
 	served := make(chan error, 1)
 	go func() { served <- server.Serve(listener) }()
 
@@ -131,6 +140,15 @@ func serveUntil(ctx context.Context, listener net.Listener, handler http.Handler
 	select {
 	case <-ctx.Done():
 		logger.Info(ctx, logStopping, nil)
+		server.SetKeepAlivesEnabled(false)
+		notReady()
+		delay := time.NewTimer(settings.ShutdownDelay)
+		select {
+		case <-delay.C:
+		case err := <-served:
+			failed = fmt.Errorf("the listener failed: %w", err)
+		}
+		delay.Stop()
 	case err := <-served:
 		// Nothing has called Shutdown yet, so Serve returned on a failure.
 		failed = fmt.Errorf("the listener failed: %w", err)

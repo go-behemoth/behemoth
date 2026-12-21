@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/go-behemoth/behemoth"
+	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
@@ -36,8 +37,9 @@ const (
 
 // testDatabase is a database without a server, for the steps of start. It has
 // every table the application declares, except what the fields say. Its
-// Database has no working method, so the files of these tests turn off the
-// parts of engine.Boot that use one: the secret_versions table and the purges.
+// Database has one working method, the read of engine.Instance.Ready, so the
+// files of these tests turn off the parts of engine.Boot that use another: the
+// secret_versions table and the purges.
 type testDatabase struct {
 	openErr, readErr, closeErr error
 	empty                      bool   // the database has no tables
@@ -47,8 +49,35 @@ type testDatabase struct {
 	resolver behemoth.SchemaResolver // what the opener was given
 	dsn      string
 	logger   telemetry.Logger
-	adapter  behemoth.Database
+	adapter  *testAdapter
 	events   *events
+}
+
+// testAdapter is the Database of a testDatabase.
+type testAdapter struct {
+	behemoth.Database // nil: its other methods panic
+
+	mu      sync.Mutex
+	findErr error // the error of FindOne; nil finds nothing
+}
+
+// FindOne finds nothing, which is the answer engine.Instance.Ready expects,
+// or fails with the error that failFind set.
+func (a *testAdapter) FindOne(context.Context, behemoth.Model, clause.Expression) (behemoth.Model, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.findErr != nil {
+		return nil, a.findErr
+	}
+	return nil, errs.NewNotFound("FindOne", "users", nil)
+}
+
+// failFind makes FindOne fail with err, or find nothing again when err is
+// nil.
+func (a *testAdapter) failFind(err error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.findErr = err
 }
 
 func (db *testDatabase) opener() database.Opener {
@@ -57,7 +86,7 @@ func (db *testDatabase) opener() database.Opener {
 			return nil, db.openErr
 		}
 		db.resolver, db.dsn, db.logger = in.Resolver, in.DSN, in.Logger
-		db.adapter = &struct{ behemoth.Database }{}
+		db.adapter = &testAdapter{}
 		return &database.Opened{
 			Database:  db.adapter,
 			Migration: migration.Backend{Introspector: db},

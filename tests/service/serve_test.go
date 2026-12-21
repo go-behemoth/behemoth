@@ -187,13 +187,15 @@ func (r *receiver) answered() []string {
 }
 
 // serve runs the service on a database: a start that the missing migration
-// refuses, then a sign-up and a sign-in, and a stop on SIGTERM that finishes
-// a request in progress and sends the mail that is still on its way.
+// refuses, then a sign-up and a sign-in, and a stop on SIGTERM. During the
+// stop's delay, /readyz fails and a sign-in still works. Then the stop
+// finishes a request in progress and sends the mail that is still on its way.
 func serve(t *testing.T, dialect dialect, dsn string) {
 	mail := newReceiver(t)
 	d := newDeployment(t, dialect.adapter, dsn)
+	const delay = 2 * time.Second
 	d.configure("{}", "{emailpassword: , magiclink: {link_url: https://app.example.com/auth/magic}}",
-		"mail: {url: "+mail.URL+"/mail, secret: {file: "+d.dir+"/mail}}")
+		"mail: {url: "+mail.URL+"/mail, secret: {file: "+d.dir+"/mail}}", "server: {shutdown_delay: "+delay.String()+"}")
 	secrets := filepath.Join(d.dir, "nowhere")
 	require.NoError(t, os.Mkdir(secrets, 0o700))
 	for name, content := range map[string]string{"nowhere/1": strings.Repeat("ab", 32), "nowhere/current": "1", "mail": webhookSecret} {
@@ -210,15 +212,30 @@ func serve(t *testing.T, dialect dialect, dsn string) {
 
 	d.succeeds("migrate", "-confirm")
 	p := d.start("serve")
-	base := "http://" + p.waitFor("serving")["address"].(string) + "/api/auth"
-	post := func(path, body string) int {
+	address := p.waitFor("serving")["address"].(string)
+	base := "http://" + address + "/api/auth"
+	// send sends a request with client, and returns the answer, its body read.
+	send := func(client *http.Client, method, url, body string) *http.Response {
 		t.Helper()
-		response, err := http.Post(base+path, "application/json", strings.NewReader(body))
+		request, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		response, err := client.Do(request)
 		require.NoError(t, err)
 		_, _ = io.Copy(io.Discard, response.Body)
 		require.NoError(t, response.Body.Close())
-		return response.StatusCode
+		return response
 	}
+	post := func(path, body string) int {
+		t.Helper()
+		return send(http.DefaultClient, http.MethodPost, base+path, body).StatusCode
+	}
+	probe := func(client *http.Client, path string) int {
+		t.Helper()
+		return send(client, http.MethodGet, "http://"+address+path, "").StatusCode
+	}
+	assert.Equal(t, http.StatusOK, probe(http.DefaultClient, "/healthz"))
+	assert.Equal(t, http.StatusOK, probe(http.DefaultClient, "/readyz"), "the database doesn't answer")
 	const credentials = `{"email": "ada@example.com", "password": "correct horse battery staple"}`
 	assert.Equal(t, http.StatusCreated, post("/sign-up/email", credentials))
 	assert.Equal(t, http.StatusOK, post("/sign-in/email", credentials))
@@ -257,16 +274,32 @@ func serve(t *testing.T, dialect dialect, dsn string) {
 	// connection that it hasn't taken yet is refused when the stop begins.
 	time.Sleep(200 * time.Millisecond)
 
+	// The delay begins after the signal arrives, so it ends after
+	// signaled+delay.
+	signaled := time.Now()
 	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
 	p.waitFor("stopping")
-	address := strings.TrimPrefix(strings.TrimSuffix(base, "/api/auth"), "http://")
+
+	// During the delay, the platform sees that the service isn't ready, and
+	// the requests that it still sends get their answers. A client of its own
+	// has no connection that the stop closed.
+	during := &http.Client{Transport: &http.Transport{}}
+	defer during.CloseIdleConnections()
+	assert.Equal(t, http.StatusServiceUnavailable, probe(during, "/readyz"))
+	assert.Equal(t, http.StatusOK, probe(during, "/healthz"))
+	signIn := send(during, http.MethodPost, base+"/sign-in/email", credentials)
+	assert.Equal(t, http.StatusOK, signIn.StatusCode)
+	assert.True(t, signIn.Close, "the connection stays open after the answer")
+	assert.Less(t, time.Since(signaled), delay, "the requests took longer than the delay")
+
 	require.Eventually(t, func() bool {
 		conn, err := net.Dial("tcp", address)
 		if err == nil {
 			_ = conn.Close()
 		}
 		return err != nil
-	}, 5*time.Second, 20*time.Millisecond, "the service still takes connections")
+	}, delay+5*time.Second, 20*time.Millisecond, "the service still takes connections")
+	assert.GreaterOrEqual(t, time.Since(signaled), delay, "the service stopped taking connections before the delay ended")
 
 	_, err = writer.Write([]byte(credentials[20:]))
 	require.NoError(t, err)

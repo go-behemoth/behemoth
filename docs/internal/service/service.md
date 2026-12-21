@@ -12,12 +12,13 @@ The code lives in:
 - `service/builtin.go`: `Factories` and `Openers`, the plugins and databases that come with the service
 - `service/main.go`: `Main`, the list of commands, and `config validate`
 - `service/serve.go`: `serve`, the command that runs the service, and `serveUntil`, which serves and then stops in order
+- `service/probes.go`: `/healthz` and `/readyz`, which a container's platform checks
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no probes, CORS, body limit, or TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no CORS, body limit, or TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -63,20 +64,27 @@ The tests in the module use an opener without a server behind it, because `start
 serve
   prepare             the same as config validate
   net.Listen          server.address
-  start               the routes on a ServeMux, through the nethttp adapter
+  probes.register     GET /healthz and GET /readyz on a ServeMux
+  start               the routes on the same mux, through the nethttp adapter
   serveUntil
     http.Server.Serve   with the timeouts of the server section
-    Shutdown            once ctx ends: no new connection, and the requests in progress finish
-    running.close       the instance, which sends the queued messages, then the database
+    once ctx ends:
+      keep-alives off, /readyz fails, and the server serves for server.shutdown_delay
+      Shutdown          no new connection, and the requests in progress finish
+      running.close     the instance, which sends the queued messages, then the database
 ```
 
 `serve` takes the port before `start`, so that a port in use stops the start before the database is opened or `Boot` records a version of the master secret.
 
-`Main` cancels the context on `SIGTERM`. The stop then gets a context of its own, with `server.shutdown_timeout` for all its steps, and keeps the values of the first. When the requests in progress outlast it, `Shutdown` gives up, `Server.Close` cuts their connections, and `running.close` runs with a context that has ended: the instance names what didn't finish, and the database is closed all the same. A handler that is still running can then fail on the closed database. The process exits right after, with code 1.
+The probes are on the mux before `start` mounts the routes. The mux panics on a second pattern that matches the same requests, and `nethttp`'s `Mount` returns that panic as an error, so a route at `GET /healthz` or `GET /readyz` fails the start. A plugin's route can be there under `base_path: /`, and the key set's route is at `jwt.jwks_path`, which the file sets. Registered after `Boot`, a probe would make `serve` panic instead.
+
+`/readyz` calls `Instance.Ready` with a deadline of 800 milliseconds, under the one second that Kubernetes gives a probe by default. The answer has no reason, since the error can hold the text of a database error. The log has it, once when the answer turns to 503 and once when it turns back: during an outage, a probe every few seconds would otherwise add a line every few seconds. An atomic flag holds the last answer. Once a stop has begun, `/readyz` answers 503 without a check.
+
+`Main` cancels the context on `SIGTERM`. `serveUntil` then turns keep-alives off, which closes the idle connections at once and each of the others after its next response. `/readyz` fails, and the listener takes connections for `server.shutdown_delay`. A load balancer that sends a request in that time still gets an answer. The stop then gets a context of its own, with `server.shutdown_timeout` for the rest of its steps, and keeps the values of the first. When the requests in progress outlast it, `Shutdown` gives up, `Server.Close` cuts their connections, and `running.close` runs with a context that has ended: the instance names what didn't finish, and the database is closed all the same. A handler that is still running can then fail on the closed database. The process exits right after, with code 1.
 
 Once its flags are read, `serve` writes every line as JSON to standard output: the problems of the file, `Boot`'s own lines, net/http's errors (a `log.Logger` over the same handler, with the component `net/http`), and the result of the stop. A platform then reads one stream, in one format. The lines `serving`, `stopping`, and `stopped` are constants, which `tests/service` waits for. `serving` names the address that the listener got, so a test can listen on port 0.
 
-`tests/service` checks the order of the stop from outside the process: it sends `SIGTERM` while a sign-in is still sending its body and a mail is held by the receiver. The sign-in gets its answer, and the process exits only after the receiver has answered the mail.
+`tests/service` checks the order of the stop from outside the process: it sends `SIGTERM` while a sign-in is still sending its body and a mail is held by the receiver. During the delay, `/readyz` answers 503, and another sign-in gets its answer with `Connection: close`. The first sign-in gets its answer after the delay, and the process exits only after the receiver has answered the mail.
 
 ## The migration commands
 
@@ -115,6 +123,7 @@ An override that isn't valid YAML is reported without its value, and without the
 - `Factories` has every plugin under `plugins/` that has a `factory.go`. `TestFactoriesHoldsEveryPluginOfTheRepository` compares the two.
 - `config validate -database` changes nothing in the database. `tests/service` runs it over a read-only connection, so a write by any later check fails there.
 - The example file and the variables on the API page work. `TestDocumentedFile` reads them from the page.
+- The probes answer at their paths, whatever the file mounts. A route at `GET /healthz` or `GET /readyz` fails the start, which `TestServeRefusesARouteAtTheProbesPath` checks.
 - A stop closes the database last: the server stops taking requests and finishes those in progress, then the instance stops, then the database closes. A step that ran early would fail the requests or lose the queued messages. `TestServeUntilFinishesTheRequestsBeforeTheStop` and `tests/service` check the order.
 
 ## Design decisions
@@ -180,11 +189,37 @@ An override that isn't valid YAML is reported without its value, and without the
 
 **Revisit if:** a custom build needs another router, or a route of its own next to Behemoth's. That would be an option of `Main` in Go, since a key would bring every adapter into the image.
 
-### Every duration of the server section is positive
+### Every timeout of the server section is positive
 
 **Context:** To net/http, a timeout of 0 means none, or the value of another timeout: an `IdleTimeout` of 0 takes `ReadTimeout`'s value. Every key of the section has a default, so a 0 has to be written in the file.
 
-**Decision:** `checkServer` refuses a duration that isn't positive. A proxy keeps an idle connection for 60 seconds or more, and an `idle_timeout` of 0 would close it after `read_timeout`, 15 seconds by default, so the proxy would answer some requests with 502. A 0 for the other timeouts would leave a slow client unbounded, and a `shutdown_timeout` of 0 would drop the requests in progress and the queued messages.
+**Decision:** `checkServer` refuses a timeout that isn't positive. A proxy keeps an idle connection for 60 seconds or more, and an `idle_timeout` of 0 would close it after `read_timeout`, 15 seconds by default, so the proxy would answer some requests with 502. A 0 for the other timeouts would leave a slow client unbounded, and a `shutdown_timeout` of 0 would drop the requests in progress and the queued messages.
+
+`shutdown_delay` isn't a timeout. Its 0 means no delay, which is right without a load balancer in front, and it is the default. A negative delay is refused.
+
+### The probes share the listener of the routes
+
+**Context:** A platform checks a container over HTTP. The probes can be on the listener of the routes, or on a port of their own.
+
+**Options considered:**
+
+- *The same listener.* A deployment has one port. A probe that answers shows that the listener the clients use takes connections. An ingress that forwards only `router.base_path` keeps the probes out of the internet's reach, but with `base_path: /` anyone can call them, and no rate limit covers them.
+- *A port of their own.* The ingress never reaches them. It is one more key and one more port in every deployment, and a probe can answer there while the listener of the routes is stuck.
+
+**Decision:** the same listener, as step 4 of the standalone service in `docs/plans.md` decided. M56 in `docs/ongoing.md` records that anyone who reaches `/readyz` can make it read the database.
+
+**Revisit if:** a second port comes anyway, such as the pprof listener that the performance plan considers.
+
+### The delay comes before `shutdown_timeout`
+
+**Context:** During `shutdown_delay`, the service serves as before and waits. The work of the stop comes after.
+
+**Options considered:**
+
+- *The delay is part of `shutdown_timeout`.* The platform's wait covers one value. A delay of 5 seconds would leave 3 of the default 8 to the requests in progress and the queued messages, and a longer delay would take time from them without a word.
+- *The delay comes first.* `shutdown_timeout` keeps its meaning whatever the delay, and the platform has to wait for the two together.
+
+**Decision:** the delay comes first. The API page says to keep the two together under the platform's wait.
 
 ### The openers are an argument of `Main`
 

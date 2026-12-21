@@ -2,7 +2,7 @@
 
 Package `service` sets Behemoth up from one configuration file, without Go code of your own. `behemothd` is its program. It includes every Behemoth plugin, and the PostgreSQL and MySQL adapters.
 
-**Experimental:** the file's keys can still change. `behemothd serve` doesn't answer CORS preflight requests, limit the size of a request body, or serve TLS yet, and has no routes for a platform's health checks.
+**Experimental:** the file's keys can still change. `behemothd serve` doesn't answer CORS preflight requests, limit the size of a request body, or serve TLS yet.
 
 ## Write the file
 
@@ -219,6 +219,7 @@ server:
   read_timeout: 15s
   write_timeout: 30s
   idle_timeout: 2m
+  shutdown_delay: 0s
   shutdown_timeout: 8s
 ```
 
@@ -227,29 +228,57 @@ server:
 - `read_timeout`: the time a client may take to send a whole request, its body included.
 - `write_timeout`: the time from the end of a request's headers to the end of its response. A sign-in with an OAuth provider calls the provider twice, each call within `outbound.timeout`, so keep `write_timeout` above twice that.
 - `idle_timeout`: how long a connection stays open between two requests. Behind a load balancer or an ingress, make it longer than the proxy's own idle timeout. Otherwise the proxy can send a request on a connection that the service is closing, and its client gets an error, often 502. AWS Application Load Balancers and ingress-nginx keep an idle connection for 60 seconds by default. Google Cloud's Application Load Balancers keep one for 600 seconds, so set `idle_timeout: 11m` behind them.
-- `shutdown_timeout`: the time that a stop may take, as [Stop the service](#stop-the-service) describes.
+- `shutdown_delay`: how long the service goes on taking requests once a stop has begun, while `/readyz` answers 503.
+- `shutdown_timeout`: the time that the rest of a stop may take.
 
-Each duration has to be positive.
+[Stop the service](#stop-the-service) describes the two. Each duration has to be positive, except `shutdown_delay`, which can be 0.
+
+### Check the health
+
+Two routes answer a container's platform. They are at the root of the listener, outside `router.base_path`:
+
+| Route | Answer |
+| --- | --- |
+| `GET /healthz` | `200` with `{"status": "ok"}`, whenever the service serves. |
+| `GET /readyz` | `200` with `{"status": "ok"}` when the service can read its database. `503` with `{"error": "the service isn't ready", "code": "not_ready"}` when it can't, and once a stop has begun. |
+
+```yaml
+livenessProbe:
+  httpGet: {path: /healthz, port: 8080}
+readinessProbe:
+  httpGet: {path: /readyz, port: 8080}
+```
+
+- Point the liveness probe at `/healthz`. A liveness probe on `/readyz` would restart every replica during a database outage, and the restarts wouldn't bring the database back.
+- `/readyz` looks up a user who doesn't exist. A missing table or a refused permission fails the check, as a database that doesn't answer does. The check gives up after 800 milliseconds, under the one second that Kubernetes gives a probe by default.
+- The answer doesn't say why the service isn't ready, since anyone who reaches the listener can ask. The log says it: see [Read the log](#read-the-log).
+- A route at `GET /healthz` or `GET /readyz`, such as the key set's under `jwt.jwks_path: /healthz`, stops the start with an error.
+- No rate limit covers the probes. An ingress that forwards only `router.base_path` keeps them out of the internet's reach. With `base_path: /`, anyone who reaches the service can call them.
 
 ### Stop the service
 
 `SIGTERM` and Ctrl+C stop the service. A container's platform sends `SIGTERM` to stop a container. The service then does these steps:
 
-1. It stops taking connections, and finishes the requests in progress.
-2. It waits for the mail and SMS messages that are still queued to be sent.
-3. It closes the database.
+1. `/readyz` answers 503. The service closes its idle connections, and each of the others after its next answer, so that a client's next request opens a new connection. It goes on taking requests for `shutdown_delay`.
+2. It stops taking connections, and finishes the requests in progress.
+3. It waits for the mail and SMS messages that are still queued to be sent.
+4. It closes the database.
 
-The steps share `shutdown_timeout`. When it runs out, the service closes the connections that are left, the messages that are still queued are lost, and the exit code is 1.
+Steps 2 to 4 share `shutdown_timeout`, which starts once the delay has ended. When it runs out, the service closes the connections that are left, the messages that are still queued are lost, and the exit code is 1.
 
-The default of 8 seconds ends before Docker kills a container, which it does 10 seconds after `docker stop`. In Kubernetes, keep `shutdown_timeout` under the pod's `terminationGracePeriodSeconds`, which is 30 by default.
+The delay is for a load balancer that sends requests after the stop has begun. A pod that Kubernetes stops leaves its Service's endpoints at once, and the cluster's proxies learn of it a few seconds later, so set `shutdown_delay: 5s` there. A load balancer that checks `/readyz` itself learns of the stop at a later check: make the delay longer than its interval times the number of failed checks it waits for. With no load balancer in front, keep the default of 0.
+
+The platform's wait has to cover the delay and the stop together. Docker kills a container 10 seconds after `docker stop`, unless `stop_grace_period` in Compose sets another wait. Kubernetes kills a pod after its `terminationGracePeriodSeconds`, which is 30 by default.
 
 ### Read the log
 
-The service writes its log to standard output, one JSON object per line, at the `INFO` level and above. Three lines report the start and the stop:
+The service writes its log to standard output, one JSON object per line, at the `INFO` level and above. These lines report the start, the stop, and the changes of `/readyz`:
 
 | `msg` | When |
 | --- | --- |
 | `serving` | The service takes requests. Its `address` field is the address it listens on. |
+| `not ready` | At the `WARN` level, `/readyz` answered 503 after it had answered 200. The `error` field says why, such as `database: context deadline exceeded`. |
+| `ready again` | `/readyz` answered 200 after it had answered 503. |
 | `stopping` | A signal started the stop. |
 | `stopped` | Every step of the stop finished. The exit code is 0. |
 

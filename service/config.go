@@ -163,7 +163,8 @@ func (m Migration) migrationConfig() migration.MigrationConfig {
 // Server is the section of the configuration file for the listener of the
 // serve command: where it listens, how long a connection may take, and how
 // long a stop may take. A key that the file leaves out keeps the default that
-// its field names. Every duration has to be positive.
+// its field names. Every duration has to be positive, except ShutdownDelay,
+// which can be 0.
 type Server struct {
 	// Address is the host and the port to listen on, such as ":8080" or
 	// "127.0.0.1:8080". Default ":8080". Port 0 picks a free port, and the
@@ -188,9 +189,15 @@ type Server struct {
 	// answers its client with an error, often 502.
 	IdleTimeout time.Duration `config:"idle_timeout"`
 
-	// ShutdownTimeout bounds a stop. Within it, the service finishes the
-	// requests in progress, sends the messages that are still queued, and
-	// closes the database. Default 8s, under the 10 seconds that Docker
-	// waits after a stop request before it kills a container.
+	// ShutdownDelay is how long the service goes on taking requests once a
+	// stop has begun, while /readyz answers 503. The platform and the load
+	// balancers in front then have time to stop sending requests before the
+	// listener closes. Default 0. The delay comes before ShutdownTimeout and
+	// isn't part of it.
+	ShutdownDelay time.Duration `config:"shutdown_delay"`
+	// ShutdownTimeout bounds the rest of a stop. Within it, the service
+	// finishes the requests in progress, sends the messages that are still
+	// queued, and closes the database. Default 8s, under the 10 seconds that
+	// Docker waits after a stop request before it kills a container.
 	ShutdownTimeout time.Duration `config:"shutdown_timeout"`
 }

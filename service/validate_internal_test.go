@@ -75,6 +75,8 @@ func TestPrepareAccepts(t *testing.T) {
 		"a base URL on the developer's own machine": {"router": "{base_url: http://localhost:8080, carrier: {cookie_insecure: true}}"},
 		"a host and a port to listen on":            {"server": "{address: 'localhost:443'}"},
 		"a free port":                               {"server": "{address: '[::1]:0'}"},
+		"a delay before the stop":                   {"server": "{shutdown_delay: 5s}"},
+		"no delay before the stop":                  {"server": "{shutdown_delay: 0s}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := prepare(writeFile(t, fileWith(changes)), nil, Factories(), Openers())
@@ -118,6 +120,8 @@ func TestPrepareRefuses(t *testing.T) {
 			"FILE: server.write_timeout: it is 0s, and has to be positive: with 0, a response has no deadline",
 			"FILE: server.idle_timeout: it is 0s, and has to be positive: with 0, net/http closes an idle connection after read_timeout",
 			"FILE: server.shutdown_timeout: it is -1s, and has to be positive: with 0, a stop would drop the requests in progress"}},
+		"a negative delay": {map[string]string{"server": "{shutdown_delay: -1s}"}, []string{
+			"FILE: server.shutdown_delay: it is -1s, and can't be negative"}},
 		"no base URL": {map[string]string{"router": ""}, []string{
 			"FILE: router.base_url: it is required: set the address that browsers reach the service at"}},
 		"a base URL with a path": {map[string]string{"router": "{base_url: https://example.com/auth}"}, []string{

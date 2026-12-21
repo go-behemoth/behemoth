@@ -121,12 +121,22 @@ func (b *background) wait(t *testing.T) int {
 	}
 }
 
+// status sends GET url, and returns the status of the answer.
+func status(t *testing.T, url string) int {
+	t.Helper()
+	response, err := http.Get(url)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	return response.StatusCode
+}
+
 // The whole life of a service: it takes a free port, serves the routes of
-// its plugins, and on SIGTERM stops and closes the database.
+// its plugins and the probes, and on SIGTERM stops and closes the database.
 func TestServe(t *testing.T) {
 	db := &testDatabase{events: &events{}}
 	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0'}"}), db)
-	url := "http://" + cmd.address(t) + "/api/auth/sign-in/email"
+	base := "http://" + cmd.address(t)
+	url := base + "/api/auth/sign-in/email"
 
 	// The route is mounted, for POST.
 	response, err := http.Get(url)
@@ -135,6 +145,19 @@ func TestServe(t *testing.T) {
 	assert.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
 	assert.Equal(t, "POST", response.Header.Get("Allow"))
 	assert.Empty(t, db.events.all())
+
+	// The probes are outside the base path. /readyz reads the database.
+	assert.Equal(t, http.StatusOK, status(t, base+pathHealthz))
+	assert.Equal(t, http.StatusOK, status(t, base+pathReadyz))
+	db.adapter.failFind(errors.New("the disk is full"))
+	assert.Equal(t, http.StatusServiceUnavailable, status(t, base+pathReadyz))
+	assert.Equal(t, http.StatusOK, status(t, base+pathHealthz))
+	db.adapter.failFind(nil)
+	assert.Equal(t, http.StatusOK, status(t, base+pathReadyz))
+	lines := cmd.stdout.withMessage(t, logNotReady)
+	require.Len(t, lines, 1, cmd.stdout.String())
+	assert.Equal(t, "database: the disk is full", lines[0]["error"])
+	assert.Len(t, cmd.stdout.withMessage(t, logReady), 1)
 
 	cmd.signal()
 	assert.Equal(t, 0, cmd.wait(t), cmd.stdout.String())
@@ -207,6 +230,24 @@ func TestServeWhenTheStartFails(t *testing.T) {
 	require.NoError(t, again.Close())
 }
 
+// A route at the path of a probe makes the start fail, and the log names it.
+// With external tokens on, the key set is at jwt.jwks_path, which the file
+// sets.
+func TestServeRefusesARouteAtTheProbesPath(t *testing.T) {
+	db := &testDatabase{events: &events{}}
+	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{
+		"server": "{address: '127.0.0.1:0'}",
+		"jwt":    "{audiences: {external: [https://api.example.com]}, jwks_path: " + pathHealthz + "}",
+	})
+	stdout := &logBuffer{}
+	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	assert.Equal(t, 1, code)
+	lines := stdout.withMessage(t, "the service can't start")
+	require.Len(t, lines, 1, stdout.String())
+	assert.Contains(t, lines[0]["error"], "nethttp: cannot mount GET /healthz: ")
+	assert.Equal(t, []string{"database closed"}, db.events.all())
+}
+
 // A stop that fails ends the command with 1, and the log says what failed.
 func TestServeWhenTheStopFails(t *testing.T) {
 	db := &testDatabase{events: &events{}, closeErr: errors.New("the pool is stuck")}
@@ -262,6 +303,16 @@ func untilSettings(shutdown time.Duration) Server {
 	return Server{ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: time.Minute, ShutdownTimeout: shutdown}
 }
 
+// serveUntilInBackground runs serveUntil on listener with handler and
+// settings. It returns the channel that receives serveUntil's result.
+func serveUntilInBackground(ctx context.Context, listener net.Listener, handler http.Handler, settings Server, notReady func(), stop func(context.Context) error) <-chan error {
+	result := make(chan error, 1)
+	go func() {
+		result <- serveUntil(ctx, listener, settings.httpServer(handler, nil), settings, quiet().Logger, notReady, stop)
+	}()
+	return result
+}
+
 // slowRequest is a handler that waits for the test to release it.
 type slowRequest struct {
 	entered  chan struct{} // closed when the request reaches the handler
@@ -313,12 +364,14 @@ func within[T any](t *testing.T, c <-chan T) T {
 // and whether its context had already ended.
 type stopRecorder struct {
 	happened *events
+	ran      time.Time
 	ctxErr   error
 	deadline time.Time
 }
 
 func (s *stopRecorder) stop(ctx context.Context) error {
 	s.happened.add("stop")
+	s.ran = time.Now()
 	s.ctxErr = ctx.Err()
 	s.deadline, _ = ctx.Deadline()
 	return nil
@@ -333,10 +386,7 @@ func TestServeUntilFinishesTheRequestsBeforeTheStop(t *testing.T) {
 	require.NoError(t, err)
 	address := listener.Addr().String()
 	ctx, signal := context.WithCancel(t.Context())
-	result := make(chan error, 1)
-	go func() {
-		result <- serveUntil(ctx, listener, handler, untilSettings(5*time.Second), nil, quiet().Logger, recorder.stop)
-	}()
+	result := serveUntilInBackground(ctx, listener, handler, untilSettings(5*time.Second), func() {}, recorder.stop)
 
 	status := get(address)
 	<-handler.entered
@@ -368,10 +418,7 @@ func TestServeUntilCutsOffARequestThatTakesTooLong(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, signal := context.WithCancel(t.Context())
-	result := make(chan error, 1)
-	go func() {
-		result <- serveUntil(ctx, listener, handler, untilSettings(50*time.Millisecond), nil, quiet().Logger, recorder.stop)
-	}()
+	result := serveUntilInBackground(ctx, listener, handler, untilSettings(50*time.Millisecond), func() {}, recorder.stop)
 
 	status := get(listener.Addr().String())
 	<-handler.entered
@@ -382,6 +429,66 @@ func TestServeUntilCutsOffARequestThatTakesTooLong(t *testing.T) {
 	assert.Equal(t, 0, within(t, status), "the request got an answer")
 	assert.Equal(t, []string{"stop"}, happened.all())
 	assert.ErrorIs(t, recorder.ctxErr, context.DeadlineExceeded)
+}
+
+// During the delay, /readyz fails and the server still answers, each time on
+// a connection that it closes after the answer. The delay comes before the
+// time of the stop, and isn't part of it.
+func TestServeUntilServesDuringTheDelay(t *testing.T) {
+	happened := &events{}
+	recorder := &stopRecorder{happened: happened}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	url := "http://" + listener.Addr().String()
+	settings := untilSettings(5 * time.Second)
+	settings.ShutdownDelay = 300 * time.Millisecond
+	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	ctx, signal := context.WithCancel(t.Context())
+	result := serveUntilInBackground(ctx, listener, handler, settings, func() { happened.add("not ready") }, recorder.stop)
+
+	client := &http.Client{Transport: &http.Transport{}}
+	defer client.CloseIdleConnections()
+	answer := func() *http.Response {
+		t.Helper()
+		response, err := client.Get(url)
+		require.NoError(t, err)
+		require.NoError(t, response.Body.Close())
+		require.Equal(t, http.StatusNoContent, response.StatusCode)
+		return response
+	}
+	assert.False(t, answer().Close, "the connection closes before the stop")
+
+	signaled := time.Now()
+	signal()
+	require.Eventually(t, func() bool { return len(happened.all()) > 0 }, 5*time.Second, time.Millisecond)
+	assert.True(t, answer().Close, "the connection stays open during the delay")
+	assert.Equal(t, []string{"not ready"}, happened.all(), "the stop ran during the delay")
+
+	require.NoError(t, within(t, result))
+	assert.Equal(t, []string{"not ready", "stop"}, happened.all())
+	assert.GreaterOrEqual(t, recorder.ran.Sub(signaled), settings.ShutdownDelay)
+	assert.False(t, recorder.deadline.Before(signaled.Add(settings.ShutdownDelay+settings.ShutdownTimeout)),
+		"the delay is part of the time of the stop: %s", recorder.deadline.Sub(signaled))
+}
+
+// A listener that fails during the delay ends it.
+func TestServeUntilEndsTheDelayWhenTheListenerFails(t *testing.T) {
+	happened := &events{}
+	recorder := &stopRecorder{happened: happened}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	settings := untilSettings(5 * time.Second)
+	settings.ShutdownDelay = time.Minute
+	ctx, signal := context.WithCancel(t.Context())
+	result := serveUntilInBackground(ctx, listener, http.NotFoundHandler(), settings, func() { happened.add("not ready") }, recorder.stop)
+
+	signal()
+	require.Eventually(t, func() bool { return len(happened.all()) > 0 }, 5*time.Second, time.Millisecond)
+	require.NoError(t, listener.Close())
+	err = within(t, result)
+	assert.ErrorContains(t, err, "the listener failed: ")
+	assert.ErrorIs(t, err, net.ErrClosed)
+	assert.Equal(t, []string{"not ready", "stop"}, happened.all())
 }
 
 // failingListener fails each Accept. The first failures can be temporary,
@@ -416,8 +523,9 @@ func TestServeUntilStopsWhenTheListenerFails(t *testing.T) {
 	happened := &events{}
 	recorder := &stopRecorder{happened: happened}
 	errorLog := &logBuffer{}
-	err := serveUntil(t.Context(), &failingListener{temporary: 1}, http.NotFoundHandler(), untilSettings(time.Second),
-		log.New(errorLog, "", 0), quiet().Logger, recorder.stop)
+	settings := untilSettings(time.Second)
+	err := serveUntil(t.Context(), &failingListener{temporary: 1}, settings.httpServer(http.NotFoundHandler(), log.New(errorLog, "", 0)),
+		settings, quiet().Logger, func() { happened.add("not ready") }, recorder.stop)
 	assert.EqualError(t, err, "the listener failed: the socket is gone")
 	assert.Equal(t, []string{"stop"}, happened.all())
 	assert.NoError(t, recorder.ctxErr)

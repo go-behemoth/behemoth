@@ -169,11 +169,12 @@ func (c *Config) checkDatabase(openers []database.Opener) []error {
 }
 
 // checkServer returns the problems of the server section: an address without
-// a port, and a duration that isn't positive. To net/http, a zero timeout
-// means none, or the value of another timeout, and a stop with no time would
-// drop the requests in progress and the queued messages. Each key has a
-// default, so a 0 is one that somebody wrote, and a service needs none of
-// these meanings.
+// a port, a timeout that isn't positive, and a negative shutdown_delay. To
+// net/http, a zero timeout means none, or the value of another timeout, and a
+// stop with no time would drop the requests in progress and the queued
+// messages. Each timeout has a default, so a 0 is one that somebody wrote,
+// and a service needs none of these meanings. A shutdown_delay of 0, its
+// default, means no delay.
 func (c *Config) checkServer() []error {
 	var found []error
 	if _, port, err := net.SplitHostPort(c.Server.Address); err != nil {
@@ -195,6 +196,9 @@ func (c *Config) checkServer() []error {
 		if d.value <= 0 {
 			found = append(found, atf("server."+d.key, "it is %s, and has to be positive: with 0, %s", d.value, d.zero))
 		}
+	}
+	if c.Server.ShutdownDelay < 0 {
+		found = append(found, atf("server.shutdown_delay", "it is %s, and can't be negative", c.Server.ShutdownDelay))
 	}
 	return found
 }

@@ -80,6 +80,7 @@ func TestConfigKeys(t *testing.T) {
 		"server.idle_timeout",
 		"server.read_header_timeout",
 		"server.read_timeout",
+		"server.shutdown_delay",
 		"server.shutdown_timeout",
 		"server.write_timeout",
 		"session.cache_failure_mode",
