@@ -16,6 +16,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
+	"go.opentelemetry.io/otel/trace"
 )
 
 func TestTracer(t *testing.T) {
@@ -148,5 +149,55 @@ func TestWithTraceIDs(t *testing.T) {
 
 	if _, ok := behemothotel.WithTraceIDs(nil).(telemetry.NoOpLogger); !ok {
 		t.Error("WithTraceIDs(nil) is not a no-op logger")
+	}
+}
+
+// The request span is of the kind server when no span of the process encloses
+// it, under a caller's span read from the headers too. Under the span of the
+// application's middleware, it is internal, as every other span is.
+func TestTracerSpanKinds(t *testing.T) {
+	recorder := tracetest.NewSpanRecorder()
+	provider := sdktrace.NewTracerProvider(sdktrace.WithSpanProcessor(recorder))
+	tel := telemetry.New(nil, nil, nil, telemetry.WithTracer(behemothotel.NewTracer(provider)))
+	caller := trace.NewSpanContext(trace.SpanContextConfig{
+		TraceID: trace.TraceID{1}, SpanID: trace.SpanID{2}, TraceFlags: trace.FlagsSampled, Remote: true,
+	})
+	appCtx, appSpan := provider.Tracer("app").Start(context.Background(), "GET")
+
+	for name, ctx := range map[string]context.Context{
+		"no parent":         context.Background(),
+		"the caller's":      trace.ContextWithRemoteSpanContext(context.Background(), caller),
+		"the application's": appCtx,
+	} {
+		ctx, request := tel.StartSpan(ctx, telemetry.SpanRequest, behemoth.M{"parent": name})
+		_, lookup := tel.StartSpan(ctx, telemetry.SpanStorePrefix+"find_one", behemoth.M{"parent": name})
+		lookup.End()
+		request.End()
+	}
+	appSpan.End()
+
+	kinds := map[string]trace.SpanKind{}
+	for _, s := range recorder.Ended() {
+		for _, kv := range s.Attributes() {
+			if kv.Key == "parent" {
+				kinds[s.Name()+" under "+kv.Value.AsString()] = s.SpanKind()
+			}
+		}
+		if s.Name() == telemetry.SpanRequest && s.Parent().TraceID() == caller.TraceID() && s.Parent().SpanID() != caller.SpanID() {
+			t.Error("the request span isn't a child of the caller's span")
+		}
+	}
+	want := map[string]trace.SpanKind{
+		"behemoth.request under no parent":                trace.SpanKindServer,
+		"behemoth.request under the caller's":             trace.SpanKindServer,
+		"behemoth.request under the application's":        trace.SpanKindInternal,
+		"behemoth.store.find_one under no parent":         trace.SpanKindInternal,
+		"behemoth.store.find_one under the caller's":      trace.SpanKindInternal,
+		"behemoth.store.find_one under the application's": trace.SpanKindInternal,
+	}
+	for k, v := range want {
+		if kinds[k] != v {
+			t.Errorf("%s: kind %v, want %v", k, kinds[k], v)
+		}
 	}
 }

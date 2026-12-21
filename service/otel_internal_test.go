@@ -16,9 +16,11 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/trace"
 	colmetricpb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	coltracepb "go.opentelemetry.io/proto/otlp/collector/trace/v1"
 	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
@@ -100,14 +102,20 @@ func TestPlanExportRefuses(t *testing.T) {
 // takes OTLP over HTTP (ServeHTTP) and over gRPC (serveGRPC).
 type otlpReceiver struct {
 	mu      sync.Mutex
-	spans   map[string]string // span name -> trace ID, in hex
-	metrics map[string]bool   // the names of the metrics
-	refuse  bool              // answer 400, which the exporters don't retry
-	service string            // service.name of the last resource
+	spans   map[string]receivedSpan // by the span's name
+	metrics map[string]bool         // the names of the metrics
+	refuse  bool                    // answer 400, which the exporters don't retry
+	service string                  // service.name of the last resource
+}
+
+// receivedSpan is a span that an otlpReceiver got. The IDs are in hex.
+type receivedSpan struct {
+	traceID, parentID string
+	kind              tracepb.Span_SpanKind
 }
 
 func newOTLPReceiver() *otlpReceiver {
-	return &otlpReceiver{spans: map[string]string{}, metrics: map[string]bool{}}
+	return &otlpReceiver{spans: map[string]receivedSpan{}, metrics: map[string]bool{}}
 }
 
 func (o *otlpReceiver) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -152,7 +160,11 @@ func (o *otlpReceiver) keepTraces(request *coltracepb.ExportTraceServiceRequest)
 		o.keepService(rs.GetResource().GetAttributes())
 		for _, ss := range rs.GetScopeSpans() {
 			for _, span := range ss.GetSpans() {
-				o.spans[span.GetName()] = hex.EncodeToString(span.GetTraceId())
+				o.spans[span.GetName()] = receivedSpan{
+					traceID:  hex.EncodeToString(span.GetTraceId()),
+					parentID: hex.EncodeToString(span.GetParentSpanId()),
+					kind:     span.GetKind(),
+				}
 			}
 		}
 	}
@@ -180,7 +192,7 @@ func (o *otlpReceiver) keepService(attrs []*commonpb.KeyValue) {
 }
 
 // received returns a copy of what o has kept.
-func (o *otlpReceiver) received() (spans map[string]string, metrics map[string]bool, service string) {
+func (o *otlpReceiver) received() (spans map[string]receivedSpan, metrics map[string]bool, service string) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return maps.Clone(o.spans), maps.Clone(o.metrics), o.service
@@ -397,8 +409,34 @@ func TestFlushLogsAFailedSend(t *testing.T) {
 	assert.Contains(t, lines[0]["error"], "traces export")
 }
 
+// callerTrace and callerSpan are the IDs in callerParent, the traceparent of
+// a caller whose trace is sampled.
+const (
+	callerTrace  = "4bf92f3577b34da6a3ce929d0e0e4736"
+	callerSpan   = "00f067aa0ba902b7"
+	callerParent = "00-" + callerTrace + "-" + callerSpan + "-01"
+)
+
+// signInWithTrace sends a sign-in whose body isn't JSON to the service at
+// address, with the traceparent header when it isn't empty, and checks the
+// answer, 400.
+func signInWithTrace(t *testing.T, address, traceparent string) {
+	t.Helper()
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, "http://"+address+"/api/auth/sign-in/email", strings.NewReader("not JSON"))
+	require.NoError(t, err)
+	request.Header.Set("Content-Type", "application/json")
+	if traceparent != "" {
+		request.Header.Set("traceparent", traceparent)
+	}
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	assert.Equal(t, http.StatusBadRequest, response.StatusCode)
+}
+
 // serve sends the traces and metrics of its requests, and the log lines
-// written in a span carry its IDs. The stop sends what is left, and a send
+// written in a span carry its IDs. The span of a request is a server span,
+// and a child of the caller's span. The stop sends what is left, and a send
 // that fails doesn't fail the stop.
 func TestServeSendsTracesAndMetrics(t *testing.T) {
 	for name, refuse := range map[string]bool{"received": false, "refused": true} {
@@ -411,16 +449,15 @@ func TestServeSendsTracesAndMetrics(t *testing.T) {
 				"server": "{address: '127.0.0.1:0'}",
 				"log":    "{level: debug}",
 			}), db, noCgroup, environ...)
-			response, err := http.Post("http://"+cmd.address(t)+"/api/auth/sign-in/email", "application/json", strings.NewReader("not JSON"))
-			require.NoError(t, err)
-			require.NoError(t, response.Body.Close())
+			signInWithTrace(t, cmd.address(t), callerParent)
 			cmd.signal()
 			assert.Equal(t, 0, cmd.wait(t), cmd.stdout.String())
 
 			rejected := cmd.stdout.withMessage(t, "request rejected")
 			require.Len(t, rejected, 1, cmd.stdout.String())
-			assert.Regexp(t, "^[0-9a-f]{32}$", rejected[0]["trace_id"])
+			assert.Equal(t, callerTrace, rejected[0]["trace_id"])
 			assert.Regexp(t, "^[0-9a-f]{16}$", rejected[0]["span_id"])
+			assert.NotEqual(t, callerSpan, rejected[0]["span_id"], "the span is the service's")
 			assert.Nil(t, cmd.stdout.withMessage(t, logServing)[0]["trace_id"], "a line outside a span")
 
 			spans, metrics, _ := receiver.received()
@@ -430,10 +467,37 @@ func TestServeSendsTracesAndMetrics(t *testing.T) {
 				assert.Equal(t, logStopped, cmd.stdout.messages(t)[len(cmd.stdout.messages(t))-1])
 				return
 			}
-			assert.Equal(t, rejected[0]["trace_id"], spans[telemetry.SpanRequest])
+			request := spans[telemetry.SpanRequest]
+			assert.Equal(t, receivedSpan{traceID: callerTrace, parentID: callerSpan, kind: tracepb.Span_SPAN_KIND_SERVER}, request)
 			assert.True(t, metrics[telemetry.MetricHTTPRequests], "%v", metrics)
 			assert.Empty(t, cmd.stdout.withMessage(t, "the traces and metrics weren't all sent"))
 		})
+	}
+}
+
+// Without traces to send, the log lines of a request still carry the
+// caller's trace, and its span. A request without a traceparent, or with one
+// that isn't valid, has no trace.
+func TestServeContinuesTheCallersTraceWithoutSendingIt(t *testing.T) {
+	db := &testDatabase{events: &events{}}
+	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{
+		"server": "{address: '127.0.0.1:0'}",
+		"log":    "{level: debug}",
+	}), db)
+	address := cmd.address(t)
+	signInWithTrace(t, address, callerParent)
+	signInWithTrace(t, address, "")
+	signInWithTrace(t, address, "00-"+callerTrace+"-0000000000000000-01") // a span ID of zeros isn't valid
+	cmd.signal()
+	assert.Equal(t, 0, cmd.wait(t), cmd.stdout.String())
+
+	rejected := cmd.stdout.withMessage(t, "request rejected")
+	require.Len(t, rejected, 3, cmd.stdout.String())
+	assert.Equal(t, callerTrace, rejected[0]["trace_id"])
+	assert.Equal(t, callerSpan, rejected[0]["span_id"])
+	for _, line := range rejected[1:] {
+		assert.NotContains(t, line, "trace_id")
+		assert.NotContains(t, line, "span_id")
 	}
 }
 
@@ -499,4 +563,34 @@ func TestShutdownWithNoTimeLeft(t *testing.T) {
 	require.ErrorIs(t, err, context.Canceled)
 	assert.Contains(t, err.Error(), "the traces: ")
 	assert.Contains(t, err.Error(), "the metrics: ")
+}
+
+// continueTrace puts the caller's trace on the request's context, and leaves
+// a request without one as it came.
+func TestContinueTrace(t *testing.T) {
+	var got trace.SpanContext
+	handler := continueTrace(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		got = trace.SpanContextFromContext(r.Context())
+	}))
+	for traceparent, want := range map[string]string{
+		callerParent:                           callerTrace,
+		"":                                     "",
+		"00-" + callerTrace + "-" + callerSpan: "", // no flags
+	} {
+		request := httptest.NewRequest(http.MethodGet, "/", nil)
+		if traceparent != "" {
+			request.Header.Set("traceparent", traceparent)
+		}
+		request.Header.Set("tracestate", "vendor=value")
+		handler.ServeHTTP(httptest.NewRecorder(), request)
+		if want == "" {
+			assert.False(t, got.IsValid(), traceparent)
+			continue
+		}
+		assert.Equal(t, want, got.TraceID().String())
+		assert.Equal(t, callerSpan, got.SpanID().String())
+		assert.True(t, got.IsRemote())
+		assert.True(t, got.IsSampled())
+		assert.Equal(t, "vendor=value", got.TraceState().String())
+	}
 }

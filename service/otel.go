@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"net/url"
 	"strings"
 
@@ -16,6 +17,7 @@ import (
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetrichttp"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracegrpc"
 	"go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp"
+	"go.opentelemetry.io/otel/propagation"
 	"go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/sdk/trace"
@@ -289,4 +291,21 @@ func (e *exporting) flush(ctx context.Context, logger telemetry.Logger) {
 	if err := e.shutdown(ctx); err != nil {
 		logger.Warn(ctx, "the traces and metrics weren't all sent", behemoth.M{telemetry.FieldError: err.Error()})
 	}
+}
+
+// continueTrace returns a handler that reads the caller's trace from a
+// request's traceparent and tracestate headers (W3C Trace Context), puts it
+// on the request's context, and calls next. The span of the request,
+// behemoth.request, is then a child of the caller's span. A request without
+// the headers, or with a traceparent that isn't valid, reaches next as it
+// came.
+//
+// It reads the headers also when no trace is sent: the log lines of the
+// request then carry the caller's trace ID, and its span ID, so that an
+// operator can go from the caller's trace to the service's lines.
+func continueTrace(next http.Handler) http.Handler {
+	var w3c propagation.TraceContext
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		next.ServeHTTP(w, r.WithContext(w3c.Extract(r.Context(), propagation.HeaderCarrier(r.Header))))
+	})
 }

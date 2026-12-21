@@ -156,8 +156,8 @@ func hasTable(ctx context.Context, db *sql.DB, table string) bool {
 
 // TestCommands runs the commands of a deployment's life against a database:
 // its first migration, an older configuration, a change that can lose data,
-// the path on which another tool applies the migrations, and the service
-// that serves requests.
+// the path on which another tool applies the migrations, the service that
+// serves requests, and the traces and metrics it sends.
 func TestCommands(t *testing.T) {
 	for _, dialect := range dialects {
 		t.Run(dialect.adapter, func(t *testing.T) {
@@ -166,7 +166,7 @@ func TestCommands(t *testing.T) {
 			dsn, stop := dialect.start(t, ctx)
 			t.Cleanup(stop)
 			db := openDatabase(t, dialect.driver, dsn)
-			for _, name := range []string{"second", "third", "fourth"} {
+			for _, name := range []string{"second", "third", "fourth", "fifth"} {
 				_, err := db.ExecContext(ctx, "CREATE DATABASE "+name)
 				require.NoError(t, err)
 			}
@@ -180,6 +180,9 @@ func TestCommands(t *testing.T) {
 			})
 			t.Run("Serve", func(t *testing.T) {
 				serve(t, dialect, strings.Replace(dsn, "/testdb", "/fourth", 1))
+			})
+			t.Run("Traces", func(t *testing.T) {
+				traces(t, dialect, strings.Replace(dsn, "/testdb", "/fifth", 1))
 			})
 			t.Run("AWrongPassword", func(t *testing.T) {
 				d := newDeployment(t, dialect.adapter, strings.Replace(dsn, "secret", "hunter2", 1))

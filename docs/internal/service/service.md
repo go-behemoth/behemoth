@@ -24,7 +24,7 @@ The code lives in:
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The listener's continuation of a caller's trace, the image, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The image, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -76,7 +76,8 @@ serve
   startExporting      the providers of the traces and the metrics, when the variables ask for them
   probes.register     GET /healthz and GET /readyz on a ServeMux
   start               the routes on the same mux, through the nethttp adapter, whose methods routeMethods keeps
-  cors                in front of everything: router.trusted_origins
+  continueTrace       in front of everything: the caller's trace from traceparent
+  cors                in front of the limit: router.trusted_origins
   limitBodies         between cors and the mux: server.max_body_bytes
   certificates.background   reads the files of server.tls again, until serve returns
   serveUntil
@@ -370,6 +371,23 @@ An override that isn't valid YAML is reported without its value, and without the
 **Context:** `serve` sets Go's memory limit from the container's (`fitMemory`). An operator who tunes it needs the heap and the garbage collector over time.
 
 **Decision:** with the metrics, `startExporting` starts OpenTelemetry's runtime instrumentation (`go.opentelemetry.io/contrib/instrumentation/runtime`), chosen by the user on 2026-12-21. It sends `go.memory.used`, `go.memory.limit`, `go.goroutine.count`, and the other metrics of the Go semantic conventions.
+
+### The listener continues a caller's trace
+
+**Context:** The router starts `behemoth.request` from the request's context, and reads no trace header: in library mode, the application's middleware puts the caller's trace there, and often starts a server span of its own. The service has no such middleware. A trace viewer draws the graph of the services from the kinds of the spans, and needs a server span under the caller's client span.
+
+**Options considered:**
+
+- *`otelhttp` in front of the mux.* It reads the headers and starts a server span with the attributes of the HTTP semantic conventions. Each request would then have two spans, `otelhttp`'s and `behemoth.request`, and two sets of HTTP metrics, and the probes would need a filter. It adds a module of `contrib`.
+- *A handler that only reads the headers, and `behemoth.request` as the server span.* `behemothotel`'s tracer starts `behemoth.request` as a server span when no span of the process encloses it: its parent is absent, or remote. Under an application's middleware span it stays internal, so library mode doesn't change. The route's span has the method, the route's pattern, and the status already.
+
+**Decision:** the handler, `continueTrace`, and the server span, chosen by the user on 2026-12-21. It reads W3C Trace Context only, with `propagation.TraceContext` and not the global propagator, so `OTEL_PROPAGATORS` does nothing. It runs in front of CORS, so that the lines of a refused preflight and of a 413 carry the trace too. A request that the routes don't reach, such as a probe or a 404 of the mux, gets no span. The calls that Behemoth makes to other services carry no trace on: L90 in `docs/ongoing.md`.
+
+### The caller's trace is read when no trace is sent
+
+**Context:** Without a provider, the router starts no span, and `WithTraceIDs` finds none.
+
+**Decision:** `continueTrace` runs whatever the variables say, chosen by the user on 2026-12-21. The context then holds the caller's span context, and `WithTraceIDs` writes the caller's trace ID and span ID on the request's lines. An operator who traces the gateway and not the service can still find the service's lines from a trace. A client chooses the IDs, as it can choose the request ID, so they help to find lines and prove nothing. The propagator accepts only IDs in hex of the right length, so a header can't put other text in the log.
 
 ### The openers are an argument of `Main`
 

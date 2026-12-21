@@ -42,12 +42,13 @@ type process struct {
 }
 
 // start runs a command of the program, with an address that lets the system
-// pick a free port. The test's end kills it.
-func (d deployment) start(command string) *process {
+// pick a free port, and the variables in env (name=value). The test's end
+// kills it.
+func (d deployment) start(command string, env ...string) *process {
 	d.t.Helper()
 	p := &process{t: d.t, done: make(chan struct{})}
 	p.cmd = exec.Command(os.Args[0], command, "-config", filepath.Join(d.dir, "config.yaml"))
-	p.cmd.Env = append(os.Environ(), runAsProgram+"=1", "BEHEMOTH_CONFIG__SERVER__ADDRESS=127.0.0.1:0")
+	p.cmd.Env = append(append(os.Environ(), runAsProgram+"=1", "BEHEMOTH_CONFIG__SERVER__ADDRESS=127.0.0.1:0"), env...)
 	p.cmd.Stderr = &p.stderr
 	stdout, err := p.cmd.StdoutPipe()
 	require.NoError(d.t, err)
@@ -186,6 +187,16 @@ func (r *receiver) answered() []string {
 	return append([]string{}, r.received...)
 }
 
+// writeSecrets writes the master secret of the file that configure writes,
+// and the secret of the mail sender, in the file mail.
+func (d deployment) writeSecrets() {
+	d.t.Helper()
+	require.NoError(d.t, os.Mkdir(filepath.Join(d.dir, "nowhere"), 0o700))
+	for name, content := range map[string]string{"nowhere/1": strings.Repeat("ab", 32), "nowhere/current": "1", "mail": webhookSecret} {
+		require.NoError(d.t, os.WriteFile(filepath.Join(d.dir, name), []byte(content), 0o600))
+	}
+}
+
 // serve runs the service on a database: a start that the missing migration
 // refuses, then a sign-up and a sign-in, and a stop on SIGTERM. During the
 // stop's delay, /readyz fails and a sign-in still works. Then the stop
@@ -196,11 +207,7 @@ func serve(t *testing.T, dialect dialect, dsn string) {
 	const delay = 2 * time.Second
 	d.configure("{}", "{emailpassword: , magiclink: {link_url: https://app.example.com/auth/magic}}",
 		"mail: {url: "+mail.URL+"/mail, secret: {file: "+d.dir+"/mail}}", "server: {shutdown_delay: "+delay.String()+"}")
-	secrets := filepath.Join(d.dir, "nowhere")
-	require.NoError(t, os.Mkdir(secrets, 0o700))
-	for name, content := range map[string]string{"nowhere/1": strings.Repeat("ab", 32), "nowhere/current": "1", "mail": webhookSecret} {
-		require.NoError(t, os.WriteFile(filepath.Join(d.dir, name), []byte(content), 0o600))
-	}
+	d.writeSecrets()
 
 	// Before its migration, the service doesn't start.
 	refused := d.start("serve")

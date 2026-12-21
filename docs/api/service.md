@@ -393,7 +393,7 @@ At the `INFO` level, these lines report the start, the stop, the certificate, an
 
 A problem of the file, a start that failed, and a stop that didn't finish are lines at the `ERROR` level, and the exit code is then 1. A wrong flag goes to standard error, with the exit code 2.
 
-A line written during a request has the request ID, in the `request_id` field. When the service [sends traces](#send-traces-and-metrics), a line written during a request also has the IDs of its trace and its span, in `trace_id` and `span_id`, so a trace viewer can lead to the line and back.
+A line written during a request has the request ID, in the `request_id` field. It also has the IDs of a trace and a span, in `trace_id` and `span_id`, when the service [sends traces](#send-traces-and-metrics) or the request carries [its caller's trace](#continue-a-callers-trace). A trace viewer can then lead to the line, and the line to the trace.
 
 ### Send traces and metrics
 
@@ -433,6 +433,14 @@ The traces and metrics name the service `behemothd`. `OTEL_SERVICE_NAME` sets an
 [Telemetry](telemetry.md#tracing) lists the spans and the metrics of Behemoth. With the metrics, the service also sends those of the Go runtime, such as `go.memory.used`, `go.memory.limit`, and `go.goroutine.count`.
 
 A send that fails is a line at the `WARN` level, and the service goes on serving. The stop sends what is left within `shutdown_timeout`. The log stays on standard output: the platform's log collector reads it from there.
+
+#### Continue a caller's trace
+
+A request whose `traceparent` header names a trace, as in [W3C Trace Context](https://www.w3.org/TR/trace-context/), continues that trace. Its span, `behemoth.request`, is a child of the caller's span, and is of the kind server, so a trace viewer that draws a graph of the services links the caller to the service. The service reads `tracestate` with it. It reads no other format, such as B3.
+
+The service reads the header also when it sends no traces. The log lines of the request then carry the caller's trace ID in `trace_id`, and the caller's span ID in `span_id`, so you can go from the caller's trace to the lines.
+
+The default sampler follows the caller: a request whose `traceparent` says that the caller doesn't record its trace isn't recorded either. A client can set the header itself, so to decide in the service which traces are kept, set `OTEL_TRACES_SAMPLER=traceidratio`, which reads no caller's decision, and `OTEL_TRACES_SAMPLER_ARG` to the share of the traces to keep, such as `0.1`.
 
 ## Add a plugin or a database of your own
 

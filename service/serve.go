@@ -53,8 +53,9 @@ const (
 //  3. It starts the exporters of the traces and the metrics that the
 //     variables ask for (startExporting).
 //  4. It starts the service (start) with the routes on a mux of its own,
-//     which has the probes already. In front of the mux are the answers to
-//     CORS, then the limit on a request's body.
+//     which has the probes already. In front of the mux are, in this order,
+//     the reading of the caller's trace (continueTrace), the answers to CORS,
+//     and the limit on a request's body.
 //  5. It serves until ctx ends, and then stops (serveUntil). The certificate's
 //     files are read again meanwhile, and serve returns once that watch has
 //     ended too.
@@ -150,10 +151,11 @@ func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stde
 	if requestIDHeader == "" {
 		requestIDHeader = telemetry.DefaultRequestIDHeader
 	}
-	// CORS comes first, so that a script on a trusted origin can read the
-	// answer of the limit.
-	routes := newCORS(limitBodies(mux, cfg.Server.MaxBodyBytes, requestIDHeader, logger),
-		svc.instance.Auth.Origins, cfg.Router, requestIDHeader, driver.methods, logger)
+	// CORS comes before the limit, so that a script on a trusted origin can
+	// read the answer of the limit. The caller's trace comes first, so that
+	// the lines of both carry it.
+	routes := continueTrace(newCORS(limitBodies(mux, cfg.Server.MaxBodyBytes, requestIDHeader, logger),
+		svc.instance.Auth.Origins, cfg.Router, requestIDHeader, driver.methods, logger))
 
 	logger.Info(ctx, logServing, behemoth.M{"address": listener.Addr().String()})
 	server := cfg.Server.httpServer(routes, errorLog)
