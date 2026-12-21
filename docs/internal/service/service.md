@@ -24,7 +24,7 @@ The code lives in:
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The image, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The image and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -387,7 +387,7 @@ An override that isn't valid YAML is reported without its value, and without the
 
 **Context:** Without a provider, the router starts no span, and `WithTraceIDs` finds none.
 
-**Decision:** `continueTrace` runs whatever the variables say, chosen by the user on 2026-12-21. The context then holds the caller's span context, and `WithTraceIDs` writes the caller's trace ID and span ID on the request's lines. An operator who traces the gateway and not the service can still find the service's lines from a trace. A client chooses the IDs, as it can choose the request ID, so they help to find lines and prove nothing. The propagator accepts only IDs in hex of the right length, so a header can't put other text in the log.
+**Decision:** `continueTrace` runs whatever the variables say, chosen by the user on 2026-12-21. The context then holds the caller's span context, and `WithTraceIDs` writes the caller's trace ID and span ID on the request's lines. An operator who traces the gateway and not the service can still find the service's lines from a trace. A client chooses the IDs, as it can choose the request ID, so they help to find lines, and no check should trust them. The propagator accepts only IDs in hex of the right length, so a header can't put other text in the log.
 
 ### The openers are an argument of `Main`
 

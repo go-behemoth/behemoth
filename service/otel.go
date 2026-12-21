@@ -48,8 +48,8 @@ type exportPlan struct {
 // os.Environ, and returns how the service sends its traces and metrics over
 // OTLP. A signal is sent when one of these holds:
 //
-//   - OTEL_EXPORTER_OTLP_ENDPOINT, or the signal's own endpoint variable such
-//     as OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, is set
+//   - OTEL_EXPORTER_OTLP_ENDPOINT, or the signal's own endpoint variable,
+//     such as OTEL_EXPORTER_OTLP_TRACES_ENDPOINT, is set
 //   - the signal's exporter variable, OTEL_TRACES_EXPORTER or
 //     OTEL_METRICS_EXPORTER, is "otlp"
 //
@@ -164,8 +164,8 @@ type exporting struct {
 // lines. These two are global: they hold for the whole process.
 //
 // The exporters read their settings, such as OTEL_EXPORTER_OTLP_ENDPOINT,
-// from the process's environment, which planExport has checked when it was
-// given that environment.
+// from the process's environment. planExport checks the environ that serve
+// passes it, which in the program is the same environment.
 func startExporting(ctx context.Context, plan exportPlan, log slog.Handler) (*exporting, error) {
 	e := &exporting{}
 	if plan.traces == "" && plan.metrics == "" {
@@ -285,8 +285,8 @@ func (e *exporting) shutdown(ctx context.Context) error {
 }
 
 // flush runs shutdown, and writes a line at Warn to logger when a send
-// failed. The service's stop doesn't fail for it: the traces and the metrics
-// describe the service's work, and are no part of it.
+// failed. A failed send doesn't fail the service's stop, since the traces and
+// the metrics only describe the service's work.
 func (e *exporting) flush(ctx context.Context, logger telemetry.Logger) {
 	if err := e.shutdown(ctx); err != nil {
 		logger.Warn(ctx, "the traces and metrics weren't all sent", behemoth.M{telemetry.FieldError: err.Error()})

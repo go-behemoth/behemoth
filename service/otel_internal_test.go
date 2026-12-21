@@ -514,7 +514,7 @@ func TestServeLogsTheProblemsOfTheVariables(t *testing.T) {
 	assert.Contains(t, lines[1]["error"], `OTEL_TRACES_EXPORTER: want otlp or none, got "console"`)
 }
 
-// Exporters that can't start stop the start before the database is opened.
+// When the exporters can't start, serve stops before it opens the database.
 func TestServeWhenTheExportersCantStart(t *testing.T) {
 	environ := otelEnv(t, "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:1", "OTEL_RESOURCE_ATTRIBUTES=team")
 	db := &testDatabase{events: &events{}}
