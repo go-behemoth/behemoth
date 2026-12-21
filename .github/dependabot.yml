@@ -6,6 +6,7 @@ updates:
 
   - package-ecosystem: gomod
     # One entry covers every module: each directory has a go.mod of its own.
+    # The examples are named one by one, since examples/service has no Go.
     directories:
       - "/"
       - "/service"
@@ -13,7 +14,9 @@ updates:
       - "/plugins/adapters/*"
       - "/telemetry/adapters/*"
       - "/tests"
-      - "/examples/*"
+      - "/examples/cli"
+      - "/examples/init"
+      - "/examples/quickstart"
     target-branch: dev
     schedule:
       interval: weekly

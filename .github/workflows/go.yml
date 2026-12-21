@@ -17,7 +17,8 @@
 #                     suites run on runners of their own.
 #   test-image        builds the image of behemothd from service/Dockerfile,
 #                     and runs tests/image, which starts it next to
-#                     PostgreSQL and MySQL as a platform would.
+#                     PostgreSQL and MySQL as a platform would. It also
+#                     checks the Compose file of examples/service.
 #   coverage          merges the coverage profiles of the test jobs that ran
 #                     on the newest Go release, and checks each published
 #                     package against its target in
@@ -246,6 +247,16 @@ jobs:
     - name: Test
       working-directory: tests
       run: go test -count=1 ./image/...
+
+    # The Compose file of examples/service. config reads it as up would, and
+    # fails on a wrong key or a variable that interpolates wrongly. Its README
+    # writes HOST_UID and HOST_GID in a .env file.
+    - name: Check the Compose example
+      working-directory: examples/service
+      env:
+        HOST_UID: "1000"
+        HOST_GID: "1000"
+      run: docker compose config -q
 
   coverage:
     name: Coverage

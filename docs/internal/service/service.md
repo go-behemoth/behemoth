@@ -25,7 +25,7 @@ The code lives in:
 - `service/Dockerfile`: the image, built from the repository root, with `Dockerfile.dockerignore` next to it
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. The examples for Docker Compose and Kubernetes, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose. The example for Kubernetes and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -408,6 +408,20 @@ An override that isn't valid YAML is reported without its value, and without the
 **Context:** `tests/image` mounts the file and the secrets from a temporary directory. A bind mount keeps the files' owner from the host, the test's user, and the image runs as 65532. `secretsource` refuses a secret that other users can read, so mode 0444 isn't an option.
 
 **Decision:** the files have mode 0440 and the directory of the master secret 0750, and the container gets the group of the test's process with `GroupAdd`. User 65532 then reads the files through the group, as with `fsGroup` on Kubernetes, and the image keeps its user. Running the container as the test's user would work too, and would leave the image's `USER` untested. Without the group, the test fails at the first start, on `config.yaml`.
+
+### The Compose example runs the service as the owner of the secrets
+
+**Context:** `examples/service` mounts `./secrets` from the developer's machine. A bind mount keeps the files' owner and mode, `secretsource` refuses a secret that other users can read, and the image runs as 65532.
+
+**Options considered:**
+
+- *`chown` to 65532.* It takes root on the host, and the developer can't read the files afterwards.
+- *Mode 0440 and the developer's group through `group_add`,* as `tests/image` does. It takes the group's number, and a `chmod` after each new file.
+- *The developer's user and group through `user:`.* It takes both numbers, which the README writes into `.env` as `HOST_UID` and `HOST_GID`. The files keep the mode that `umask 077` gives them, as in [Make the secrets](../../api/service.md#make-the-secrets).
+
+**Decision:** `user:`. The names aren't `UID` and `GID`: bash holds `UID` as a read-only variable, so a CI step couldn't set it. A missing `.env` stops Compose with a message that points to the README.
+
+The service reads its file at the start, and Compose recreates a container only when its definition changes. The README restarts the service after an edit of `config.yaml` with `up -d --force-recreate migrate serve`, which runs the migration first. A plain `up -d` runs the job again and leaves the service on the old file.
 
 ### The openers are an argument of `Main`
 

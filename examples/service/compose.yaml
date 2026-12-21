@@ -1,0 +1,64 @@
+# Runs behemothd, the image of service/Dockerfile, with PostgreSQL. README.md
+# in this directory has the steps: the secrets come first.
+#
+#   docker compose up -d   # the database, the migration, then the service on :8080
+#   docker compose down    # stop; add -v to delete the database
+name: behemoth-service
+
+# What migrate and serve share: the image, built from the repository root,
+# the user, and the mounts.
+x-behemothd: &behemothd
+  image: behemothd
+  build:
+    context: ../..
+    dockerfile: service/Dockerfile
+  # A mounted file keeps its owner and mode from the host, and the service
+  # refuses a secret that other users can read. It runs as the user who owns
+  # ./secrets, whom .env names.
+  user: "${HOST_UID:?write .env as README.md says}:${HOST_GID:?write .env as README.md says}"
+  volumes:
+    - ./config.yaml:/etc/behemoth/config.yaml:ro
+    - ./secrets:/run/secrets:ro
+
+services:
+  db:
+    image: postgres:18-alpine
+    environment:
+      POSTGRES_USER: behemoth
+      # The database has no port on the host. Change the password here and
+      # in secrets/database-dsn together.
+      POSTGRES_PASSWORD: behemoth
+      POSTGRES_DB: behemoth
+    volumes:
+      # PostgreSQL 18 images keep their data under a directory per major
+      # version below this path.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: during its first start the image runs a temporary server
+      # on the socket only, which a socket check would take for the real one.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "behemoth", "-d", "behemoth"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # A job: it applies the migration that the file's plugins need, and exits.
+  migrate:
+    <<: *behemothd
+    command: ["migrate", "-confirm"]
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # The service starts once the migration has succeeded. Compose stops it
+  # with SIGTERM and gives it 10 seconds, more than the 8 of the server
+  # section's shutdown_timeout.
+  serve:
+    <<: *behemothd
+    ports:
+      - "${PORT:-8080}:8080"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

@@ -21,6 +21,8 @@ docker run --rm -v "$PWD/config.yaml:/etc/behemoth/config.yaml:ro" behemothd con
 
 The build compiles for the platform it is asked for, so `docker buildx build --platform linux/arm64` gives an arm64 image without emulation.
 
+[`examples/service`](../../examples/service) runs the image with PostgreSQL under Docker Compose: a job runs `migrate -confirm`, and the service starts once it has succeeded. Its README makes the secrets, and runs the service as your user, so that it can read them.
+
 ## Write the file
 
 The file is one YAML document. JSON works too. This one runs email and password sign-in with magic links, on PostgreSQL:
