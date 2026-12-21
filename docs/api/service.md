@@ -53,7 +53,7 @@ Every other key keeps its default when you leave it out. The sections are:
 | `migration` | [How the database gets its tables](#choose-a-migration-path) |
 | `server` | [The listener](#set-the-listener): its address, its timeouts, and the time a stop may take |
 | `router` | [Router settings](configuration-files.md#router-settings), and how the session token travels |
-| `session`, `token`, `jwt`, `rate_limit`, `password`, `password_limit`, `audit`, `outbound` | [Boot's options](configuration-files.md#set-boots-options) |
+| `session`, `token`, `jwt`, `rate_limit`, `password`, `password_limit`, `audit`, `outbound` | [Boot's options](configuration-files.md#set-boots-options). Without `password_limit.max_concurrent`, `serve` sets it from the container's memory limit: see [Fit the container's memory limit](#fit-the-containers-memory-limit). |
 | `purge` | [The removal of old rows](configuration-files.md#purge-old-rows). The service purges every hour unless you set `interval`, and `interval: 0s` turns the purges off. |
 | `mail`, `sms` | [Where messages are posted](configuration-files.md#post-mail-and-sms-messages). A plugin that sends messages needs the section for them. |
 | `plugins` | [A section for each plugin](configuration-files.md#write-the-file) that the service runs |
@@ -306,6 +306,17 @@ The origin check accepts the state-changing requests of the same origins, so the
 
 The session cookie's `SameSite` decides whether the browser sends the cookie at all. `app.example.com` and `auth.example.com` are on the same site, so the default, `lax`, works. A front end on another site, such as `https://app.example.org`, needs `router.carrier.cookie_same_site: none`, and a browser that blocks third-party cookies drops the cookie even then. Use the `header` delivery for such a front end.
 
+### Fit the container's memory limit
+
+A password hash holds `password.memory_kib` while it runs, 64 MiB by default, and `password_limit.max_concurrent` bounds how many hashes run at once. At its start, `serve` reads the memory limit of its container and sizes two settings to it:
+
+- When the file leaves `password_limit.max_concurrent` out, the running hashes hold at most half of the limit. The bound is the limit divided by twice the memory of one hash, at least 1 and at most `GOMAXPROCS`. With a 1 GiB limit and the default 64 MiB, the bound is 8, or `GOMAXPROCS` when that is lower.
+- When the variable `GOMEMLIMIT` isn't set, Go's memory limit is 90% of the container's, so that the garbage collector frees the memory of finished hashes before the container runs out. `GOMEMLIMIT=off` leaves Go without a limit.
+
+The limit comes from cgroup v2: the smallest `memory.max` of the process's cgroup and of those above it, under `/sys/fs/cgroup`. In Kubernetes it is the container's `resources.limits.memory`, and a memory request alone sets none. `GOMAXPROCS` follows the container's CPU limit, and without one it is the number of CPUs on the node. Without a memory limit, or without cgroup v2, the bound is `GOMAXPROCS`, the library's default, and Go has no memory limit.
+
+When the limit is under twice the memory of one hash, a line at the `WARN` level says so, since a single hash can then take memory that the rest of the process needs. Raise the limit, or lower `password.memory_kib`. The log also names the limit and the values that the service set: see [Read the log](#read-the-log).
+
 ### Check the health
 
 Two routes answer a container's platform. They are at the root of the listener, outside `router.base_path`:
@@ -345,10 +356,13 @@ The platform's wait has to cover the delay and the stop together. Docker kills a
 
 ### Read the log
 
-The service writes its log to standard output, one JSON object per line, at the `INFO` level and above. These lines report the start, the stop, and the changes of `/readyz`:
+The service writes its log to standard output, one JSON object per line, at the `INFO` level and above. These lines report the start, the stop, the certificate, and the changes of `/readyz`:
 
 | `msg` | When |
 | --- | --- |
+| `sized to the memory limit` | The service found its container's memory limit, in bytes, in the `memory_limit` field. `password_max_concurrent` and `go_memory_limit` are the bound on password hashes and Go's memory limit that it set. Each is left out when the file or `GOMEMLIMIT` sets it. See [Fit the container's memory limit](#fit-the-containers-memory-limit). |
+| `no memory limit found` | The service found no memory limit, and the `reason` field says why, such as `memory.max is max: the cgroup has no memory limit`. `password_max_concurrent` is `GOMAXPROCS`, and is left out when the file sets it. |
+| `a password hash needs more than half of the memory limit` | At the `WARN` level, with `memory_limit` and `password_memory_kib`. |
 | `serving` | The service takes requests. Its `address` field is the address it listens on. |
 | `not ready` | At the `WARN` level, `/readyz` answered 503 after it had answered 200. The `error` field says why, such as `database: context deadline exceeded`. |
 | `ready again` | `/readyz` answered 200 after it had answered 503. |

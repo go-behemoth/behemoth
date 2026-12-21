@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"net"
 	"net/http"
@@ -16,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/fstest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -85,15 +87,26 @@ type background struct {
 	stderr *logBuffer
 }
 
+// noCgroup is a file system at "/" without the files of a cgroup, so that
+// serve finds no memory limit and leaves the Go runtime's alone.
+var noCgroup = fstest.MapFS{}
+
 // serveInBackground runs the serve command with the configuration file
 // (file) on db. The test's end stops it.
 func serveInBackground(t *testing.T, file string, db *testDatabase) *background {
+	t.Helper()
+	return serveInBackgroundOn(t, file, db, noCgroup)
+}
+
+// serveInBackgroundOn is serveInBackground with root as the file system at
+// "/", and environ as the environment.
+func serveInBackgroundOn(t *testing.T, file string, db *testDatabase, root fs.FS, environ ...string) *background {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	b := &background{signal: cancel, exit: make(chan int, 1), stdout: &logBuffer{}, stderr: &logBuffer{}}
 	args := []string{"-config", writeFile(t, file)}
 	go func() {
-		b.exit <- serve(ctx, args, nil, b.stdout, b.stderr, Factories(), []database.Opener{db.opener()})
+		b.exit <- serve(ctx, args, environ, root, b.stdout, b.stderr, Factories(), []database.Opener{db.opener()})
 	}()
 	t.Cleanup(cancel)
 	return b
@@ -184,7 +197,7 @@ func TestServe(t *testing.T) {
 func TestServeLogsTheProblemsOfTheFile(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"router": "", "server": "{idle_timeout: 0s}"}))
 	stdout, stderr := &logBuffer{}, &logBuffer{}
-	code := serve(t.Context(), []string{"-config", path}, nil, stdout, stderr, Factories(), Openers())
+	code := serve(t.Context(), []string{"-config", path}, nil, noCgroup, stdout, stderr, Factories(), Openers())
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stderr.String())
 	lines := stdout.lines(t)
@@ -205,7 +218,7 @@ func TestServeOnAPortInUse(t *testing.T) {
 	db := &testDatabase{events: &events{}}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + taken.Addr().String() + "'}"})
 	stdout := &logBuffer{}
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't listen")
 	require.Len(t, lines, 1, stdout.String())
@@ -223,7 +236,7 @@ func TestServeWhenTheStartFails(t *testing.T) {
 	db := &testDatabase{events: &events{}, lacksTable: "sessions"}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + address + "'}"})
 	stdout := &logBuffer{}
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't start")
 	require.Len(t, lines, 1, stdout.String())
@@ -390,7 +403,7 @@ func TestServeWithACertificateThatCantBeServed(t *testing.T) {
 	stdout := &logBuffer{}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // a start that works serves until then
 	defer cancel()
-	code := serve(ctx, []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(ctx, []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the certificate can't be loaded")
 	require.Len(t, lines, 1, stdout.String())
@@ -411,7 +424,7 @@ func TestServeRefusesARouteAtTheProbesPath(t *testing.T) {
 		"jwt":    "{audiences: {external: [https://api.example.com]}, jwks_path: " + pathHealthz + "}",
 	})
 	stdout := &logBuffer{}
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't start")
 	require.Len(t, lines, 1, stdout.String())

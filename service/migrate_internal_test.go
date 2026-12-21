@@ -20,7 +20,7 @@ func runOn(t *testing.T, db *testDatabase, args ...string) (code int, stdout, st
 	t.Helper()
 	db.events = &events{}
 	var out, errOut bytes.Buffer
-	code = run(t.Context(), args, nil, nil, &out, &errOut, Factories(), []database.Opener{db.opener()})
+	code = run(t.Context(), args, nil, noCgroup, nil, &out, &errOut, Factories(), []database.Opener{db.opener()})
 	return code, out.String(), errOut.String()
 }
 

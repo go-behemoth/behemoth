@@ -6,10 +6,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"log/slog"
 	"net"
 	"net/http"
+	"runtime"
 	"time"
 
 	"github.com/go-behemoth/behemoth"
@@ -30,7 +32,8 @@ const (
 )
 
 // serve runs "serve" with the arguments after it (args), until ctx ends or
-// the service fails. Its other parameters are those of run.
+// the service fails. root is the file system at "/", where serve reads the
+// memory limit of its container. Its other parameters are those of run.
 //
 // A wrong flag and the usage go to stderr. Once the flags are read, every
 // line goes to stdout, as JSON, since a container's platform collects and
@@ -39,7 +42,9 @@ const (
 //
 // The steps:
 //
-//  1. It checks the file, as config validate does.
+//  1. It checks the file, as config validate does, and sizes the password
+//     hashes and the Go runtime's memory limit to the container's memory
+//     limit (fitMemory).
 //  2. It loads the certificate of server.tls, when the file names one, and
 //     takes the port. A pair that can't be used, or a port in use, fails the
 //     start before the database is opened.
@@ -49,7 +54,7 @@ const (
 //  4. It serves until ctx ends, and then stops (serveUntil). The certificate's
 //     files are read again meanwhile, and serve returns once that watch has
 //     ended too.
-func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	name := program + " serve"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -84,6 +89,9 @@ func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer
 		}
 		return exitFailure
 	}
+	fit := fitMemory(root, environ, cfg, runtime.GOMAXPROCS(0))
+	fit.apply(cfg)
+	fit.log(ctx, logger)
 	var certs *certificates
 	if cfg.Server.TLS.on() {
 		if certs, err = loadCertificates(ctx, cfg.Server.TLS, logger); err != nil {

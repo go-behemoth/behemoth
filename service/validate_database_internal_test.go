@@ -21,7 +21,7 @@ func validateOn(t *testing.T, db *testDatabase, content string, flags ...string)
 	path = writeFile(t, content)
 	var out, errOut bytes.Buffer
 	args := append([]string{"config", "validate", "-config", path}, flags...)
-	code = run(t.Context(), args, nil, nil, &out, &errOut, Factories(), []database.Opener{db.opener()})
+	code = run(t.Context(), args, nil, noCgroup, nil, &out, &errOut, Factories(), []database.Opener{db.opener()})
 	return path, code, out.String(), errOut.String()
 }
 

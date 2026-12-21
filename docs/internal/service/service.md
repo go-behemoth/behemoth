@@ -17,6 +17,7 @@ The code lives in:
 - `service/cors.go`: `cors`, the answers to CORS in front of the limit, and `routeMethods`, the driver that keeps the methods of the routes
 - `service/refuse.go`: `refuse`, which writes an error before the mux, for the limit and CORS
 - `service/tls.go`: `certificates`, which serves the pair of `server.tls` and reads its files again
+- `service/memory.go`: `fitMemory`, which sizes the password hashes and Go's memory limit to the container's memory limit
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
@@ -67,6 +68,7 @@ The tests in the module use an opener without a server behind it, because `start
 ```
 serve
   prepare             the same as config validate
+  fitMemory           password_limit.max_concurrent and Go's memory limit, from memory.max
   loadCertificates    server.tls, when the file has it
   net.Listen          server.address
   probes.register     GET /healthz and GET /readyz on a ServeMux
@@ -87,6 +89,8 @@ serve
 `certificates` holds the served pair in an atomic pointer, which `tls.Config.GetCertificate` reads at each handshake. Its watch reads both files at `server.tls.interval`, and compares the bytes of each with the served pair's. A renewal can change the certificate alone, since cert-manager reused the private key by default before v1.18. A new pair that can't be used is logged at Warn at each interval while the files hold it, as a failed read of the master secret's directory is, and the served pair stays. The key file is read by `secretsource.File`, which refuses a mode that lets other users read it. The watch runs on `serve`'s context, so it ends when the stop begins, and `serve` waits for it before it returns.
 
 `ServeTLS`, with the certificate in `TLSConfig`, turns HTTP/2 on as net/http does by default. Turning keep-alives off makes an HTTP/2 connection send GOAWAY once its streams are done, but one that is idle at that moment stays open until `Shutdown` (Go issue 26303). Its client keeps sending requests on it during `server.shutdown_delay`, which still get answers.
+
+`fitMemory` reads `/proc/self/cgroup` for the process's cgroup v2, then `memory.max` in its directory under `/sys/fs/cgroup` and in each one above it, and keeps the smallest. In a container with a cgroup namespace of its own, the default on cgroup v2, that directory is `/sys/fs/cgroup` itself. Without one, as under `--cgroupns=host` or for a systemd unit, the walk up finds a limit set on a parent, such as a slice's `MemoryMax`. It skips a directory without `memory.max`, such as the root of the hierarchy. `serve` gets the root of the file system from `Main` as an `fs.FS`, so the tests give it the files of a cgroup. When the file leaves `password_limit.max_concurrent` out, `fitMemory` sets it, to `GOMAXPROCS` when no limit was found. It calls `debug.SetMemoryLimit` only when the environment that `Main` passes has no `GOMEMLIMIT`. As in the runtime, the first entry of the name counts, and an empty value counts as unset. One log line names the values it set, or the reason it found no limit, before the certificate is loaded.
 
 The probes are on the mux before `start` mounts the routes. The mux panics on a second pattern that matches the same requests, and `nethttp`'s `Mount` returns that panic as an error, so a route at `GET /healthz` or `GET /readyz` fails the start. A plugin's route can be there under `base_path: /`, and the key set's route is at `jwt.jwks_path`, which the file sets. Registered after `Boot`, a probe would make `serve` panic instead.
 
@@ -304,6 +308,18 @@ An override that isn't valid YAML is reported without its value, and without the
 - *An interval with a key, `server.tls.interval`.* The operator can choose it, as `secrets.interval` chooses the master secret's.
 
 **Decision:** an interval with a key. Left out or `0s`, it is 30 seconds, as for `secrets.interval`. The key can't be removed once it ships: if the files are ever watched for changes, it stays as the interval of a fallback poll, or is accepted and documented as unused.
+
+### The service sizes the password hashes to the container's memory
+
+**Context:** `crypto.PasswordLimit.MaxConcurrent` defaults to `GOMAXPROCS`, which follows a container's CPU limit since Go 1.25. Many Kubernetes deployments set a CPU request and no CPU limit, and the container then sees every CPU of its node: 64 hashes of 64 MiB on a 64-CPU node, in a pod that may have 1 GiB (M32). Core reads no file of the system, as [`service_ready_components.md`](../guidelines/service_ready_components.md) requires, so the library can't do it, and ADR-0010 left it to the service's `main`.
+
+**Options considered:**
+
+- *A cap on the library's default, such as `min(GOMAXPROCS, 8)`.* It is arbitrary on a large machine, and still too high for a small container.
+- *The bound from the container's memory limit, in `serve`.* It reads cgroup v2 files, which a program may do.
+- *Only the documentation.* Every operator would have to compute the bound.
+
+**Decision:** the bound from the memory limit. The running hashes get at most half of the limit, at least one hash and at most `GOMAXPROCS`. The other half is for the rest of the process and the garbage of finished hashes. `serve` also sets Go's memory limit to 90% of the container's, as M32 proposed: at the default `GOGC` the heap grows to twice what is live before a collection, and the hashes alone could reach the container's limit. A value that the file or `GOMEMLIMIT` sets stays, so there is no key to turn this off. Only cgroup v2 is read, since Kubernetes has kept cgroup v1 in maintenance mode since 1.31. A process on cgroup v1 keeps the library's default, and the log line says why.
 
 ### The openers are an argument of `Main`
 

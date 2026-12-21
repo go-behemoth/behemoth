@@ -81,7 +81,7 @@ The bound works as follows:
 - The memory the running hashes hold stays within `MaxConcurrent` times `Params.Memory`. With Go's default garbage collector settings, the process holds up to about twice that for hashing. Checking a password that was stored with more memory than `Params.Memory` counts for more than one hash.
 - More hashes at once add memory and waiting time, and few hashes a second once every CPU is busy.
 - The bound holds per process. Each replica of a deployment has its own, so more replicas take more sign-ins at once.
-- In a container, `GOMAXPROCS` follows the container's CPU limit. A container without a CPU limit sees every CPU of its host, and the default bound can then need more memory than the container has. Set `MaxConcurrent` from the container's memory limit in that case. For example, with `DefaultParams` and 1 GiB, a bound of 4 holds about 512 MiB (4 × 64 MiB × 2).
+- In a container, `GOMAXPROCS` follows the container's CPU limit. A container without a CPU limit sees every CPU of its host, and the default bound can then need more memory than the container has. Set `MaxConcurrent` from the container's memory limit in that case. For example, with `DefaultParams` and 1 GiB, a bound of 4 holds about 512 MiB (4 × 64 MiB × 2). The standalone service sets the bound itself, along with Go's memory limit: see [Fit the container's memory limit](service.md#fit-the-containers-memory-limit).
 - A negative field is a configuration error from `Boot`.
 
 `behemoth.password.wait` and `behemoth.password.busy` show how long requests wait and how many are refused. See [Telemetry](telemetry.md).

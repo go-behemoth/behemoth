@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -64,23 +65,24 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 // cancel the command. serve then stops within server.shutdown_timeout.
 func Main(factories []core.PluginFactory, openers []database.Opener) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Environ(), os.Stdin, os.Stdout, os.Stderr, factories, openers)
+	code := run(ctx, os.Args[1:], os.Environ(), os.DirFS("/"), os.Stdin, os.Stdout, os.Stderr, factories, openers)
 	stop()
 	os.Exit(code)
 }
 
 // run runs the command that the arguments after the program's name (args)
 // name, until it ends or ctx does, and returns its exit code. environ is the
-// environment, in the form of os.Environ. "generate" reads the answers to its
-// questions from stdin when that is a terminal. Results and the usage that was
-// asked for go to stdout, and everything else to stderr.
-func run(ctx context.Context, args, environ []string, stdin io.Reader, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+// environment, in the form of os.Environ, and root the file system at "/",
+// where serve reads the container's memory limit. "generate" reads the
+// answers to its questions from stdin when that is a terminal. Results and
+// the usage that was asked for go to stdout, and everything else to stderr.
+func run(ctx context.Context, args, environ []string, root fs.FS, stdin io.Reader, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	if len(args) > 0 && isHelp(args[0]) {
 		usage(stdout)
 		return exitOK
 	}
 	if len(args) > 0 && args[0] == "serve" {
-		return serve(ctx, args[1:], environ, stdout, stderr, factories, openers)
+		return serve(ctx, args[1:], environ, root, stdout, stderr, factories, openers)
 	}
 	if len(args) > 1 && args[0] == "config" && args[1] == "validate" {
 		return configValidate(ctx, args[2:], environ, stdout, stderr, factories, openers)
