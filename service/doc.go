@@ -10,6 +10,7 @@
 // and the databases that come with Behemoth, which Factories and Openers
 // list. Config is the configuration file.
 //
-// Experimental: the package is being built. The program runs the service,
-// checks a configuration file, and migrates its database.
+// Experimental: the configuration file's keys can still change. The program
+// serves requests, checks a configuration file, and migrates its database.
+// It logs JSON lines at Info, and sends no traces or metrics yet.
 package service
