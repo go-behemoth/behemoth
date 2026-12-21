@@ -119,6 +119,14 @@ func waitForLogin(t *testing.T, ctx context.Context, db *sql.DB, cleanup func(),
 // database itself, such as through an opener, starts it with this.
 func StartPostgres(t *testing.T, ctx context.Context) (dsn string, stop func()) {
 	t.Helper()
+	return StartPostgresWith(t, ctx)
+}
+
+// StartPostgresWith starts the container of StartPostgres with opts applied
+// to its request, such as a network that it joins under a name. The URL it
+// returns is the one for the test's own process.
+func StartPostgresWith(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
+	t.Helper()
 	req := testcontainers.ContainerRequest{
 		Image:        PostgresImage(),
 		Env:          map[string]string{"POSTGRES_PASSWORD": "secret", "POSTGRES_DB": "testdb"},
@@ -132,10 +140,13 @@ func StartPostgres(t *testing.T, ctx context.Context) (dsn string, stop func()) 
 		),
 	}
 
-	pgContainer, err := testcontainers.GenericContainer(ctx, testcontainers.GenericContainerRequest{
-		ContainerRequest: req,
-		Started:          true,
-	})
+	request := testcontainers.GenericContainerRequest{ContainerRequest: req, Started: true}
+	for _, opt := range opts {
+		if err := opt.Customize(&request); err != nil {
+			t.Fatal(err)
+		}
+	}
+	pgContainer, err := testcontainers.GenericContainer(ctx, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,12 +199,19 @@ func SetupPostgresTestDBWithSchema(t *testing.T, ctx context.Context, schema str
 // through an opener, starts it with this.
 func StartMySQL(t *testing.T, ctx context.Context) (dsn string, stop func()) {
 	t.Helper()
-	mysqlContainer, err := mysql.Run(ctx,
-		MySQLImage(),
+	return StartMySQLWith(t, ctx)
+}
+
+// StartMySQLWith starts the container of StartMySQL with opts applied to its
+// request, such as a network that it joins under a name. The DSN it returns
+// is the one for the test's own process.
+func StartMySQLWith(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
+	t.Helper()
+	mysqlContainer, err := mysql.Run(ctx, MySQLImage(), append([]testcontainers.ContainerCustomizer{
 		mysql.WithDatabase("testdb"),
 		mysql.WithUsername("root"),
 		mysql.WithPassword("secret"),
-	)
+	}, opts...)...)
 	if err != nil {
 		t.Fatal(err)
 	}

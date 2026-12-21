@@ -25,11 +25,12 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/plugins` | the plugins, booted by `engine.Boot` over SQLite | nothing |
 | `tests/engine` | the `Instance` that `engine.Boot` returns: what `Close` stops and waits for, and how a `Boot` that fails stops what it started | nothing |
 | `tests/service` | the standalone service's program, run as a process with a configuration file | Docker: PostgreSQL and MySQL containers |
+| `tests/image` | the image of the standalone service, built from `service/Dockerfile`, run as a container with a mounted file and mounted secrets | Docker: the image, and PostgreSQL and MySQL containers on one network |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
 
 Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
 
-The container suites start the oldest release of each database that Behemoth supports ([`docs/api/supported-databases.md`](../../api/supported-databases.md)). A `BEHEMOTH_TEST_*_IMAGE` variable names another image.
+The container suites start the oldest release of each database that Behemoth supports ([`docs/api/supported-databases.md`](../../api/supported-databases.md)). A `BEHEMOTH_TEST_*_IMAGE` variable names another image. `tests/image` builds the image of the service with the `docker` command, unless `BEHEMOTH_TEST_SERVICE_IMAGE` names one that is built already.
 
 ---
 
@@ -40,8 +41,9 @@ The container suites start the oldest release of each database that Behemoth sup
 | Job | Runs | On |
 |---|---|---|
 | `test-modules` | every module except `tests/` | the two supported Go releases |
-| `test-integration` | `tests/`, in three groups: `store`, `storage`, and every other package | two pairings of releases, below |
-| `coverage` | merges the profiles and checks the targets | after both |
+| `test-integration` | `tests/`, in three groups: `store`, `storage`, and every other package but `tests/image` | two pairings of releases, below |
+| `test-image` | builds the image with the layers of the last run from GitHub's cache, then runs `tests/image` on it | the newest Go release, and the oldest supported databases |
+| `coverage` | merges the profiles and checks the targets | after `test-modules` and `test-integration` |
 | `test-suite` | succeeds when every job above did | the check a branch ruleset requires |
 
 ### Two pairings of releases

@@ -25,7 +25,7 @@ The code lives in:
 - `service/Dockerfile`: the image, built from the repository root, with `Dockerfile.dockerignore` next to it
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image. Its test, the examples for Docker Compose and Kubernetes, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. The examples for Docker Compose and Kubernetes, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -402,6 +402,12 @@ An override that isn't valid YAML is reported without its value, and without the
 - The tags float: `golang:1.26-bookworm` builds with the newest patch release of Go 1.26, so a build picks up a security fix of the standard library without a change here. Pinning a digest would make the build reproducible, and every fix would then wait for a pull request from Dependabot. Its `docker` entry proposes the next minor release of Go.
 - `Dockerfile.dockerignore` leaves out the modules the binary doesn't import, the docs, and the tests, so an edit there doesn't rebuild the image. `plugins/adapters/nethttp` is a package of the root module, and stays in.
 - The image holds `LICENSE.txt`, and none of the licenses of the dependencies: L91 in `docs/ongoing.md`.
+
+### The image test mounts the files with the group of the test's user
+
+**Context:** `tests/image` mounts the file and the secrets from a temporary directory. A bind mount keeps the files' owner from the host, the test's user, and the image runs as 65532. `secretsource` refuses a secret that other users can read, so mode 0444 isn't an option.
+
+**Decision:** the files have mode 0440 and the directory of the master secret 0750, and the container gets the group of the test's process with `GroupAdd`. User 65532 then reads the files through the group, as with `fsGroup` on Kubernetes, and the image keeps its user. Running the container as the test's user would work too, and would leave the image's `USER` untested. Without the group, the test fails at the first start, on `config.yaml`.
 
 ### The openers are an argument of `Main`
 

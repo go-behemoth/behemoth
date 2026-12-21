@@ -3,7 +3,7 @@
 #
 # The root module, each storage, router and telemetry adapter, the examples
 # and tests/ each have a go.mod of their own, so `go test ./...` at the root
-# covers the root module only. This workflow has five jobs:
+# covers the root module only. This workflow has six jobs:
 #
 #   modules           finds every go.mod outside tests/, so that a module
 #                     added later is tested without a change here.
@@ -15,6 +15,9 @@
 #                     the oldest supported releases of Go and of each
 #                     database, and once on the newest. The slow container
 #                     suites run on runners of their own.
+#   test-image        builds the image of behemothd from service/Dockerfile,
+#                     and runs tests/image, which starts it next to
+#                     PostgreSQL and MySQL as a platform would.
 #   coverage          merges the coverage profiles of the test jobs that ran
 #                     on the newest Go release, and checks each published
 #                     package against its target in
@@ -132,7 +135,7 @@ jobs:
       matrix:
         # store and storage start the database containers. "other" is every
         # other package of tests/, found with go list, so a package added
-        # later runs there.
+        # later runs there. tests/image runs in the job test-image.
         group: [ store, storage, other ]
         # Each supported release runs once. oldest pairs the oldest supported
         # Go release with the oldest supported release of each database,
@@ -191,7 +194,7 @@ jobs:
         case "${{ matrix.group }}" in
           store)   packages="./store/..." ;;
           storage) packages="./storage/..." ;;
-          other)   packages=$(go list ./... | grep -v -E '/tests/(store|storage)(/|$)') ;;
+          other)   packages=$(go list ./... | grep -v -E '/tests/(store|storage|image)(/|$)') ;;
         esac
         "$GITHUB_WORKSPACE/scripts/coverage.sh" test . "$RUNNER_TEMP/coverage.out" $packages
 
@@ -203,6 +206,46 @@ jobs:
         path: ${{ runner.temp }}/coverage.out
         if-no-files-found: error
         retention-days: 7
+
+  test-image:
+    name: Image
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # The image that the build below loads into Docker. tests/image runs it
+      # in place of building one of its own.
+      BEHEMOTH_TEST_SERVICE_IMAGE: behemothd:test
+    steps:
+    - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+    - name: Set up Docker Buildx
+      uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+    # GitHub's cache keeps the layers between runs. The layer of the module
+    # downloads changes only with a go.mod or a go.sum, so a run usually
+    # only compiles.
+    - name: Build the image
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: .
+        file: service/Dockerfile
+        tags: behemothd:test
+        load: true
+        cache-from: type=gha,scope=behemothd
+        cache-to: type=gha,scope=behemothd,mode=max
+
+    - name: Set up Go
+      uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      with:
+        go-version: 1.27.x
+        check-latest: true
+        cache-dependency-path: "**/go.sum"
+
+    # The databases are the oldest supported releases, which tests/testutils
+    # starts when no variable names another image.
+    - name: Test
+      working-directory: tests
+      run: go test -count=1 ./image/...
 
   coverage:
     name: Coverage
@@ -268,7 +311,7 @@ jobs:
 
   test-suite:
     name: Behemoth Test Suite
-    needs: [ modules, test-modules, test-integration, coverage ]
+    needs: [ modules, test-modules, test-integration, test-image, coverage ]
     # always(): when a needed job fails, a job that only lists it in needs is
     # skipped, and GitHub counts a skipped required check as passed.
     if: always()
