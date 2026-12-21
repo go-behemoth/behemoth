@@ -14,12 +14,14 @@ The code lives in:
 - `service/serve.go`: `serve`, the command that runs the service, and `serveUntil`, which serves and then stops in order
 - `service/probes.go`: `/healthz` and `/readyz`, which a container's platform checks
 - `service/bodylimit.go`: `limitBodies`, the limit on a request's body in front of the mux
+- `service/cors.go`: `cors`, the answers to CORS in front of the limit, and `routeMethods`, the driver that keeps the methods of the routes
+- `service/refuse.go`: `refuse`, which writes an error before the mux, for the limit and CORS
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no CORS or TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -66,8 +68,9 @@ serve
   prepare             the same as config validate
   net.Listen          server.address
   probes.register     GET /healthz and GET /readyz on a ServeMux
-  start               the routes on the same mux, through the nethttp adapter
-  limitBodies         in front of the mux: server.max_body_bytes
+  start               the routes on the same mux, through the nethttp adapter, whose methods routeMethods keeps
+  cors                in front of everything: router.trusted_origins
+  limitBodies         between cors and the mux: server.max_body_bytes
   serveUntil
     http.Server.Serve   with the timeouts of the server section
     once ctx ends:
@@ -83,6 +86,10 @@ The probes are on the mux before `start` mounts the routes. The mux panics on a 
 `/readyz` calls `Instance.Ready` with a deadline of 800 milliseconds, under the one second that Kubernetes gives a probe by default. The answer has no reason, since the error can hold the text of a database error. The log has it, once when the answer turns to 503 and once when it turns back: during an outage, a probe every few seconds would otherwise add a line every few seconds. An atomic flag holds the last answer. Once a stop has begun, `/readyz` answers 503 without a check.
 
 `limitBodies` answers 413 to a request whose `Content-Length` is over `server.max_body_bytes`, before the mux, and doesn't read its body. The answer is in the shape of every error, with `errs.CodeRequestTooLarge`, and carries a request ID as the router's answers do: the request's own when `telemetry.ValidRequestID` accepts it, else a new one, in `router.request_id_header`. The router logs a rejection at Debug, and so does `limitBodies`. Every other body goes through `http.MaxBytesReader`. A body sent in chunks has no `Content-Length`, so the limit only cuts it off: the route's decoder fails there, and the route answers 400 (L89).
+
+`cors` comes before the limit, so that a script on a trusted origin can read a 413. It trusts what `Instance.Auth.Origins` trusts, the validator that `Boot` built from `router.trusted_origins` for the origin check and the redirects, so CORS parses nothing of its own after the start. A preflight lists the methods of the routes that `Boot` mounted, which `routeMethods` collected on their way to the nethttp driver, so a route with a new method needs no change here.
+
+The answers to a trusted origin echo its `Origin` as the browser sent it, since the browser compares the two byte for byte. They allow credentials under the deliveries that read a cookie (`Carrier.WithDefaults().Delivery.ReadsCookie()`), the ones the origin check is installed for. Every answer gets `Vary: Origin`, also the answers to a request without `Origin`: the key set's answer is public for five minutes, and a shared cache could otherwise give one origin's answer to another. A preflight from another origin gets 403 with `untrusted_origin` through `refuse`, as the 413 does, and a line at Debug that quotes the first 256 bytes of its `Origin`.
 
 `Main` cancels the context on `SIGTERM`. `serveUntil` then turns keep-alives off, which closes the idle connections at once and each of the others after its next response. `/readyz` fails, and the listener takes connections for `server.shutdown_delay`. A load balancer that sends a request in that time still gets an answer. The stop then gets a context of its own, with `server.shutdown_timeout` for the rest of its steps, and keeps the values of the first. When the requests in progress outlast it, `Shutdown` gives up, `Server.Close` cuts their connections, and `running.close` runs with a context that has ended: the instance names what didn't finish, and the database is closed all the same. A handler that is still running can then fail on the closed database. The process exits right after, with code 1.
 
@@ -236,6 +243,35 @@ An override that isn't valid YAML is reported without its value, and without the
 - *413 for a `Content-Length` over the limit, and the cut-off alone for a body in chunks.* A client that sends a large body in chunks gets 400, with the code of a body that isn't JSON.
 
 **Decision:** the third, as *Running it* in step 4 of the standalone service in `docs/plans.md` accepts. A client that builds a JSON body in memory, as a browser's `fetch` does, sends its `Content-Length`. L89 in `docs/ongoing.md` records the shared decoder.
+
+### CORS trusts the origins of the origin check
+
+**Context:** A front end on another origin needs CORS answers, and the origin check already has a list of the origins it accepts state-changing requests from.
+
+**Options considered:**
+
+- *A key of its own, such as `server.cors_origins`.* An origin could be allowed to read without being trusted to write, or the reverse. Under a cookie delivery, a front end that can't do both doesn't work, and the two lists can drift.
+- *`router.trusted_origins`.* One list for the origin check, the redirects, and CORS.
+
+**Decision:** `router.trusted_origins`, with no new key, as step 4 of the standalone service in `docs/plans.md` planned.
+
+### A preflight's answer is kept for two hours
+
+**Context:** Every route takes a JSON body, so each cross-origin call needs a preflight unless the browser kept an earlier answer. Without `Access-Control-Max-Age`, a browser keeps one for 5 seconds.
+
+**Decision:** `Access-Control-Max-Age: 7200`, the most that Chrome keeps an answer, with no key. Decided by the user on 2026-12-21. A long time costs little: the browser checks `Access-Control-Allow-Origin` again on the answer to the request itself, so an origin removed from the list can't read anything once the service restarts.
+
+### A preflight from another origin gets 403
+
+**Context:** An answer without CORS headers already makes the browser give up. The status is what a person sees in the browser's tools.
+
+**Options considered:**
+
+- *204 without CORS headers.* It reads as a success.
+- *The mux's answer.* `ServeMux` answers 405 to an `OPTIONS`, which points at the method and not at the origin.
+- *403 with `untrusted_origin`.* The answer of the origin check for the same origin.
+
+**Decision:** 403 with `untrusted_origin`. Decided by the user on 2026-12-21.
 
 ### The openers are an argument of `Main`
 

@@ -214,12 +214,16 @@ func serve(t *testing.T, dialect dialect, dsn string) {
 	p := d.start("serve")
 	address := p.waitFor("serving")["address"].(string)
 	base := "http://" + address + "/api/auth"
-	// send sends a request with client, and returns the answer, its body read.
-	send := func(client *http.Client, method, url, body string) *http.Response {
+	// send sends a request with client and the headers in header, and
+	// returns the answer, its body read.
+	send := func(client *http.Client, method, url, body string, header ...string) *http.Response {
 		t.Helper()
 		request, err := http.NewRequestWithContext(t.Context(), method, url, strings.NewReader(body))
 		require.NoError(t, err)
 		request.Header.Set("Content-Type", "application/json")
+		for i := 0; i+1 < len(header); i += 2 {
+			request.Header.Set(header[i], header[i+1])
+		}
 		response, err := client.Do(request)
 		require.NoError(t, err)
 		_, _ = io.Copy(io.Discard, response.Body)
@@ -239,6 +243,21 @@ func serve(t *testing.T, dialect dialect, dsn string) {
 	const credentials = `{"email": "ada@example.com", "password": "correct horse battery staple"}`
 	assert.Equal(t, http.StatusCreated, post("/sign-up/email", credentials))
 	assert.Equal(t, http.StatusOK, post("/sign-in/email", credentials))
+
+	// A front end on the trusted origin signs in as a browser does: a
+	// preflight, then the request, whose answer sets the session cookie.
+	const app = "https://app.example.com"
+	allowed := send(http.DefaultClient, http.MethodOptions, base+"/sign-in/email", "",
+		"Origin", app, "Access-Control-Request-Method", "POST", "Access-Control-Request-Headers", "content-type")
+	assert.Equal(t, http.StatusNoContent, allowed.StatusCode)
+	assert.Equal(t, app, allowed.Header.Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "true", allowed.Header.Get("Access-Control-Allow-Credentials"))
+	assert.Contains(t, allowed.Header.Get("Access-Control-Allow-Methods"), "POST")
+	signedIn := send(http.DefaultClient, http.MethodPost, base+"/sign-in/email", credentials, "Origin", app)
+	assert.Equal(t, http.StatusOK, signedIn.StatusCode)
+	assert.Equal(t, app, signedIn.Header.Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "true", signedIn.Header.Get("Access-Control-Allow-Credentials"))
+	assert.NotEmpty(t, signedIn.Cookies(), "the sign-in set no cookie")
 
 	// The mail of a magic link is sent in the background. The receiver holds
 	// it until the end.

@@ -112,7 +112,7 @@ func (d deployment) configure(migration, plugins string, more ...string) {
 		"version: 1",
 		"secrets: {dir: " + d.dir + "/nowhere}",
 		"database: {adapter: " + d.adapter + ", dsn: {file: " + d.dir + "/dsn}}",
-		"router: {base_url: https://auth.example.com}",
+		"router: {base_url: https://auth.example.com, trusted_origins: [https://app.example.com]}",
 		"migration: " + migration,
 		"plugins: " + plugins,
 	}, more...), "\n")), 0o600))

@@ -2,7 +2,6 @@ package service
 
 import (
 	"fmt"
-	"io"
 	"net/http"
 
 	"github.com/go-behemoth/behemoth"
@@ -25,26 +24,17 @@ const bodyTooLarge = `{"error":"request body too large","code":"` + errs.CodeReq
 //     can only be stopped there: the route's decoder fails, and the route
 //     answers 400 with request_validation_error.
 //
-// The 413 carries a request ID in requestIDHeader, as the router's answers
-// do: the request's own when it is usable, else a new one. logger receives a
-// line at Debug, the level at which the router logs a rejection.
+// The 413 carries a request ID in requestIDHeader (refuse). logger receives
+// a line at Debug, the level at which the router logs a rejection.
 func limitBodies(next http.Handler, max int64, requestIDHeader string, logger telemetry.Logger) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.ContentLength > max {
-			id := r.Header.Get(requestIDHeader)
-			if !telemetry.ValidRequestID(id) {
-				id = telemetry.NewRequestID()
-			}
+			id := refuse(w, r, requestIDHeader, http.StatusRequestEntityTooLarge, bodyTooLarge)
 			logger.Debug(telemetry.ContextWithRequestID(r.Context(), id), "request rejected", behemoth.M{
 				telemetry.FieldMethod: r.Method,
 				telemetry.FieldStatus: http.StatusRequestEntityTooLarge,
 				telemetry.FieldError:  fmt.Sprintf("the body has %d bytes, over server.max_body_bytes (%d)", r.ContentLength, max),
 			})
-			header := w.Header()
-			header.Set(requestIDHeader, id)
-			header.Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusRequestEntityTooLarge)
-			_, _ = io.WriteString(w, bodyTooLarge)
 			return
 		}
 		r.Body = http.MaxBytesReader(w, r.Body, max)

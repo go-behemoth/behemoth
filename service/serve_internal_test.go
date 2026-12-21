@@ -262,6 +262,48 @@ func TestServeLimitsTheBody(t *testing.T) {
 	assert.Equal(t, "request_validation_error", answer["code"])
 }
 
+// A front end on a trusted origin can call the service: its preflight lists
+// the methods of the mounted routes, and it can read the answer of the body
+// limit, which comes after CORS.
+func TestServeAnswersCORS(t *testing.T) {
+	db := &testDatabase{events: &events{}}
+	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{
+		"server": "{address: '127.0.0.1:0', max_body_bytes: 64}",
+		"router": "{base_url: https://auth.example.com, trusted_origins: ['" + trustedOrigin + "']}",
+	}), db)
+	base := "http://" + cmd.address(t)
+	send := func(method, path string, header http.Header, body string) *http.Response {
+		t.Helper()
+		request, err := http.NewRequestWithContext(t.Context(), method, base+path, strings.NewReader(body))
+		require.NoError(t, err)
+		request.Header = header
+		response, err := http.DefaultClient.Do(request)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, response.Body)
+		require.NoError(t, response.Body.Close())
+		return response
+	}
+
+	answer := send(http.MethodOptions, "/api/auth/sign-in/email", preflight(trustedOrigin), "")
+	assert.Equal(t, http.StatusNoContent, answer.StatusCode)
+	assert.Equal(t, trustedOrigin, answer.Header.Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "POST", answer.Header.Get("Access-Control-Allow-Methods"), "the plugin's routes are POST")
+	assert.Equal(t, "true", answer.Header.Get("Access-Control-Allow-Credentials"), "the default delivery is the cookie")
+
+	answer = send(http.MethodPost, "/api/auth/sign-in/email", http.Header{"Origin": {trustedOrigin}}, strings.Repeat("a", 65))
+	assert.Equal(t, http.StatusRequestEntityTooLarge, answer.StatusCode)
+	assert.Equal(t, trustedOrigin, answer.Header.Get("Access-Control-Allow-Origin"))
+	assert.Equal(t, "Set-Auth-Token, Retry-After, X-Request-ID", answer.Header.Get("Access-Control-Expose-Headers"))
+
+	answer = send(http.MethodOptions, "/api/auth/sign-in/email", preflight("https://evil.example.com"), "")
+	assert.Equal(t, http.StatusForbidden, answer.StatusCode)
+	assert.Empty(t, answer.Header.Get("Access-Control-Allow-Origin"))
+
+	answer = send(http.MethodGet, pathHealthz, http.Header{}, "")
+	assert.Equal(t, http.StatusOK, answer.StatusCode)
+	assert.Equal(t, "Origin", answer.Header.Get("Vary"))
+}
+
 // A route at the path of a probe makes the start fail, and the log names it.
 // With external tokens on, the key set is at jwt.jwks_path, which the file
 // sets.

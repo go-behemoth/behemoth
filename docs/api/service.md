@@ -2,7 +2,7 @@
 
 Package `service` sets Behemoth up from one configuration file, without Go code of your own. `behemothd` is its program. It includes every Behemoth plugin, and the PostgreSQL and MySQL adapters.
 
-**Experimental:** the file's keys can still change. `behemothd serve` doesn't answer CORS preflight requests or serve TLS yet.
+**Experimental:** the file's keys can still change. `behemothd serve` doesn't serve TLS yet.
 
 ## Write the file
 
@@ -248,6 +248,27 @@ The answer carries a request ID in the header that `router.request_id_header` na
 A body sent without a `Content-Length`, in chunks, is cut off at the limit. The route can't read it as JSON then, and answers `400` with `request_validation_error`.
 
 The default of 1 MiB is far above the size of the JSON bodies that Behemoth's routes take.
+
+### Let a front end on another origin call the service
+
+A front end on another origin than the service, such as `https://app.example.com` for a service at `https://auth.example.com`, makes cross-origin requests. They carry a JSON body, so the browser sends each one only after the service has answered its CORS preflight, and lets the front end read an answer only when it has CORS headers. List the front end's origin in `router.trusted_origins`:
+
+```yaml
+router:
+  base_url: https://auth.example.com
+  trusted_origins: [https://app.example.com]
+```
+
+The origin check accepts the state-changing requests of the same origins, so the two checks agree. A front end on the service's own origin, behind one proxy, needs none of this.
+
+- A preflight from a trusted origin gets `204`, with the methods of the routes, the request headers `Content-Type`, `Authorization` and the request ID header, and `Access-Control-Max-Age: 7200`. A browser keeps the answer for up to two hours.
+- The answers to a trusted origin have `Access-Control-Allow-Origin` with that origin, and expose `Set-Auth-Token`, `Retry-After` and the request ID header to its scripts.
+- Under the `cookie` and `both` deliveries, the answers allow credentials. Call the service with `credentials: "include"`, so that the browser sends the session cookie and keeps the one that a sign-in sets. Under `header` and `body`, they don't: leave `credentials` out, and send the token as a bearer token.
+- A preflight from an origin that isn't listed gets `403` with `{"error": "request from an untrusted origin", "code": "untrusted_origin"}`, and the browser doesn't send the request.
+- Every answer has `Vary: Origin`, so that a cache in between keeps one answer for each origin.
+- An origin matches exactly: its scheme, its host, and its port when it isn't the scheme's own. `https://app.example.com` doesn't cover `https://www.app.example.com`, and there are no wildcards.
+
+The session cookie's `SameSite` decides whether the browser sends the cookie at all. `app.example.com` and `auth.example.com` are on the same site, so the default, `lax`, works. A front end on another site, such as `https://app.example.org`, needs `router.carrier.cookie_same_site: none`, and a browser that blocks third-party cookies drops the cookie even then. Use the `header` delivery for such a front end.
 
 ### Check the health
 

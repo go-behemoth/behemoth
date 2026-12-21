@@ -43,8 +43,8 @@ const (
 //  2. It takes the port, so that a port in use fails the start before the
 //     database is opened.
 //  3. It starts the service (start) with the routes on a mux of its own,
-//     which has the probes already. The limit on a request's body is in
-//     front of the mux.
+//     which has the probes already. In front of the mux are the answers to
+//     CORS, then the limit on a request's body.
 //  4. It serves until ctx ends, and then stops (serveUntil).
 func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	name := program + " serve"
@@ -89,7 +89,8 @@ func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer
 	mux := http.NewServeMux()
 	health := &probes{logger: logger}
 	health.register(mux)
-	svc, err := start(ctx, cfg, app, openers, nethttp.New(mux), tel)
+	driver := &routeMethods{FrameworkDriver: nethttp.New(mux)}
+	svc, err := start(ctx, cfg, app, openers, driver, tel)
 	if err != nil {
 		_ = listener.Close() // nothing has used it
 		logger.Error(ctx, "the service can't start", behemoth.M{telemetry.FieldError: err.Error()})
@@ -102,7 +103,10 @@ func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer
 	if requestIDHeader == "" {
 		requestIDHeader = telemetry.DefaultRequestIDHeader
 	}
-	routes := limitBodies(mux, cfg.Server.MaxBodyBytes, requestIDHeader, logger)
+	// CORS comes first, so that a script on a trusted origin can read the
+	// answer of the limit.
+	routes := newCORS(limitBodies(mux, cfg.Server.MaxBodyBytes, requestIDHeader, logger),
+		svc.instance.Auth.Origins, cfg.Router, requestIDHeader, driver.methods, logger)
 
 	logger.Info(ctx, logServing, behemoth.M{"address": listener.Addr().String()})
 	server := cfg.Server.httpServer(routes, errorLog)
