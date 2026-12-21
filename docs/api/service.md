@@ -4,6 +4,23 @@ Package `service` sets Behemoth up from one configuration file, without Go code 
 
 **Experimental:** the file's keys can still change.
 
+## Build the image
+
+The image isn't published yet. Build it from a clone of the repository, at its root:
+
+```bash
+docker build -f service/Dockerfile -t behemothd .
+```
+
+It holds `behemothd` alone, as a static binary on a distroless base, which has no shell. The image is about 27 MB. It runs as user 65532, and `serve` on port 8080 is its default command. A command that reads the configuration file looks for it at `/etc/behemoth/config.yaml`, unless `-config` names another. The commands on this page run in the image as they do on a machine:
+
+```bash
+docker run --rm behemothd secret generate
+docker run --rm -v "$PWD/config.yaml:/etc/behemoth/config.yaml:ro" behemothd config validate
+```
+
+The build compiles for the platform it is asked for, so `docker buildx build --platform linux/arm64` gives an arm64 image without emulation.
+
 ## Write the file
 
 The file is one YAML document. JSON works too. This one runs email and password sign-in with magic links, on PostgreSQL:

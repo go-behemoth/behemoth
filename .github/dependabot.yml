@@ -32,6 +32,24 @@ updates:
     commit-message:
       prefix: "build(deps)"
 
+  # The base images of the Dockerfiles: the Go release that builds each
+  # image, and the image it runs on. The list names each directory with a
+  # Dockerfile, since quickstart has none.
+  - package-ecosystem: docker
+    directories:
+      - "/service"
+      - "/examples/cli"
+      - "/examples/init"
+    target-branch: dev
+    schedule:
+      interval: weekly
+    groups:
+      docker-images:
+        patterns: [ "*" ]
+        update-types: [ minor, patch ]
+    commit-message:
+      prefix: "build(deps)"
+
   - package-ecosystem: github-actions
     directory: "/"
     target-branch: dev

@@ -22,9 +22,10 @@ The code lives in:
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
+- `service/Dockerfile`: the image, built from the repository root, with `Dockerfile.dockerignore` next to it
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The image and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image. Its test, the examples for Docker Compose and Kubernetes, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -388,6 +389,19 @@ An override that isn't valid YAML is reported without its value, and without the
 **Context:** Without a provider, the router starts no span, and `WithTraceIDs` finds none.
 
 **Decision:** `continueTrace` runs whatever the variables say, chosen by the user on 2026-12-21. The context then holds the caller's span context, and `WithTraceIDs` writes the caller's trace ID and span ID on the request's lines. An operator who traces the gateway and not the service can still find the service's lines from a trace. A client chooses the IDs, as it can choose the request ID, so they help to find lines, and no check should trust them. The propagator accepts only IDs in hex of the right length, so a header can't put other text in the log.
+
+### The image is a static binary on distroless
+
+**Context:** The image is what most operators run. It needs the CA certificates for the outbound calls over HTTPS, and a user that isn't root. `service/go.mod` replaces the root module and three adapters with paths in the repository, so the build needs the repository as its context.
+
+**Decision:**
+
+- The build stage runs on the builder's platform and compiles with `GOOS` and `GOARCH` set to the image's. An arm64 image then builds in seconds, without QEMU. Both drivers are pure Go, so the binary is static with `CGO_ENABLED=0`.
+- The final stage is `gcr.io/distroless/static-debian12:nonroot`, as in `examples/init`. It has the certificates, the time zones, and the user 65532, and no shell or package manager. `USER 65532:65532` is numeric, so Kubernetes can check `runAsNonRoot` without reading `/etc/passwd`.
+- The image has no `HEALTHCHECK`. Docker runs one as a command inside the container, which has no shell and no HTTP client, and Kubernetes ignores it. Kubernetes probes `/healthz` and `/readyz` over HTTP.
+- The tags float: `golang:1.26-bookworm` builds with the newest patch release of Go 1.26, so a build picks up a security fix of the standard library without a change here. Pinning a digest would make the build reproducible, and every fix would then wait for a pull request from Dependabot. Its `docker` entry proposes the next minor release of Go.
+- `Dockerfile.dockerignore` leaves out the modules the binary doesn't import, the docs, and the tests, so an edit there doesn't rebuild the image. `plugins/adapters/nethttp` is a package of the root module, and stays in.
+- The image holds `LICENSE.txt`, and none of the licenses of the dependencies: L91 in `docs/ongoing.md`.
 
 ### The openers are an argument of `Main`
 
