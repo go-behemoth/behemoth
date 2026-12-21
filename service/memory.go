@@ -189,13 +189,19 @@ func memoryLimit(root fs.FS) (int64, error) {
 }
 
 // setsVariable reports whether environ, in the form of os.Environ, gives the
-// variable name a value. An empty value counts as unset, and the first entry
-// of a name counts, as for the Go runtime.
+// variable name a value. An empty value counts as unset.
 func setsVariable(environ []string, name string) bool {
+	return variable(environ, name) != ""
+}
+
+// variable returns the value of the variable name in environ, in the form of
+// os.Environ, or "" when environ doesn't set it. The first entry of a name
+// counts, as for the Go runtime.
+func variable(environ []string, name string) string {
 	for _, entry := range environ {
 		if value, ok := strings.CutPrefix(entry, name+"="); ok {
-			return value != ""
+			return value
 		}
 	}
-	return false
+	return ""
 }

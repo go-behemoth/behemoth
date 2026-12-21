@@ -21,6 +21,9 @@ import (
 type running struct {
 	instance *engine.Instance
 	database *database.Opened
+	// flush, when set, sends the traces and metrics that are left. close
+	// calls it once the instance has stopped, before the database closes.
+	flush func(context.Context)
 }
 
 // start opens the database of a configuration file and boots the service on
@@ -54,13 +57,17 @@ func start(ctx context.Context, cfg *Config, app *engine.PreparedApp, openers []
 	return &running{instance: instance, database: opened}, nil
 }
 
-// close stops the service and then closes its database. A purge that is
-// running, or a rotation of the master secret that is being recorded, uses the
-// database until the instance has stopped. close waits for them and for the
-// queued messages until ctx is done, and closes the database in any case. The
-// caller stops the HTTP server first.
+// close stops the service, runs flush when it is set, and then closes the
+// database. A purge that is running, or a rotation of the master secret that
+// is being recorded, uses the database until the instance has stopped. close
+// waits for them and for the queued messages until ctx is done, and closes
+// the database in any case. The caller stops the HTTP server first.
 func (r *running) close(ctx context.Context) error {
-	return errors.Join(r.instance.Close(ctx), closeDatabase(r.database))
+	err := r.instance.Close(ctx)
+	if r.flush != nil {
+		r.flush(ctx)
+	}
+	return errors.Join(err, closeDatabase(r.database))
 }
 
 func closeDatabase(opened *database.Opened) error {

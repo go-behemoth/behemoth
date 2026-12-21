@@ -18,12 +18,13 @@ The code lives in:
 - `service/refuse.go`: `refuse`, which writes an error before the mux, for the limit and CORS
 - `service/tls.go`: `certificates`, which serves the pair of `server.tls` and reads its files again
 - `service/memory.go`: `fitMemory`, which sizes the password hashes and Go's memory limit to the container's memory limit
+- `service/otel.go`: `planExport`, which reads the variables of OpenTelemetry, and `startExporting`, which sends the traces and metrics over OTLP
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The traces and metrics, the image, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). The listener's continuation of a caller's trace, the image, and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -57,7 +58,7 @@ start
 
 `start` takes the HTTP driver and the telemetry from its caller. Without a driver, it only checks: it sets `BootConfig.CheckOnly`, so `Boot` builds and checks the routes, writes nothing, and starts nothing. A step that fails closes the database before `start` returns, and a `Boot` that fails stops what it started itself.
 
-`running.close` closes the instance and then the database. A purge that is running, or a rotation of the master secret that is being recorded, uses the database until the instance has stopped. The instance also sends the messages that are still queued. When its context ends first, it closes the database all the same and reports what didn't finish. Stopping the HTTP server before it is up to the caller.
+`running.close` closes the instance, runs `flush` when `serve` set it, and then closes the database. A purge that is running, or a rotation of the master secret that is being recorded, uses the database until the instance has stopped. The instance also sends the messages that are still queued. When its context ends first, it closes the database all the same and reports what didn't finish. Stopping the HTTP server before it is up to the caller.
 
 `Config.bootConfig` copies the sections into `engine.BootConfig`. `TestBootConfigHasEverySetting` loads a file that sets every key, and fails for a field of `BootConfig` that stays zero.
 
@@ -69,8 +70,10 @@ The tests in the module use an opener without a server behind it, because `start
 serve
   prepare             the same as config validate
   fitMemory           password_limit.max_concurrent and Go's memory limit, from memory.max
+  planExport          the OTEL_* variables, with the problems of prepare
   loadCertificates    server.tls, when the file has it
   net.Listen          server.address
+  startExporting      the providers of the traces and the metrics, when the variables ask for them
   probes.register     GET /healthz and GET /readyz on a ServeMux
   start               the routes on the same mux, through the nethttp adapter, whose methods routeMethods keeps
   cors                in front of everything: router.trusted_origins
@@ -81,7 +84,7 @@ serve
     once ctx ends:
       keep-alives off, /readyz fails, and the server serves for server.shutdown_delay
       Shutdown          no new connection, and the requests in progress finish
-      running.close     the instance, which sends the queued messages, then the database
+      running.close     the instance, which sends the queued messages, then the traces and metrics, then the database
 ```
 
 `serve` loads the certificate and takes the port before `start`, so that a pair that can't be used or a port in use stops the start before the database is opened or `Boot` records a version of the master secret. `config validate -database` loads the certificate too, as a check of the start.
@@ -320,6 +323,53 @@ An override that isn't valid YAML is reported without its value, and without the
 - *Only the documentation.* Every operator would have to compute the bound.
 
 **Decision:** the bound from the memory limit. The running hashes get at most half of the limit, at least one hash and at most `GOMAXPROCS`. The other half is for the rest of the process and the garbage of finished hashes. `serve` also sets Go's memory limit to 90% of the container's, as M32 proposed: at the default `GOGC` the heap grows to twice what is live before a collection, and the hashes alone could reach the container's limit. A value that the file or `GOMEMLIMIT` sets stays, so there is no key to turn this off. Only cgroup v2 is read, since Kubernetes has kept cgroup v1 in maintenance mode since 1.31. A process on cgroup v1 keeps the library's default, and the log line says why.
+
+### Traces and metrics follow the variables of OpenTelemetry
+
+**Context:** The service sends traces and metrics over OTLP. Platforms set OpenTelemetry up with the standard variables (`OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`, and others): the OpenTelemetry Operator injects them, and so do the Helm charts of most backends. The exporters of the Go SDK read them.
+
+**Options considered:**
+
+- *A `telemetry` section in the file.* Its keys would repeat the variables under other names, and an operator who has the variables already would write the settings twice.
+- *The variables, as the exporters read them.* The SDK ignores a value it can't parse, logs it, and goes on with its default: a typo in the protocol sends to the wrong port, and an exporter that it doesn't have sends nothing.
+- *The variables, with a check of those that choose what goes out.* The service checks the exporter, the endpoint, and the protocol of each signal, and refuses a value it can't honor at the start and in `config validate`. The exporters read the rest.
+
+**Decision:** the variables, with a check. A signal goes out only when an endpoint variable is set, or its exporter variable says `otlp`. The specification's default is to send to `localhost:4318`, which in a pod without a collector would add a failed send to the log every few seconds. The check reads the `environ` that `Main` passes, and the SDK reads the process's environment. The two are the same in the program, and the tests set the variables in the process with `t.Setenv`. The guideline lets the composition root read the environment, and `service` is one.
+
+### OTLP over `http/protobuf` and `grpc`
+
+**Context:** `OTEL_EXPORTER_OTLP_PROTOCOL` takes `grpc`, `http/protobuf`, or `http/json`. In SDK v1.47.0, the HTTP exporter of the traces has JSON and that of the metrics doesn't.
+
+**Options considered:**
+
+- *`http/protobuf` alone,* as `examples/init` does. A collector listens on 4318 for it by default.
+- *`http/protobuf` and `grpc`.* Operators often point the variables at port 4317, which is gRPC. The HTTP exporters link gRPC already, since `go.opentelemetry.io/proto/otlp` imports it, so the gRPC exporters add 0.44 MB.
+- *All three.* With `http/json`, the metrics would go out as protobuf, unlike what the variable says.
+
+**Decision:** `http/protobuf`, the default, and `grpc`, chosen by the user on 2026-12-21. `http/json` is refused. With the SDK, the stripped binary grew from 15.4 MB to 24.6 MB, nearly all of it the SDK, protobuf, and gRPC.
+
+### `serve` sets OpenTelemetry's error handler and logger
+
+**Context:** OpenTelemetry reports the problems it meets in the background, such as a failed send, to a global error handler, and its own messages to a global logger. Both write text to standard error by default, which breaks the one stream of JSON lines.
+
+**Decision:** `startExporting` sets both, to the JSON handler of the log, with the component `opentelemetry`. They are package-level state of OpenTelemetry, set by the composition root, and only when a signal is sent: the other commands, and a `serve` that sends nothing, leave them alone. The logger is the logr bridge over slog, which writes a message of verbosity `n` at the slog level `-n`. OpenTelemetry writes its warnings, such as attributes dropped at a limit, at verbosity 1, which would be under Info, so the handler `warnings` raises the level -1 to Warn. Its messages at verbosity 4, such as the settings of a provider, stay at Debug.
+
+### A send that fails doesn't fail the stop
+
+**Context:** The stop sends what the providers still hold, after the instance has closed and before the database does. A collector that is down makes the send fail.
+
+**Options considered:**
+
+- *Join the error to those of the stop.* The exit code would be 1, as when the queued messages weren't sent.
+- *A line at Warn, and the exit code stays.*
+
+**Decision:** a line at Warn. The traces and metrics describe the service's work and are no part of it: a mail that wasn't sent is lost work, and a span that wasn't sent is lost information about it. A collector outage during a rollout would otherwise mark every stopped pod as failed. The provider of the metrics returns its failure to `flush`, which logs `the traces and metrics weren't all sent`. That of the traces reports it to the error handler, which logs `opentelemetry failed`.
+
+### The Go runtime's metrics go out with Behemoth's
+
+**Context:** `serve` sets Go's memory limit from the container's (`fitMemory`). An operator who tunes it needs the heap and the garbage collector over time.
+
+**Decision:** with the metrics, `startExporting` starts OpenTelemetry's runtime instrumentation (`go.opentelemetry.io/contrib/instrumentation/runtime`), chosen by the user on 2026-12-21. It sends `go.memory.used`, `go.memory.limit`, `go.goroutine.count`, and the other metrics of the Go semantic conventions.
 
 ### The openers are an argument of `Main`
 

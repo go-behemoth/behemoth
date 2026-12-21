@@ -347,9 +347,10 @@ readinessProbe:
 1. `/readyz` answers 503. The service closes its idle connections, and each of the others after its next answer, so that a client's next request opens a new connection. It goes on taking requests for `shutdown_delay`.
 2. It stops taking connections, and finishes the requests in progress.
 3. It waits for the mail and SMS messages that are still queued to be sent.
-4. It closes the database.
+4. It sends the traces and metrics that it still holds, when it [sends them](#send-traces-and-metrics).
+5. It closes the database.
 
-Steps 2 to 4 share `shutdown_timeout`, which starts once the delay has ended. When it runs out, the service closes the connections that are left, the messages that are still queued are lost, and the exit code is 1.
+Steps 2 to 5 share `shutdown_timeout`, which starts once the delay has ended. When it runs out, the service closes the connections that are left, the messages that are still queued are lost, and the exit code is 1.
 
 The delay is for a load balancer that sends requests after the stop has begun. A pod that Kubernetes stops leaves its Service's endpoints at once, and the cluster's proxies learn of it a few seconds later, so set `shutdown_delay: 5s` there. A load balancer that checks `/readyz` itself learns of the stop at a later check: make the delay longer than its interval times the number of failed checks it waits for. With no load balancer in front, keep the default of 0.
 
@@ -387,8 +388,51 @@ At the `INFO` level, these lines report the start, the stop, the certificate, an
 | `certificate reload failed` | At the `WARN` level, the files of `server.tls` changed, and the new pair can't be used. The `error` field says why. The service keeps the pair it has. |
 | `stopping` | A signal started the stop. |
 | `stopped` | Every step of the stop finished. The exit code is 0. |
+| `opentelemetry failed` | At the `WARN` level, OpenTelemetry couldn't do something in the background, such as a send of traces or metrics. The `error` field says why. The `component` field is `opentelemetry`. |
+| `the traces and metrics weren't all sent` | At the `WARN` level, the stop couldn't send what was left. The `error` field says why. The exit code doesn't change. |
 
 A problem of the file, a start that failed, and a stop that didn't finish are lines at the `ERROR` level, and the exit code is then 1. A wrong flag goes to standard error, with the exit code 2.
+
+A line written during a request has the request ID, in the `request_id` field. When the service [sends traces](#send-traces-and-metrics), a line written during a request also has the IDs of its trace and its span, in `trace_id` and `span_id`, so a trace viewer can lead to the line and back.
+
+### Send traces and metrics
+
+The service sends its traces and metrics over OTLP, to an OpenTelemetry Collector or to a backend that takes OTLP, such as Jaeger. The standard variables of OpenTelemetry set it up, and the file has no section for it. Set the address of the collector to send both:
+
+```bash
+OTEL_EXPORTER_OTLP_ENDPOINT=http://otel-collector:4318
+```
+
+A signal is sent when one of these is set:
+
+- `OTEL_EXPORTER_OTLP_ENDPOINT`, for both signals
+- `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` or `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, for one signal, such as the traces for Jaeger, which takes no metrics
+- `OTEL_TRACES_EXPORTER=otlp` or `OTEL_METRICS_EXPORTER=otlp`, which sends to the default address, `http://localhost:4318`, such as a collector in the same pod
+
+`OTEL_EXPORTER_OTLP_PROTOCOL` chooses the protocol: `http/protobuf`, the default, usually on port 4318, or `grpc`, usually on port 4317. `OTEL_TRACES_EXPORTER=none` and `OTEL_METRICS_EXPORTER=none` keep a signal from being sent, and `OTEL_SDK_DISABLED=true` keeps both.
+
+The service refuses to start when one of these variables has a value that it can't use, and `config validate` reports it, with the variable's name:
+
+- an exporter other than `otlp` or `none`, such as `prometheus`: to scrape the metrics, send them to a collector that exports them to Prometheus
+- the protocol `http/json`: the metrics can't be sent as JSON, and every OTLP/HTTP receiver takes `http/protobuf`
+- an endpoint that isn't a URL with the scheme `http` or `https`: use `http://` for a collector without TLS, also with `grpc`
+- an `OTEL_SDK_DISABLED` other than `true` or `false`
+
+The service also refuses to start when `OTEL_RESOURCE_ATTRIBUTES` can't be read. `config validate` doesn't check that one.
+
+The exporters of OpenTelemetry read the other variables, such as these:
+
+- `OTEL_EXPORTER_OTLP_HEADERS`: headers for each send, such as the key of a hosted backend. Set it from a Kubernetes Secret, since it holds a credential.
+- `OTEL_EXPORTER_OTLP_CERTIFICATE`: the CA that the collector's certificate is checked with.
+- `OTEL_EXPORTER_OTLP_TIMEOUT` and `OTEL_EXPORTER_OTLP_COMPRESSION`.
+- `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`: which traces are kept. The default keeps every trace.
+- `OTEL_METRIC_EXPORT_INTERVAL`: how often the metrics are sent, every 60 seconds by default.
+
+The traces and metrics name the service `behemothd`. `OTEL_SERVICE_NAME` sets another name, and `OTEL_RESOURCE_ATTRIBUTES` adds attributes, such as `service.version=1.4.0,deployment.environment.name=production`.
+
+[Telemetry](telemetry.md#tracing) lists the spans and the metrics of Behemoth. With the metrics, the service also sends those of the Go runtime, such as `go.memory.used`, `go.memory.limit`, and `go.goroutine.count`.
+
+A send that fails is a line at the `WARN` level, and the service goes on serving. The stop sends what is left within `shutdown_timeout`. The log stays on standard output: the platform's log collector reads it from there.
 
 ## Add a plugin or a database of your own
 

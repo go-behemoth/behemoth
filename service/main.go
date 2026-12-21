@@ -50,10 +50,12 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 //
 //   - "serve" runs the service: it serves the routes of the file's plugins
 //     until SIGTERM or an interrupt, and then stops. Its log goes to
-//     standard output, as JSON lines.
-//   - "config validate" checks a configuration file. With -database, it also
-//     checks whether the service can start with the file's secrets and
-//     database.
+//     standard output, as JSON lines. It sends its traces and metrics over
+//     OTLP when the standard variables of OpenTelemetry, such as
+//     OTEL_EXPORTER_OTLP_ENDPOINT, ask for them.
+//   - "config validate" checks a configuration file, and the variables of
+//     OpenTelemetry that serve reads. With -database, it also checks
+//     whether the service can start with the file's secrets and database.
 //   - "migrate" shows the next migration of the file's database, and applies
 //     it with -confirm.
 //   - "generate" writes the next migration to a folder, for a file that
@@ -132,7 +134,8 @@ func configFlag(flags *flag.FlagSet, path *string) {
 }
 
 // configValidate runs "config validate" with the arguments after it (args).
-// Its other parameters are those of run.
+// It checks the variables of OpenTelemetry in environ too (planExport), as
+// serve does. Its other parameters are those of run.
 func configValidate(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	name := program + " config validate"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -158,7 +161,8 @@ func configValidate(ctx context.Context, args, environ []string, stdout, stderr 
 	}
 
 	cfg, app, err := prepare(path, environ, factories, openers)
-	if err != nil {
+	_, exportProblems := planExport(environ)
+	if err := errors.Join(append([]error{err}, exportProblems...)...); err != nil {
 		fmt.Fprintln(stderr, err)
 		return exitFailure
 	}
