@@ -4,8 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"net"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-behemoth/behemoth/config"
 	"github.com/go-behemoth/behemoth/core"
@@ -116,6 +119,7 @@ func (c *Config) check(openers []database.Opener) []error {
 
 	found = append(found, c.checkDatabase(openers)...)
 	section("migration", c.Migration.Validate())
+	found = append(found, c.checkServer()...)
 	found = append(found, c.checkRouter()...)
 	section("session", c.Session.Validate())
 	jwt := c.JWT.WithDefaults()
@@ -160,6 +164,37 @@ func (c *Config) checkDatabase(openers []database.Opener) []error {
 	}
 	if err := c.Database.Pool.Validate(); err != nil {
 		found = append(found, at("database", err))
+	}
+	return found
+}
+
+// checkServer returns the problems of the server section: an address without
+// a port, and a duration that isn't positive. To net/http, a zero timeout
+// means none, or the value of another timeout, and a stop with no time would
+// drop the requests in progress and the queued messages. Each key has a
+// default, so a 0 is one that somebody wrote, and a service needs none of
+// these meanings.
+func (c *Config) checkServer() []error {
+	var found []error
+	if _, port, err := net.SplitHostPort(c.Server.Address); err != nil {
+		found = append(found, atf("server.address", "want a host and a port, such as :8080 or 127.0.0.1:8080, got %q", c.Server.Address))
+	} else if _, err := strconv.ParseUint(port, 10, 16); err != nil {
+		found = append(found, atf("server.address", "the port %q isn't a number from 0 to 65535", port))
+	}
+	for _, d := range []struct {
+		key   string
+		value time.Duration
+		zero  string // what the duration would mean as 0
+	}{
+		{"read_header_timeout", c.Server.ReadHeaderTimeout, "net/http waits for the headers as long as for the whole request"},
+		{"read_timeout", c.Server.ReadTimeout, "a client has no limit on the time it takes to send a request"},
+		{"write_timeout", c.Server.WriteTimeout, "a response has no deadline"},
+		{"idle_timeout", c.Server.IdleTimeout, "net/http closes an idle connection after read_timeout, sooner than most proxies expect"},
+		{"shutdown_timeout", c.Server.ShutdownTimeout, "a stop would drop the requests in progress and the queued messages"},
+	} {
+		if d.value <= 0 {
+			found = append(found, atf("server."+d.key, "it is %s, and has to be positive: with 0, %s", d.value, d.zero))
+		}
 	}
 	return found
 }

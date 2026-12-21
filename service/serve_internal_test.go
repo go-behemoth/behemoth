@@ -1,0 +1,425 @@
+package service
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/go-behemoth/behemoth/storage/database"
+)
+
+// logBuffer holds what a command that runs in another goroutine writes.
+type logBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *logBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *logBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// lines returns the JSON lines written so far. Every line has to be JSON.
+func (b *logBuffer) lines(t *testing.T) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for line := range strings.Lines(b.String()) {
+		var fields map[string]any
+		require.NoError(t, json.Unmarshal([]byte(line), &fields), "a line that isn't JSON: %s", line)
+		lines = append(lines, fields)
+	}
+	return lines
+}
+
+// messages returns the msg of each line written so far.
+func (b *logBuffer) messages(t *testing.T) []string {
+	t.Helper()
+	var msgs []string
+	for _, line := range b.lines(t) {
+		msgs = append(msgs, line["msg"].(string))
+	}
+	return msgs
+}
+
+// withMessage returns the lines written so far whose msg is msg.
+func (b *logBuffer) withMessage(t *testing.T, msg string) []map[string]any {
+	t.Helper()
+	var found []map[string]any
+	for _, line := range b.lines(t) {
+		if line["msg"] == msg {
+			found = append(found, line)
+		}
+	}
+	return found
+}
+
+// background is a serve command that runs in a goroutine of its own.
+type background struct {
+	signal context.CancelFunc // stands for SIGTERM
+	exit   chan int
+	stdout *logBuffer
+	stderr *logBuffer
+}
+
+// serveInBackground runs the serve command with the configuration file
+// (file) on db. The test's end stops it.
+func serveInBackground(t *testing.T, file string, db *testDatabase) *background {
+	t.Helper()
+	ctx, cancel := context.WithCancel(t.Context())
+	b := &background{signal: cancel, exit: make(chan int, 1), stdout: &logBuffer{}, stderr: &logBuffer{}}
+	args := []string{"-config", writeFile(t, file)}
+	go func() {
+		b.exit <- serve(ctx, args, nil, b.stdout, b.stderr, Factories(), []database.Opener{db.opener()})
+	}()
+	t.Cleanup(cancel)
+	return b
+}
+
+// address waits for the line that says the command serves, and returns the
+// address that it names.
+func (b *background) address(t *testing.T) string {
+	t.Helper()
+	var address string
+	require.Eventually(t, func() bool {
+		if lines := b.stdout.withMessage(t, logServing); len(lines) > 0 {
+			address, _ = lines[0]["address"].(string)
+			return true
+		}
+		return false
+	}, 5*time.Second, 10*time.Millisecond, "no line says that the service serves:\n%s%s", b.stdout, b.stderr)
+	return address
+}
+
+// wait returns the command's exit code.
+func (b *background) wait(t *testing.T) int {
+	t.Helper()
+	select {
+	case code := <-b.exit:
+		return code
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the command didn't end:\n%s", b.stdout)
+		return 0
+	}
+}
+
+// The whole life of a service: it takes a free port, serves the routes of
+// its plugins, and on SIGTERM stops and closes the database.
+func TestServe(t *testing.T) {
+	db := &testDatabase{events: &events{}}
+	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0'}"}), db)
+	url := "http://" + cmd.address(t) + "/api/auth/sign-in/email"
+
+	// The route is mounted, for POST.
+	response, err := http.Get(url)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	assert.Equal(t, http.StatusMethodNotAllowed, response.StatusCode)
+	assert.Equal(t, "POST", response.Header.Get("Allow"))
+	assert.Empty(t, db.events.all())
+
+	cmd.signal()
+	assert.Equal(t, 0, cmd.wait(t), cmd.stdout.String())
+	assert.Equal(t, []string{"database closed"}, db.events.all())
+	_, err = http.Get(url)
+	assert.Error(t, err, "the listener is still open")
+
+	msgs := cmd.stdout.messages(t)
+	assert.Contains(t, msgs, "behemoth booted", "Boot's own lines are in the same log")
+	// The secret watch can log after the line that says the service serves.
+	serving, stopping := slices.Index(msgs, logServing), slices.Index(msgs, logStopping)
+	assert.True(t, 0 <= serving && serving < stopping, "%q", msgs)
+	assert.Equal(t, logStopped, msgs[len(msgs)-1])
+	assert.Equal(t, program, cmd.stdout.withMessage(t, logServing)[0]["component"])
+	assert.Empty(t, cmd.stderr.String())
+}
+
+// Each problem of the file is a line of the log, with the place to correct.
+func TestServeLogsTheProblemsOfTheFile(t *testing.T) {
+	path := writeFile(t, fileWith(map[string]string{"router": "", "server": "{idle_timeout: 0s}"}))
+	stdout, stderr := &logBuffer{}, &logBuffer{}
+	code := serve(t.Context(), []string{"-config", path}, nil, stdout, stderr, Factories(), Openers())
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stderr.String())
+	lines := stdout.lines(t)
+	require.Len(t, lines, 2, stdout.String())
+	for i, want := range []string{path + ": server.idle_timeout: it is 0s", path + ": router.base_url: it is required"} {
+		assert.Equal(t, "the configuration can't be used", lines[i]["msg"])
+		assert.Equal(t, "ERROR", lines[i]["level"])
+		assert.True(t, strings.HasPrefix(lines[i]["error"].(string), want), lines[i]["error"])
+	}
+}
+
+// A port that is taken stops the start before the database is opened.
+func TestServeOnAPortInUse(t *testing.T) {
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer taken.Close()
+
+	db := &testDatabase{events: &events{}}
+	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + taken.Addr().String() + "'}"})
+	stdout := &logBuffer{}
+	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	assert.Equal(t, 1, code)
+	lines := stdout.withMessage(t, "the service can't listen")
+	require.Len(t, lines, 1, stdout.String())
+	assert.Contains(t, lines[0]["error"], "address already in use")
+	assert.Empty(t, db.dsn, "the database was opened")
+}
+
+// A start that fails gives the port back, and closes the database.
+func TestServeWhenTheStartFails(t *testing.T) {
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := free.Addr().String()
+	require.NoError(t, free.Close())
+
+	db := &testDatabase{events: &events{}, lacksTable: "sessions"}
+	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + address + "'}"})
+	stdout := &logBuffer{}
+	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	assert.Equal(t, 1, code)
+	lines := stdout.withMessage(t, "the service can't start")
+	require.Len(t, lines, 1, stdout.String())
+	assert.Contains(t, lines[0]["error"], "the database needs a migration. It lacks: table sessions.")
+	assert.Equal(t, []string{"database closed"}, db.events.all())
+
+	again, err := net.Listen("tcp", address)
+	require.NoError(t, err, "the port is still taken")
+	require.NoError(t, again.Close())
+}
+
+// A stop that fails ends the command with 1, and the log says what failed.
+func TestServeWhenTheStopFails(t *testing.T) {
+	db := &testDatabase{events: &events{}, closeErr: errors.New("the pool is stuck")}
+	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0'}"}), db)
+	cmd.address(t)
+	cmd.signal()
+	assert.Equal(t, 1, cmd.wait(t))
+	lines := cmd.stdout.withMessage(t, "the service didn't stop cleanly")
+	require.Len(t, lines, 1, cmd.stdout.String())
+	assert.Equal(t, "close the database: the pool is stuck", lines[0]["error"])
+	assert.Empty(t, cmd.stdout.withMessage(t, logStopped))
+}
+
+// prepare joins its problems, and a lone error is one problem.
+func TestProblemsOf(t *testing.T) {
+	first, second := errors.New("first"), errors.New("second")
+	assert.Equal(t, []error{first, second}, problemsOf(errors.Join(first, second)))
+	assert.Equal(t, []error{first}, problemsOf(first))
+}
+
+func TestServeUsage(t *testing.T) {
+	code, _, stderr := runWith([]string{"serve", "-h"})
+	assert.Equal(t, 0, code)
+	assert.True(t, strings.HasPrefix(stderr, "Usage: behemothd serve [-config file]\n"), stderr)
+	assert.Contains(t, stderr, `(default "/etc/behemoth/config.yaml")`)
+
+	code, stdout, stderr := runWith([]string{"serve", "config.yaml"})
+	assert.Equal(t, 2, code)
+	assert.Empty(t, stdout)
+	assert.True(t, strings.HasPrefix(stderr, `behemothd serve: unexpected argument "config.yaml"`), stderr)
+
+	code, stdout, stderr = runWith([]string{"serve", "-port", "8080"})
+	assert.Equal(t, 2, code)
+	assert.Empty(t, stdout)
+	assert.True(t, strings.HasPrefix(stderr, "flag provided but not defined: -port"), stderr)
+}
+
+func TestHTTPServerTakesTheSettings(t *testing.T) {
+	settings := Server{ReadHeaderTimeout: 1 * time.Second, ReadTimeout: 2 * time.Second, WriteTimeout: 3 * time.Second, IdleTimeout: 4 * time.Second}
+	errorLog := log.New(&logBuffer{}, "", 0)
+	server := settings.httpServer(http.NotFoundHandler(), errorLog)
+	assert.Equal(t, settings.ReadHeaderTimeout, server.ReadHeaderTimeout)
+	assert.Equal(t, settings.ReadTimeout, server.ReadTimeout)
+	assert.Equal(t, settings.WriteTimeout, server.WriteTimeout)
+	assert.Equal(t, settings.IdleTimeout, server.IdleTimeout)
+	assert.Same(t, errorLog, server.ErrorLog)
+	assert.NotNil(t, server.Handler)
+}
+
+// untilSettings returns the settings of serveUntil's tests, with the time
+// that a stop may take.
+func untilSettings(shutdown time.Duration) Server {
+	return Server{ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 5 * time.Second, WriteTimeout: 5 * time.Second, IdleTimeout: time.Minute, ShutdownTimeout: shutdown}
+}
+
+// slowRequest is a handler that waits for the test to release it.
+type slowRequest struct {
+	entered  chan struct{} // closed when the request reaches the handler
+	release  chan struct{} // closed by the test
+	happened *events
+}
+
+func newSlowRequest(happened *events) *slowRequest {
+	return &slowRequest{entered: make(chan struct{}), release: make(chan struct{}), happened: happened}
+}
+
+func (s *slowRequest) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
+	close(s.entered)
+	<-s.release
+	s.happened.add("request finished")
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// get sends a request to address in the background. It returns a channel
+// that receives the status of the answer, or 0 when the request failed.
+func get(address string) <-chan int {
+	status := make(chan int, 1)
+	go func() {
+		response, err := http.Get("http://" + address)
+		if err != nil {
+			status <- 0
+			return
+		}
+		_ = response.Body.Close()
+		status <- response.StatusCode
+	}()
+	return status
+}
+
+// within returns what arrives on c, or fails the test after 5 seconds.
+func within[T any](t *testing.T, c <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-c:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("nothing arrived")
+		var zero T
+		return zero
+	}
+}
+
+// stopRecorder is the stop of serveUntil's tests. It records when it ran,
+// and whether its context had already ended.
+type stopRecorder struct {
+	happened *events
+	ctxErr   error
+	deadline time.Time
+}
+
+func (s *stopRecorder) stop(ctx context.Context) error {
+	s.happened.add("stop")
+	s.ctxErr = ctx.Err()
+	s.deadline, _ = ctx.Deadline()
+	return nil
+}
+
+// The stop waits for the request in progress, and closes the instance and the
+// database after it.
+func TestServeUntilFinishesTheRequestsBeforeTheStop(t *testing.T) {
+	happened := &events{}
+	handler, recorder := newSlowRequest(happened), &stopRecorder{happened: happened}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	address := listener.Addr().String()
+	ctx, signal := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		result <- serveUntil(ctx, listener, handler, untilSettings(5*time.Second), nil, quiet().Logger, recorder.stop)
+	}()
+
+	status := get(address)
+	<-handler.entered
+	signal()
+	// The server takes no connection once the stop has begun.
+	require.Eventually(t, func() bool {
+		conn, err := net.Dial("tcp", address)
+		if err == nil {
+			_ = conn.Close()
+		}
+		return err != nil
+	}, 5*time.Second, 10*time.Millisecond)
+	assert.Empty(t, happened.all(), "the stop ran before the request finished")
+
+	close(handler.release)
+	assert.Equal(t, http.StatusNoContent, within(t, status))
+	require.NoError(t, within(t, result))
+	assert.Equal(t, []string{"request finished", "stop"}, happened.all())
+	assert.NoError(t, recorder.ctxErr)
+	assert.WithinDuration(t, time.Now().Add(5*time.Second), recorder.deadline, time.Second)
+}
+
+// When the time runs out, the request's connection is closed, and the
+// instance and the database are closed all the same.
+func TestServeUntilCutsOffARequestThatTakesTooLong(t *testing.T) {
+	happened := &events{}
+	handler, recorder := newSlowRequest(happened), &stopRecorder{happened: happened}
+	defer close(handler.release)
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	ctx, signal := context.WithCancel(t.Context())
+	result := make(chan error, 1)
+	go func() {
+		result <- serveUntil(ctx, listener, handler, untilSettings(50*time.Millisecond), nil, quiet().Logger, recorder.stop)
+	}()
+
+	status := get(listener.Addr().String())
+	<-handler.entered
+	signal()
+	err = within(t, result)
+	assert.ErrorContains(t, err, "the requests in progress didn't finish: ")
+	assert.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.Equal(t, 0, within(t, status), "the request got an answer")
+	assert.Equal(t, []string{"stop"}, happened.all())
+	assert.ErrorIs(t, recorder.ctxErr, context.DeadlineExceeded)
+}
+
+// failingListener fails each Accept. The first failures can be temporary,
+// which net/http logs and retries.
+type failingListener struct {
+	mu        sync.Mutex
+	temporary int // the number of temporary failures left
+}
+
+type temporaryError struct{}
+
+func (temporaryError) Error() string   { return "too many open files" }
+func (temporaryError) Timeout() bool   { return false }
+func (temporaryError) Temporary() bool { return true }
+
+func (l *failingListener) Accept() (net.Conn, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.temporary > 0 {
+		l.temporary--
+		return nil, temporaryError{}
+	}
+	return nil, errors.New("the socket is gone")
+}
+
+func (*failingListener) Close() error   { return nil }
+func (*failingListener) Addr() net.Addr { return &net.TCPAddr{} }
+
+// A listener that fails stops the service as a signal does, and the failure
+// is reported. net/http's own messages go to the error log.
+func TestServeUntilStopsWhenTheListenerFails(t *testing.T) {
+	happened := &events{}
+	recorder := &stopRecorder{happened: happened}
+	errorLog := &logBuffer{}
+	err := serveUntil(t.Context(), &failingListener{temporary: 1}, http.NotFoundHandler(), untilSettings(time.Second),
+		log.New(errorLog, "", 0), quiet().Logger, recorder.stop)
+	assert.EqualError(t, err, "the listener failed: the socket is gone")
+	assert.Equal(t, []string{"stop"}, happened.all())
+	assert.NoError(t, recorder.ctxErr)
+	assert.Contains(t, errorLog.String(), "Accept error: too many open files")
+}

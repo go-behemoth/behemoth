@@ -45,8 +45,11 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 // That is the program behemothd. A build of your own adds its plugins and
 // databases to the two lists.
 //
-// The commands so far:
+// The commands:
 //
+//   - "serve" runs the service: it serves the routes of the file's plugins
+//     until SIGTERM or an interrupt, and then stops. Its log goes to
+//     standard output, as JSON lines.
 //   - "config validate" checks a configuration file. With -database, it also
 //     checks whether the service can start with the file's secrets and
 //     database.
@@ -58,7 +61,7 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 //     that signs the posted messages. It reads no configuration file.
 //
 // An interrupt and SIGTERM, which a container's platform sends to stop it,
-// cancel the command.
+// cancel the command. serve then stops within server.shutdown_timeout.
 func Main(factories []core.PluginFactory, openers []database.Opener) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	code := run(ctx, os.Args[1:], os.Environ(), os.Stdin, os.Stdout, os.Stderr, factories, openers)
@@ -75,6 +78,9 @@ func run(ctx context.Context, args, environ []string, stdin io.Reader, stdout, s
 	if len(args) > 0 && isHelp(args[0]) {
 		usage(stdout)
 		return exitOK
+	}
+	if len(args) > 0 && args[0] == "serve" {
+		return serve(ctx, args[1:], environ, stdout, stderr, factories, openers)
 	}
 	if len(args) > 1 && args[0] == "config" && args[1] == "validate" {
 		return configValidate(ctx, args[2:], environ, stdout, stderr, factories, openers)
@@ -107,7 +113,9 @@ func isHelp(arg string) bool {
 const validateSummary = "Check the configuration file. With -database, also check its secrets and its database."
 
 func usage(w io.Writer) {
-	fmt.Fprintf(w, "Usage: %s <command> [flags]\n\nCommands:\n  %-16s %s\n", program, "config validate", validateSummary)
+	fmt.Fprintf(w, "Usage: %s <command> [flags]\n\nCommands:\n", program)
+	fmt.Fprintf(w, "  %-16s %s\n", "serve", serveSummary)
+	fmt.Fprintf(w, "  %-16s %s\n", "config validate", validateSummary)
 	for _, cmd := range migratecmd.Commands() {
 		fmt.Fprintf(w, "  %-16s %s\n", cmd.Name, cmd.Summary)
 	}

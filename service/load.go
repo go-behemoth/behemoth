@@ -27,12 +27,21 @@ const fileVersion = 1
 // would.
 const defaultPurgeInterval = time.Hour
 
-// defaultConfig returns the settings of a file that sets nothing. It holds
-// only the defaults that differ from those of the library's structs, whose
-// zero values mean the library's own defaults.
+// defaultConfig returns the settings of a file that sets nothing: the
+// defaults of the server section, which Server documents, and those that
+// differ from the defaults of the library's structs. The zero value of a
+// library struct means the library's own defaults.
 func defaultConfig() Config {
 	var cfg Config
 	cfg.Purge.Interval = defaultPurgeInterval
+	cfg.Server = Server{
+		Address:           ":8080",
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		ShutdownTimeout:   8 * time.Second,
+	}
 	return cfg
 }
 

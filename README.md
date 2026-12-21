@@ -278,7 +278,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [OAuth](./docs/api/oauth.md) | Sign-in through an OAuth 2.0 or OpenID Connect provider: providers, the callback page, linking provider accounts, the provider's tokens, routes, and rate limits |
 | [Email verification](./docs/api/emailverification.md) | Confirming a user's address: when a link is sent, routes, requiring a verified email, and changing an address safely |
 | [Configuration files](./docs/api/configuration-files.md) | Building the plugins from a YAML, TOML, or JSON file: the factories, how values are read, the options only code can set, and the errors |
-| [The service](./docs/api/service.md) | `behemothd`, which sets Behemoth up from one configuration file: the file's sections, overriding a key with an environment variable, checking a file, with or without its database, and migrating the database. Experimental: it can't serve requests yet. |
+| [The service](./docs/api/service.md) | `behemothd`, which sets Behemoth up from one configuration file: the file's sections, overriding a key with an environment variable, checking a file, with or without its database, migrating the database, and serving requests. Experimental. |
 | [Secrets](./docs/api/secrets.md) | The master secret every key comes from: choosing a source, mounting it on Kubernetes or Docker Compose, rotating it, retiring a version, and OAuth client secrets |
 | [Mail](./docs/api/mail.md) | The mail sender plugins use, and waiting or background sends |
 | [Post messages to a URL](./docs/api/message-posting.md) | Mail and SMS without code of your own: the senders that post each message as signed JSON, and writing the service that receives it |

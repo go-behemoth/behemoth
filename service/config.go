@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"time"
 
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/crypto"
@@ -56,6 +57,8 @@ type Config struct {
 	// Migration says how the database gets its tables.
 	Migration Migration `config:"migration"`
 
+	// Server configures the listener of the serve command.
+	Server Server `config:"server"`
 	// Router configures the routes. Its base_url is required.
 	Router httpapi.RouterConfig `config:"router"`
 	// Session sets the sessions' lifetimes and limits.
@@ -155,4 +158,39 @@ func (m Migration) migrationConfig() migration.MigrationConfig {
 		return migration.MigrationConfig{Path: migration.PathGenerateOnly, FolderPath: m.Folder}
 	}
 	return migration.MigrationConfig{Path: migration.PathManaged, NoFolder: true}
+}
+
+// Server is the section of the configuration file for the listener of the
+// serve command: where it listens, how long a connection may take, and how
+// long a stop may take. A key that the file leaves out keeps the default that
+// its field names. Every duration has to be positive.
+type Server struct {
+	// Address is the host and the port to listen on, such as ":8080" or
+	// "127.0.0.1:8080". Default ":8080". Port 0 picks a free port, and the
+	// log names it.
+	Address string `config:"address"`
+
+	// ReadHeaderTimeout bounds the time a client takes to send a request's
+	// headers. Default 5s.
+	ReadHeaderTimeout time.Duration `config:"read_header_timeout"`
+	// ReadTimeout bounds the time a client takes to send a whole request,
+	// its body included. Default 15s.
+	ReadTimeout time.Duration `config:"read_timeout"`
+	// WriteTimeout bounds the time from the end of a request's headers to
+	// the end of its response, so it includes the time the request is
+	// handled. Default 30s. It has to cover the slowest request: a sign-in
+	// with a provider calls the provider twice, each call within
+	// outbound.timeout (10s by default).
+	WriteTimeout time.Duration `config:"write_timeout"`
+	// IdleTimeout is how long a connection stays open between two requests.
+	// Default 2m. Behind a proxy, make it longer than the proxy's own idle
+	// timeout. A proxy that reuses a connection which the service is closing
+	// answers its client with an error, often 502.
+	IdleTimeout time.Duration `config:"idle_timeout"`
+
+	// ShutdownTimeout bounds a stop. Within it, the service finishes the
+	// requests in progress, sends the messages that are still queued, and
+	// closes the database. Default 8s, under the 10 seconds that Docker
+	// waits after a stop request before it kills a container.
+	ShutdownTimeout time.Duration `config:"shutdown_timeout"`
 }

@@ -134,7 +134,7 @@ New background work that `Boot` starts joins the instance, so that one `Close` s
 
 `Instance.Ready` reports whether the instance can serve: whether the database answers, and the key-value storage when there is one. It reads through `behemoth.Database` and `KeyValueStorage`, so an adapter needs no method of its own for it. It fails from the start of `Close`, so a load balancer stops sending requests while the work drains. Core gets no health route: the application, or the service, wires `Ready` to one ([Check readiness](../../api/routers.md#check-readiness)).
 
-A platform stops a process with `SIGTERM` and kills it some seconds later. Work that has no stop is cut off there. The service's `main` will stop its listener and then call `Instance.Close` within that time, as [Shut down](../../api/routers.md#shut-down) shows a library application doing.
+A platform stops a process with `SIGTERM` and kills it some seconds later. Work that has no stop is cut off there. The service's `serve` command stops its listener and then calls `Instance.Close` within `server.shutdown_timeout`, as [Shut down](../../api/routers.md#shut-down) shows a library application doing.
 
 ### Nothing that matters lives only in memory
 

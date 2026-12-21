@@ -104,17 +104,18 @@ func newDeployment(t *testing.T, adapter, dsn string) deployment {
 	return d
 }
 
-// configure writes the file, with the sections of migration and plugins.
-func (d deployment) configure(migration, plugins string) {
+// configure writes the file, with the sections of migration and plugins,
+// and the lines of more sections (more).
+func (d deployment) configure(migration, plugins string, more ...string) {
 	d.t.Helper()
-	require.NoError(d.t, os.WriteFile(filepath.Join(d.dir, "config.yaml"), []byte(strings.Join([]string{
+	require.NoError(d.t, os.WriteFile(filepath.Join(d.dir, "config.yaml"), []byte(strings.Join(append([]string{
 		"version: 1",
 		"secrets: {dir: " + d.dir + "/nowhere}",
 		"database: {adapter: " + d.adapter + ", dsn: {file: " + d.dir + "/dsn}}",
 		"router: {base_url: https://auth.example.com}",
 		"migration: " + migration,
 		"plugins: " + plugins,
-	}, "\n")), 0o600))
+	}, more...), "\n")), 0o600))
 }
 
 // run runs a command of the program with the file, in a process of its own.
@@ -153,10 +154,11 @@ func hasTable(ctx context.Context, db *sql.DB, table string) bool {
 	return db.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table).Scan(&n) == nil
 }
 
-// TestMigrationCommands runs the commands of a deployment's life against a
-// database: its first migration, an older configuration, a change that can
-// lose data, and the path on which another tool applies the migrations.
-func TestMigrationCommands(t *testing.T) {
+// TestCommands runs the commands of a deployment's life against a database:
+// its first migration, an older configuration, a change that can lose data,
+// the path on which another tool applies the migrations, and the service
+// that serves requests.
+func TestCommands(t *testing.T) {
 	for _, dialect := range dialects {
 		t.Run(dialect.adapter, func(t *testing.T) {
 			t.Parallel()
@@ -164,7 +166,7 @@ func TestMigrationCommands(t *testing.T) {
 			dsn, stop := dialect.start(t, ctx)
 			t.Cleanup(stop)
 			db := openDatabase(t, dialect.driver, dsn)
-			for _, name := range []string{"second", "third"} {
+			for _, name := range []string{"second", "third", "fourth"} {
 				_, err := db.ExecContext(ctx, "CREATE DATABASE "+name)
 				require.NoError(t, err)
 			}
@@ -175,6 +177,9 @@ func TestMigrationCommands(t *testing.T) {
 			})
 			t.Run("ValidateWithTheDatabase", func(t *testing.T) {
 				validate(t, ctx, dialect, strings.Replace(dsn, "/testdb", "/third", 1))
+			})
+			t.Run("Serve", func(t *testing.T) {
+				serve(t, dialect, strings.Replace(dsn, "/testdb", "/fourth", 1))
 			})
 			t.Run("AWrongPassword", func(t *testing.T) {
 				d := newDeployment(t, dialect.adapter, strings.Replace(dsn, "secret", "hunter2", 1))

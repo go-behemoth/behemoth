@@ -4,19 +4,20 @@ This document explains the `service` module: how a configuration file becomes th
 
 The code lives in:
 
-- `service/config.go`: `Config`, the configuration file, and `Migration`, the one section that isn't a struct of the library
+- `service/config.go`: `Config`, the configuration file, and `Migration` and `Server`, the two sections that aren't structs of the library
 - `service/load.go`: `load`, which reads the file into a `Config`
 - `service/overrides.go`: the environment variables that override keys, and `source`, which says where a value came from
 - `service/validate.go`: `prepare`, which loads the file, checks it, builds the plugins, and calls `engine.Prepare`
 - `service/start.go`: `start`, which opens the database and boots the service, and `running.close`, which stops both
 - `service/builtin.go`: `Factories` and `Openers`, the plugins and databases that come with the service
 - `service/main.go`: `Main`, the list of commands, and `config validate`
+- `service/serve.go`: `serve`, the command that runs the service, and `serveUntil`, which serves and then stops in order
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `config validate -database` is the only command that calls `start` so far. Serving requests and the image are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no probes, CORS, body limit, or TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -54,7 +55,28 @@ start
 
 `Config.bootConfig` copies the sections into `engine.BootConfig`. `TestBootConfigHasEverySetting` loads a file that sets every key, and fails for a field of `BootConfig` that stays zero.
 
-The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `tests/service` runs `config validate -database` on PostgreSQL and MySQL, over a connection that can't write. `[Not built]` A test of a start that serves, and of its close, on the two databases. It needs a command that does both.
+The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `tests/service` runs `config validate -database` on PostgreSQL and MySQL, over a connection that can't write, and `serve` on both, from a start that a missing table refuses to a stop on `SIGTERM`.
+
+## Serving and stopping
+
+```
+serve
+  prepare             the same as config validate
+  net.Listen          server.address
+  start               the routes on a ServeMux, through the nethttp adapter
+  serveUntil
+    http.Server.Serve   with the timeouts of the server section
+    Shutdown            once ctx ends: no new connection, and the requests in progress finish
+    running.close       the instance, which sends the queued messages, then the database
+```
+
+`serve` takes the port before `start`, so that a port in use stops the start before the database is opened or `Boot` records a version of the master secret.
+
+`Main` cancels the context on `SIGTERM`. The stop then gets a context of its own, with `server.shutdown_timeout` for all its steps, and keeps the values of the first. When the requests in progress outlast it, `Shutdown` gives up, `Server.Close` cuts their connections, and `running.close` runs with a context that has ended: the instance names what didn't finish, and the database is closed all the same. A handler that is still running can then fail on the closed database. The process exits right after, with code 1.
+
+Once its flags are read, `serve` writes every line as JSON to standard output: the problems of the file, `Boot`'s own lines, net/http's errors (a `log.Logger` over the same handler, with the component `net/http`), and the result of the stop. A platform then reads one stream, in one format. The lines `serving`, `stopping`, and `stopped` are constants, which `tests/service` waits for. `serving` names the address that the listener got, so a test can listen on port 0.
+
+`tests/service` checks the order of the stop from outside the process: it sends `SIGTERM` while a sign-in is still sending its body and a mail is held by the receiver. The sign-in gets its answer, and the process exits only after the receiver has answered the mail.
 
 ## The migration commands
 
@@ -93,6 +115,7 @@ An override that isn't valid YAML is reported without its value, and without the
 - `Factories` has every plugin under `plugins/` that has a `factory.go`. `TestFactoriesHoldsEveryPluginOfTheRepository` compares the two.
 - `config validate -database` changes nothing in the database. `tests/service` runs it over a read-only connection, so a write by any later check fails there.
 - The example file and the variables on the API page work. `TestDocumentedFile` reads them from the page.
+- A stop closes the database last: the server stops taking requests and finishes those in progress, then the instance stops, then the database closes. A step that ran early would fail the requests or lose the queued messages. `TestServeUntilFinishesTheRequestsBeforeTheStop` and `tests/service` check the order.
 
 ## Design decisions
 
@@ -143,6 +166,25 @@ An override that isn't valid YAML is reported without its value, and without the
 - *Check and refuse.* The deployment has to run `migrate` first. The platform shows a service that doesn't start, with the missing tables and the command in its log.
 
 **Decision:** check and refuse, on both migration paths. `MissingTables` looks at names only, and ignores what nothing declares. During a rolling upgrade, the previous version therefore still starts on a database that the new version's `migrate` has changed.
+
+### The service has one router, net/http
+
+**Context:** Behemoth has adapters for net/http, Gin, Echo, chi, and Fiber. In library mode the framework matters, because the application's own routes and middleware run on it.
+
+**Options considered:**
+
+- *A key that chooses the adapter.* The image would have to carry every adapter and its dependencies. The gin adapter's `go.mod` alone has 34 requirement lines, among them `bytedance/sonic` and `quic-go`. Each adapter would also need the container tests.
+- *net/http alone.* `nethttp` is in the root module and needs nothing outside the standard library. Since Go 1.22, `ServeMux` matches methods and `{param}` wildcards, which is all that Behemoth's routes need.
+
+**Decision:** net/http alone. `httpapi` makes the paths, the bodies, the error codes, and the headers, so a client sees the same answers whatever the adapter. The adapters differ only where no route matches: the mux answers a wrong method with 405 and an `Allow` header. Routing takes microseconds, and a password hash tens of milliseconds, so the speed of another router doesn't show.
+
+**Revisit if:** a custom build needs another router, or a route of its own next to Behemoth's. That would be an option of `Main` in Go, since a key would bring every adapter into the image.
+
+### Every duration of the server section is positive
+
+**Context:** To net/http, a timeout of 0 means none, or the value of another timeout: an `IdleTimeout` of 0 takes `ReadTimeout`'s value. Every key of the section has a default, so a 0 has to be written in the file.
+
+**Decision:** `checkServer` refuses a duration that isn't positive. A proxy keeps an idle connection for 60 seconds or more, and an `idle_timeout` of 0 would close it after `read_timeout`, 15 seconds by default, so the proxy would answer some requests with 502. A 0 for the other timeouts would leave a slow client unbounded, and a `shutdown_timeout` of 0 would drop the requests in progress and the queued messages.
 
 ### The openers are an argument of `Main`
 

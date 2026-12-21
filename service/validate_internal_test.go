@@ -73,6 +73,8 @@ func TestPrepareAccepts(t *testing.T) {
 		"an issuer taken from the base URL":         {"jwt": "{audiences: {external: [https://api.example.com]}}"},
 		"a mail and an SMS sender":                  {"mail": "{url: https://m.example.com/mail, secret: {env: MAIL}}", "sms": "{url: https://m.example.com/sms, secret: {env: SMS}}"},
 		"a base URL on the developer's own machine": {"router": "{base_url: http://localhost:8080, carrier: {cookie_insecure: true}}"},
+		"a host and a port to listen on":            {"server": "{address: 'localhost:443'}"},
+		"a free port":                               {"server": "{address: '[::1]:0'}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := prepare(writeFile(t, fileWith(changes)), nil, Factories(), Openers())
@@ -102,6 +104,20 @@ func TestPrepareRefuses(t *testing.T) {
 			"FILE: database: pool.max_open_conns is negative: -1"}},
 		"a migration folder that nothing uses": {map[string]string{"migration": "{folder: /migrations}"}, []string{
 			`FILE: migration: folder is set, and the path "managed" writes no files`}},
+		"an address without a port": {map[string]string{"server": "{address: localhost}"}, []string{
+			`FILE: server.address: want a host and a port, such as :8080 or 127.0.0.1:8080, got "localhost"`}},
+		"no address": {map[string]string{"server": "{address: ''}"}, []string{
+			`FILE: server.address: want a host and a port, such as :8080 or 127.0.0.1:8080, got ""`}},
+		"a port out of range": {map[string]string{"server": "{address: ':80800'}"}, []string{
+			`FILE: server.address: the port "80800" isn't a number from 0 to 65535`}},
+		"a port by its name": {map[string]string{"server": "{address: ':http'}"}, []string{
+			`FILE: server.address: the port "http" isn't a number from 0 to 65535`}},
+		"durations that aren't positive": {map[string]string{"server": "{read_header_timeout: 0s, read_timeout: 0s, write_timeout: 0s, idle_timeout: 0s, shutdown_timeout: -1s}"}, []string{
+			"FILE: server.read_header_timeout: it is 0s, and has to be positive: with 0, net/http waits for the headers as long as for the whole request",
+			"FILE: server.read_timeout: it is 0s, and has to be positive: with 0, a client has no limit on the time it takes to send a request",
+			"FILE: server.write_timeout: it is 0s, and has to be positive: with 0, a response has no deadline",
+			"FILE: server.idle_timeout: it is 0s, and has to be positive: with 0, net/http closes an idle connection after read_timeout",
+			"FILE: server.shutdown_timeout: it is -1s, and has to be positive: with 0, a stop would drop the requests in progress"}},
 		"no base URL": {map[string]string{"router": ""}, []string{
 			"FILE: router.base_url: it is required: set the address that browsers reach the service at"}},
 		"a base URL with a path": {map[string]string{"router": "{base_url: https://example.com/auth}"}, []string{
@@ -175,13 +191,15 @@ func TestPrepareNamesTheVariable(t *testing.T) {
 		"BEHEMOTH_CONFIG__DATABASE__ADAPTER=oracle",
 		"BEHEMOTH_CONFIG__PLUGINS__EMAILPASSWORD__MIN_PASSWORD_LENGTH=long",
 		"BEHEMOTH_CONFIG__SESSION__FRESH_AGE=-1s",
+		"BEHEMOTH_CONFIG__SERVER__IDLE_TIMEOUT=0s",
 	}, Factories(), Openers())
 	require.Error(t, err)
 	lines := strings.Split(err.Error(), "\n")
-	require.Len(t, lines, 3, "%v", err)
+	require.Len(t, lines, 4, "%v", err)
 	assert.True(t, strings.HasPrefix(lines[0], `BEHEMOTH_CONFIG__DATABASE__ADAPTER: database.adapter: no database is named "oracle"`), lines[0])
-	assert.Equal(t, path+": session: SessionConfig.FreshAge is negative: -1s (the environment sets a part of it: BEHEMOTH_CONFIG__SESSION__FRESH_AGE)", lines[1])
-	assert.True(t, strings.HasPrefix(lines[2], "BEHEMOTH_CONFIG__PLUGINS__EMAILPASSWORD__MIN_PASSWORD_LENGTH: plugins.emailpassword.min_password_length: want a whole number"), lines[2])
+	assert.True(t, strings.HasPrefix(lines[1], "BEHEMOTH_CONFIG__SERVER__IDLE_TIMEOUT: server.idle_timeout: it is 0s"), lines[1])
+	assert.Equal(t, path+": session: SessionConfig.FreshAge is negative: -1s (the environment sets a part of it: BEHEMOTH_CONFIG__SESSION__FRESH_AGE)", lines[2])
+	assert.True(t, strings.HasPrefix(lines[3], "BEHEMOTH_CONFIG__PLUGINS__EMAILPASSWORD__MIN_PASSWORD_LENGTH: plugins.emailpassword.min_password_length: want a whole number"), lines[3])
 }
 
 // reservedPlugin has the name that Prepare keeps for the application.

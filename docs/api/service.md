@@ -2,7 +2,7 @@
 
 Package `service` sets Behemoth up from one configuration file, without Go code of your own. `behemothd` is its program. It includes every Behemoth plugin, and the PostgreSQL and MySQL adapters.
 
-**Experimental:** `behemothd` checks a configuration file and migrates its database. It can't run the service yet, and the file's keys can still change.
+**Experimental:** the file's keys can still change. `behemothd serve` doesn't answer CORS preflight requests, limit the size of a request body, or serve TLS yet, and has no routes for a platform's health checks.
 
 ## Write the file
 
@@ -51,6 +51,7 @@ Every other key keeps its default when you leave it out. The sections are:
 | `secrets` | [The master secret](configuration-files.md#the-master-secret) |
 | `database` | [The database and its connection pool](configuration-files.md#open-the-database). `adapter` is `postgres` or `mysql`. |
 | `migration` | [How the database gets its tables](#choose-a-migration-path) |
+| `server` | [The listener](#set-the-listener): its address, its timeouts, and the time a stop may take |
 | `router` | [Router settings](configuration-files.md#router-settings), and how the session token travels |
 | `session`, `token`, `jwt`, `rate_limit`, `password`, `password_limit`, `audit`, `outbound` | [Boot's options](configuration-files.md#set-boots-options) |
 | `purge` | [The removal of old rows](configuration-files.md#purge-old-rows). The service purges every hour unless you set `interval`, and `interval: 0s` turns the purges off. |
@@ -196,6 +197,63 @@ These rules apply:
 ### Stop a migration
 
 `SIGTERM` and Ctrl+C cancel the command, which then exits with code 1. On PostgreSQL, a canceled migration changes nothing. MySQL can't undo the statements that already ran, so the database can need a repair, as the [limits](cli.md#migrate-without-a-migrations-folder) describe. Give a migration job on MySQL enough time to finish.
+
+## Serve requests
+
+`behemothd serve` runs the service. It serves the routes of the file's plugins under `router.base_path`, which is `/api/auth` by default:
+
+```bash
+behemothd serve -config config.yaml
+```
+
+Before it serves, it makes the checks of [Check the secrets and the database](#check-the-secrets-and-the-database), and exits when one fails. A database that lacks a table or a column is one of them, so migrate the database before you start a new version.
+
+### Set the listener
+
+The `server` section sets the listener. These are its keys, with their defaults:
+
+```yaml
+server:
+  address: ":8080"
+  read_header_timeout: 5s
+  read_timeout: 15s
+  write_timeout: 30s
+  idle_timeout: 2m
+  shutdown_timeout: 8s
+```
+
+- `address`: the host and the port to listen on. `:8080` listens on every interface. Port `0` picks a free port, which the log names.
+- `read_header_timeout`: the time a client may take to send a request's headers.
+- `read_timeout`: the time a client may take to send a whole request, its body included.
+- `write_timeout`: the time from the end of a request's headers to the end of its response. A sign-in with an OAuth provider calls the provider twice, each call within `outbound.timeout`, so keep `write_timeout` above twice that.
+- `idle_timeout`: how long a connection stays open between two requests. Behind a load balancer or an ingress, make it longer than the proxy's own idle timeout. Otherwise the proxy can send a request on a connection that the service is closing, and its client gets an error, often 502. AWS Application Load Balancers and ingress-nginx keep an idle connection for 60 seconds by default. Google Cloud's Application Load Balancers keep one for 600 seconds, so set `idle_timeout: 11m` behind them.
+- `shutdown_timeout`: the time that a stop may take, as [Stop the service](#stop-the-service) describes.
+
+Each duration has to be positive.
+
+### Stop the service
+
+`SIGTERM` and Ctrl+C stop the service. A container's platform sends `SIGTERM` to stop a container. The service then does these steps:
+
+1. It stops taking connections, and finishes the requests in progress.
+2. It waits for the mail and SMS messages that are still queued to be sent.
+3. It closes the database.
+
+The steps share `shutdown_timeout`. When it runs out, the service closes the connections that are left, the messages that are still queued are lost, and the exit code is 1.
+
+The default of 8 seconds ends before Docker kills a container, which it does 10 seconds after `docker stop`. In Kubernetes, keep `shutdown_timeout` under the pod's `terminationGracePeriodSeconds`, which is 30 by default.
+
+### Read the log
+
+The service writes its log to standard output, one JSON object per line, at the `INFO` level and above. Three lines report the start and the stop:
+
+| `msg` | When |
+| --- | --- |
+| `serving` | The service takes requests. Its `address` field is the address it listens on. |
+| `stopping` | A signal started the stop. |
+| `stopped` | Every step of the stop finished. The exit code is 0. |
+
+A problem of the file, a start that failed, and a stop that didn't finish are lines at the `ERROR` level, and the exit code is then 1. A wrong flag goes to standard error, with the exit code 2.
 
 ## Add a plugin or a database of your own
 

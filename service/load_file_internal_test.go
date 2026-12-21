@@ -56,8 +56,12 @@ plugins:
 		Version:  1,
 		Secrets:  secretsource.Config{Dir: "/run/secrets/behemoth"},
 		Database: database.Config{Adapter: "postgres", DSN: secretsource.File{Path: "/run/secrets/database-dsn"}},
-		Router:   httpapi.RouterConfig{BaseURL: "https://auth.example.com"},
-		Purge:    engine.PurgeConfig{Interval: time.Hour},
+		Server: Server{
+			Address: ":8080", ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second,
+			WriteTimeout: 30 * time.Second, IdleTimeout: 2 * time.Minute, ShutdownTimeout: 8 * time.Second,
+		},
+		Router: httpapi.RouterConfig{BaseURL: "https://auth.example.com"},
+		Purge:  engine.PurgeConfig{Interval: time.Hour},
 		Plugins: map[string]any{
 			"emailpassword": nil,
 			"magiclink":     map[string]any{"link_url": "https://app.example.com/auth/magic"},
@@ -89,6 +93,13 @@ migration:
   path: generate_only
   folder: /migrations
   leave: [alter_column_users_plan]
+server:
+  address: 127.0.0.1:9090
+  read_header_timeout: 2s
+  read_timeout: 20s
+  write_timeout: 45s
+  idle_timeout: 11m
+  shutdown_timeout: 25s
 router:
   base_path: /auth
   base_url: https://auth.example.com
@@ -177,6 +188,10 @@ func TestLoadAFileWithEveryKey(t *testing.T) {
 			Pool: database.Pool{MaxOpenConns: 20, MaxIdleConns: 5, ConnMaxLifetime: 30 * time.Minute, ConnMaxIdleTime: 5 * time.Minute},
 		},
 		Migration: Migration{Path: migration.PathGenerateOnly, Folder: "/migrations", Leave: []string{"alter_column_users_plan"}},
+		Server: Server{
+			Address: "127.0.0.1:9090", ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 20 * time.Second,
+			WriteTimeout: 45 * time.Second, IdleTimeout: 11 * time.Minute, ShutdownTimeout: 25 * time.Second,
+		},
 		Router: httpapi.RouterConfig{
 			BasePath: "/auth", BaseURL: "https://auth.example.com", TrustedOrigins: []string{"https://app.example.com"},
 			TrustedProxies: []string{"10.0.0.0/8"}, ClientIPHeader: "X-Real-IP", RequestIDHeader: "X-Correlation-ID",
@@ -254,6 +269,29 @@ func TestLoadPurgeDefault(t *testing.T) {
 			cfg, _, err := load(writeFile(t, "version: 1\n"+tc.section+"\n"), nil)
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, cfg.Purge)
+		})
+	}
+}
+
+// A key of the server section that the file sets replaces its default
+// alone.
+func TestLoadServerDefaults(t *testing.T) {
+	defaults := defaultConfig().Server
+	for name, tc := range map[string]struct {
+		section string
+		want    func(*Server)
+	}{
+		"no section":       {"", func(*Server) {}},
+		"an empty section": {"server:", func(*Server) {}},
+		"one key":          {"server: {idle_timeout: 11m}", func(s *Server) { s.IdleTimeout = 11 * time.Minute }},
+		"a duration of 0":  {"server: {write_timeout: 0s}", func(s *Server) { s.WriteTimeout = 0 }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg, _, err := load(writeFile(t, "version: 1\n"+tc.section+"\n"), nil)
+			require.NoError(t, err)
+			want := defaults
+			tc.want(&want)
+			assert.Equal(t, want, cfg.Server)
 		})
 	}
 }
