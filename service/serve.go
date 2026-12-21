@@ -40,12 +40,15 @@ const (
 // The steps:
 //
 //  1. It checks the file, as config validate does.
-//  2. It takes the port, so that a port in use fails the start before the
-//     database is opened.
+//  2. It loads the certificate of server.tls, when the file names one, and
+//     takes the port. A pair that can't be used, or a port in use, fails the
+//     start before the database is opened.
 //  3. It starts the service (start) with the routes on a mux of its own,
 //     which has the probes already. In front of the mux are the answers to
 //     CORS, then the limit on a request's body.
-//  4. It serves until ctx ends, and then stops (serveUntil).
+//  4. It serves until ctx ends, and then stops (serveUntil). The certificate's
+//     files are read again meanwhile, and serve returns once that watch has
+//     ended too.
 func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
 	name := program + " serve"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
@@ -81,6 +84,13 @@ func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer
 		}
 		return exitFailure
 	}
+	var certs *certificates
+	if cfg.Server.TLS.on() {
+		if certs, err = loadCertificates(ctx, cfg.Server.TLS, logger); err != nil {
+			logger.Error(ctx, "the certificate can't be loaded", behemoth.M{telemetry.FieldError: err.Error()})
+			return exitFailure
+		}
+	}
 	listener, err := net.Listen("tcp", cfg.Server.Address)
 	if err != nil {
 		logger.Error(ctx, "the service can't listen", behemoth.M{telemetry.FieldError: err.Error()})
@@ -110,6 +120,10 @@ func serve(ctx context.Context, args, environ []string, stdout, stderr io.Writer
 
 	logger.Info(ctx, logServing, behemoth.M{"address": listener.Addr().String()})
 	server := cfg.Server.httpServer(routes, errorLog)
+	if certs != nil {
+		server.TLSConfig = certs.config()
+		defer certs.background(ctx)()
+	}
 	if err := serveUntil(ctx, listener, server, cfg.Server, logger, health.stop, svc.close); err != nil {
 		logger.Error(ctx, "the service didn't stop cleanly", behemoth.M{telemetry.FieldError: err.Error()})
 		return exitFailure
@@ -128,7 +142,8 @@ func problemsOf(err error) []error {
 }
 
 // serveUntil serves on listener with server until ctx ends or the listener
-// fails. Then it stops in this order:
+// fails. It serves TLS when server has a TLSConfig, and HTTP/2 along with
+// HTTP/1.1 then, as net/http does by default. Then it stops in this order:
 //
 //  1. The server turns keep-alives off: it closes its idle connections, and
 //     each of the others after its next response. notReady runs, which makes
@@ -146,7 +161,13 @@ func problemsOf(err error) []error {
 // the stop, or nil when the service stopped cleanly after ctx ended.
 func serveUntil(ctx context.Context, listener net.Listener, server *http.Server, settings Server, logger telemetry.Logger, notReady func(), stop func(context.Context) error) error {
 	served := make(chan error, 1)
-	go func() { served <- server.Serve(listener) }()
+	go func() {
+		if server.TLSConfig != nil {
+			served <- server.ServeTLS(listener, "", "") // the certificate is in TLSConfig
+			return
+		}
+		served <- server.Serve(listener)
+	}()
 
 	var failed error
 	select {

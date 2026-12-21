@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"maps"
 	"net"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -174,7 +176,8 @@ func (c *Config) checkDatabase(openers []database.Opener) []error {
 // another timeout, and a stop with no time would drop the requests in
 // progress and the queued messages. Each timeout has a default, so a 0 is one
 // that somebody wrote, and a service needs none of these meanings. A
-// shutdown_delay of 0, its default, means no delay.
+// shutdown_delay of 0, its default, means no delay. The problems of server.tls
+// come last (TLS.check).
 func (c *Config) checkServer() []error {
 	var found []error
 	if _, port, err := net.SplitHostPort(c.Server.Address); err != nil {
@@ -203,7 +206,40 @@ func (c *Config) checkServer() []error {
 	if c.Server.ShutdownDelay < 0 {
 		found = append(found, atf("server.shutdown_delay", "it is %s, and can't be negative", c.Server.ShutdownDelay))
 	}
+	return append(found, c.Server.TLS.check()...)
+}
+
+// check returns the problems of the server.tls section: a file without the
+// other, a relative path, and an interval that is negative or has no files
+// to read.
+func (t TLS) check() []error {
+	var found []error
+	for _, f := range []struct{ key, path, other string }{
+		{"cert_file", t.CertFile, "key_file"},
+		{"key_file", t.KeyFile, "cert_file"},
+	} {
+		switch {
+		case f.path == "" && t.on():
+			found = append(found, atf("server.tls."+f.key, "it is required with %s: set both files, or neither to serve plain HTTP", f.other))
+		case f.path != "" && !rooted(f.path):
+			found = append(found, atf("server.tls."+f.key, "want an absolute path, got %q: a relative one would depend on the working directory", f.path))
+		}
+	}
+	switch {
+	case t.Interval < 0:
+		found = append(found, atf("server.tls.interval", "it is %s, and can't be negative", t.Interval))
+	case t.Interval != 0 && !t.on():
+		found = append(found, atf("server.tls.interval", "it does nothing without cert_file and key_file: set them, or remove it"))
+	}
 	return found
+}
+
+// rooted reports whether path, which isn't empty, starts at the root: an
+// absolute path, or on Windows a path that starts with a slash or a
+// backslash, on the current drive. secretsource.Decode has the same rule for
+// the paths of the secrets.
+func rooted(path string) bool {
+	return filepath.IsAbs(path) || os.IsPathSeparator(path[0])
 }
 
 // checkRouter returns the problems of the router section. The base URL is

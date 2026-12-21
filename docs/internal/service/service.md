@@ -16,12 +16,13 @@ The code lives in:
 - `service/bodylimit.go`: `limitBodies`, the limit on a request's body in front of the mux
 - `service/cors.go`: `cors`, the answers to CORS in front of the limit, and `routeMethods`, the driver that keeps the methods of the routes
 - `service/refuse.go`: `refuse`, which writes an error before the mux, for the limit and CORS
+- `service/tls.go`: `certificates`, which serves the pair of `server.tls` and reads its files again
 - `service/migrate.go`: `migrate` and `generate`
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `serve` has no TLS yet. They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). They, the logs and traces, and the image are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -66,20 +67,26 @@ The tests in the module use an opener without a server behind it, because `start
 ```
 serve
   prepare             the same as config validate
+  loadCertificates    server.tls, when the file has it
   net.Listen          server.address
   probes.register     GET /healthz and GET /readyz on a ServeMux
   start               the routes on the same mux, through the nethttp adapter, whose methods routeMethods keeps
   cors                in front of everything: router.trusted_origins
   limitBodies         between cors and the mux: server.max_body_bytes
+  certificates.background   reads the files of server.tls again, until serve returns
   serveUntil
-    http.Server.Serve   with the timeouts of the server section
+    http.Server.Serve   with the timeouts of the server section, or ServeTLS with server.tls
     once ctx ends:
       keep-alives off, /readyz fails, and the server serves for server.shutdown_delay
       Shutdown          no new connection, and the requests in progress finish
       running.close     the instance, which sends the queued messages, then the database
 ```
 
-`serve` takes the port before `start`, so that a port in use stops the start before the database is opened or `Boot` records a version of the master secret.
+`serve` loads the certificate and takes the port before `start`, so that a pair that can't be used or a port in use stops the start before the database is opened or `Boot` records a version of the master secret. `config validate -database` loads the certificate too, as a check of the start.
+
+`certificates` holds the served pair in an atomic pointer, which `tls.Config.GetCertificate` reads at each handshake. Its watch reads both files at `server.tls.interval`, and compares the bytes of each with the served pair's. A renewal can change the certificate alone, since cert-manager reused the private key by default before v1.18. A new pair that can't be used is logged at Warn at each interval while the files hold it, as a failed read of the master secret's directory is, and the served pair stays. The key file is read by `secretsource.File`, which refuses a mode that lets other users read it. The watch runs on `serve`'s context, so it ends when the stop begins, and `serve` waits for it before it returns.
+
+`ServeTLS`, with the certificate in `TLSConfig`, turns HTTP/2 on as net/http does by default. Turning keep-alives off makes an HTTP/2 connection send GOAWAY once its streams are done, but one that is idle at that moment stays open until `Shutdown` (Go issue 26303). Its client keeps sending requests on it during `server.shutdown_delay`, which still get answers.
 
 The probes are on the mux before `start` mounts the routes. The mux panics on a second pattern that matches the same requests, and `nethttp`'s `Mount` returns that panic as an error, so a route at `GET /healthz` or `GET /readyz` fails the start. A plugin's route can be there under `base_path: /`, and the key set's route is at `jwt.jwks_path`, which the file sets. Registered after `Boot`, a probe would make `serve` panic instead.
 
@@ -135,6 +142,7 @@ An override that isn't valid YAML is reported without its value, and without the
 - `config validate -database` changes nothing in the database. `tests/service` runs it over a read-only connection, so a write by any later check fails there.
 - The example file and the variables on the API page work. `TestDocumentedFile` reads them from the page.
 - The probes answer at their paths, whatever the file mounts. A route at `GET /healthz` or `GET /readyz` fails the start, which `TestServeRefusesARouteAtTheProbesPath` checks.
+- A certificate whose files change is served without a restart, and a new pair that can't be used leaves the served one in place. `TestCertificatesReload` and `TestServeTLS` check both.
 - A stop closes the database last: the server stops taking requests and finishes those in progress, then the instance stops, then the database closes. A step that ran early would fail the requests or lose the queued messages. `TestServeUntilFinishesTheRequestsBeforeTheStop` and `tests/service` check the order.
 
 ## Design decisions
@@ -259,7 +267,7 @@ An override that isn't valid YAML is reported without its value, and without the
 
 **Context:** Every route takes a JSON body, so each cross-origin call needs a preflight unless the browser kept an earlier answer. Without `Access-Control-Max-Age`, a browser keeps one for 5 seconds.
 
-**Decision:** `Access-Control-Max-Age: 7200`, the most that Chrome keeps an answer, with no key. Decided by the user on 2026-12-21. A long time costs little: the browser checks `Access-Control-Allow-Origin` again on the answer to the request itself, so an origin removed from the list can't read anything once the service restarts.
+**Decision:** `Access-Control-Max-Age: 7200`, the most that Chrome keeps an answer, with no key. A long time costs little: the browser checks `Access-Control-Allow-Origin` again on the answer to the request itself, so an origin removed from the list can't read anything once the service restarts.
 
 ### A preflight from another origin gets 403
 
@@ -271,7 +279,31 @@ An override that isn't valid YAML is reported without its value, and without the
 - *The mux's answer.* `ServeMux` answers 405 to an `OPTIONS`, which points at the method and not at the origin.
 - *403 with `untrusted_origin`.* The answer of the origin check for the same origin.
 
-**Decision:** 403 with `untrusted_origin`. Decided by the user on 2026-12-21.
+**Decision:** 403 with `untrusted_origin`.
+
+### TLS takes two plain paths
+
+**Context:** The service can serve TLS itself, without a proxy in front. The secrets of the file are given as `{file: ...}`, `{dir: ...}` or `{env: ...}`.
+
+**Options considered:**
+
+- *The forms of the secrets.* A variable can't change while the process runs, so a renewal would need a restart. A directory of the secrets section holds the versions of one secret, and a pair isn't one.
+- *Two paths, `cert_file` and `key_file`.* A Kubernetes TLS Secret mounts as two files, and Go's `ListenAndServeTLS` and most servers take two paths.
+
+**Decision:** two paths. The key file still follows the rule of the secret files on its mode.
+
+### The files are read again at an interval, with a key
+
+**Context:** A renewed certificate has to be served without a restart. A mounted Secret changes on disk up to a minute or more after the Secret itself, and a certificate is renewed weeks before it expires.
+
+**Options considered:**
+
+- *A watch through inotify.* It is instant, but it needs a dependency. Kubernetes changes the files by replacing a link, which a watch on the files themselves misses, and some file systems, such as NFS, don't report changes.
+- *A reload on `SIGHUP`.* Kubernetes doesn't send one when a Secret changes.
+- *A fixed interval.* Reading two small files every 30 seconds costs nothing, and a key can be added later.
+- *An interval with a key, `server.tls.interval`.* The operator can choose it, as `secrets.interval` chooses the master secret's.
+
+**Decision:** an interval with a key. Left out or `0s`, it is 30 seconds, as for `secrets.interval`. The key can't be removed once it ships: if the files are ever watched for changes, it stays as the interval of a fallback poll, or is accepted and documented as unused.
 
 ### The openers are an argument of `Main`
 

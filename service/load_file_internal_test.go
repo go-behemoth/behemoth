@@ -102,6 +102,10 @@ server:
   max_body_bytes: 65536
   shutdown_delay: 5s
   shutdown_timeout: 25s
+  tls:
+    cert_file: /run/tls/tls.crt
+    key_file: /run/tls/tls.key
+    interval: 1m
 router:
   base_path: /auth
   base_url: https://auth.example.com
@@ -194,6 +198,7 @@ func TestLoadAFileWithEveryKey(t *testing.T) {
 			Address: "127.0.0.1:9090", ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 20 * time.Second,
 			WriteTimeout: 45 * time.Second, IdleTimeout: 11 * time.Minute, MaxBodyBytes: 65536,
 			ShutdownDelay: 5 * time.Second, ShutdownTimeout: 25 * time.Second,
+			TLS: TLS{CertFile: "/run/tls/tls.crt", KeyFile: "/run/tls/tls.key", Interval: time.Minute},
 		},
 		Router: httpapi.RouterConfig{
 			BasePath: "/auth", BaseURL: "https://auth.example.com", TrustedOrigins: []string{"https://app.example.com"},
@@ -290,6 +295,9 @@ func TestLoadServerDefaults(t *testing.T) {
 		"a duration of 0":  {"server: {write_timeout: 0s}", func(s *Server) { s.WriteTimeout = 0 }},
 		"a delay":          {"server: {shutdown_delay: 5s}", func(s *Server) { s.ShutdownDelay = 5 * time.Second }},
 		"a body size":      {"server: {max_body_bytes: 4096}", func(s *Server) { s.MaxBodyBytes = 4096 }},
+		"a certificate": {"server: {tls: {cert_file: /c, key_file: /k}}", func(s *Server) {
+			s.TLS = TLS{CertFile: "/c", KeyFile: "/k"}
+		}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cfg, _, err := load(writeFile(t, "version: 1\n"+tc.section+"\n"), nil)

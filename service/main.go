@@ -178,12 +178,18 @@ func configValidate(ctx context.Context, args, environ []string, stdout, stderr 
 	return exitOK
 }
 
-// checkStart reports whether the service can start with the secrets and the
-// database of a configuration file, without changing the database. cfg and app
+// checkStart reports whether the service can start with the secrets, the
+// certificate and the database of a configuration file, without changing the
+// database. cfg and app
 // are the results of prepare for the file, and openers are the databases it
 // could name. Warnings about the settings go to stderr.
 func checkStart(ctx context.Context, cfg *Config, app *engine.PreparedApp, openers []database.Opener, stderr io.Writer) error {
 	tel := telemetry.New(telemetry.NewTextLogger(stderr, slog.LevelWarn), nil, nil)
+	if cfg.Server.TLS.on() {
+		if _, err := loadCertificates(ctx, cfg.Server.TLS, tel.Logger); err != nil {
+			return err
+		}
+	}
 	svc, err := start(ctx, cfg, app, openers, nil, tel)
 	if err != nil {
 		return err

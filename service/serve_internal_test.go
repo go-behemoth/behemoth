@@ -3,8 +3,11 @@ package service
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log"
 	"net"
@@ -19,6 +22,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/go-behemoth/behemoth/storage/database"
+	"github.com/go-behemoth/behemoth/telemetry"
 )
 
 // logBuffer holds what a command that runs in another goroutine writes.
@@ -302,6 +306,99 @@ func TestServeAnswersCORS(t *testing.T) {
 	answer = send(http.MethodGet, pathHealthz, http.Header{}, "")
 	assert.Equal(t, http.StatusOK, answer.StatusCode)
 	assert.Equal(t, "Origin", answer.Header.Get("Vary"))
+}
+
+// tlsSection returns the server section that serves on a free port of
+// 127.0.0.1 with the files of settings.
+func tlsSection(settings TLS) string {
+	return fmt.Sprintf("{address: '127.0.0.1:0', tls: {cert_file: %s, key_file: %s, interval: %s}}",
+		settings.CertFile, settings.KeyFile, settings.Interval)
+}
+
+// With server.tls, the service serves its pair over TLS 1.2 or later, with
+// HTTP/2, and serves a new pair once the files change.
+func TestServeTLS(t *testing.T) {
+	first := newPair(t, time.Now().Add(time.Hour))
+	second := newPair(t, time.Now().Add(2*time.Hour))
+	m := newMount(t, first.certPEM, first.keyPEM)
+	db := &testDatabase{events: &events{}}
+	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{
+		"server": tlsSection(m.settings(10 * time.Millisecond)),
+	}), db)
+	address := cmd.address(t)
+
+	roots := x509.NewCertPool()
+	roots.AddCert(first.cert)
+	roots.AddCert(second.cert)
+	// send sends GET /healthz with client, and returns the answer.
+	send := func(client *http.Client) *http.Response {
+		t.Helper()
+		response, err := client.Get("https://" + address + pathHealthz)
+		require.NoError(t, err)
+		_, _ = io.Copy(io.Discard, response.Body)
+		require.NoError(t, response.Body.Close())
+		return response
+	}
+	newClient := func() *http.Client {
+		return &http.Client{
+			Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots}, ForceAttemptHTTP2: true},
+			Timeout:   5 * time.Second,
+		}
+	}
+	// get sends GET /healthz on a connection of its own.
+	get := func() *http.Response {
+		t.Helper()
+		client := newClient()
+		defer client.CloseIdleConnections()
+		return send(client)
+	}
+	answer := get()
+	assert.Equal(t, http.StatusOK, answer.StatusCode)
+	assert.Equal(t, "HTTP/2.0", answer.Proto)
+	assert.Equal(t, first.cert.SerialNumber, answer.TLS.PeerCertificates[0].SerialNumber)
+	loaded := cmd.stdout.withMessage(t, logCertificateLoaded)
+	require.Len(t, loaded, 1, cmd.stdout.String())
+	assert.Equal(t, first.expiresInLog, loaded[0]["expires"])
+
+	_, err := tls.DialWithDialer(&net.Dialer{Timeout: 5 * time.Second}, "tcp", address,
+		&tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS10, MaxVersion: tls.VersionTLS11})
+	assert.ErrorContains(t, err, "protocol version")
+
+	m.put(t, second.certPEM, second.keyPEM, 0o600)
+	require.Eventually(t, func() bool {
+		return get().TLS.PeerCertificates[0].SerialNumber.Cmp(second.cert.SerialNumber) == 0
+	}, 5*time.Second, 10*time.Millisecond, cmd.stdout.String())
+
+	// An HTTP/2 connection that is idle when the stop begins stays open
+	// until Shutdown, which closes it with a GOAWAY.
+	idle := newClient()
+	defer idle.CloseIdleConnections()
+	require.Equal(t, "HTTP/2.0", send(idle).Proto)
+	cmd.signal()
+	assert.Equal(t, 0, cmd.wait(t), cmd.stdout.String())
+	assert.Len(t, cmd.stdout.withMessage(t, logCertificateLoaded), 2)
+	assert.Empty(t, cmd.stdout.withMessage(t, logCertificateFailed))
+}
+
+// A pair that can't be served stops the start before the database is opened.
+func TestServeWithACertificateThatCantBeServed(t *testing.T) {
+	first := newPair(t, time.Now().Add(time.Hour))
+	m := newMount(t, first.certPEM, first.keyPEM)
+	m.put(t, first.certPEM, first.keyPEM, 0o644)
+	db := &testDatabase{events: &events{}}
+	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": tlsSection(m.settings(0))})
+	stdout := &logBuffer{}
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // a start that works serves until then
+	defer cancel()
+	code := serve(ctx, []string{"-config", writeFile(t, file)}, nil, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	assert.Equal(t, 1, code)
+	lines := stdout.withMessage(t, "the certificate can't be loaded")
+	require.Len(t, lines, 1, stdout.String())
+	assert.Equal(t, "ERROR", lines[0]["level"])
+	assert.Contains(t, lines[0][telemetry.FieldError], "server.tls.key_file: ")
+	assert.Contains(t, lines[0][telemetry.FieldError], "which lets other users read it")
+	assert.Empty(t, db.dsn, "the database was opened")
+	assert.Empty(t, stdout.withMessage(t, logServing))
 }
 
 // A route at the path of a probe makes the start fail, and the log names it.

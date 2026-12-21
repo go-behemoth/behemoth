@@ -2,7 +2,7 @@
 
 Package `service` sets Behemoth up from one configuration file, without Go code of your own. `behemothd` is its program. It includes every Behemoth plugin, and the PostgreSQL and MySQL adapters.
 
-**Experimental:** the file's keys can still change. `behemothd serve` doesn't serve TLS yet.
+**Experimental:** the file's keys can still change.
 
 ## Write the file
 
@@ -148,6 +148,7 @@ behemothd config validate -config config.yaml -database
 The command needs every secret that the file names, and checks these points:
 
 - whether the secrets can be read, and whether the database can be reached
+- whether the certificate and the key of `server.tls` can be read, and make a pair
 - whether the database has the tables and columns that the service needs
 - whether the source of the master secret still has every version that [values can depend on](secrets.md#the-check-at-start)
 - whether a plugin that sends mail or SMS has the `mail` or `sms` section it needs
@@ -233,7 +234,42 @@ server:
 - `shutdown_delay`: how long the service goes on taking requests once a stop has begun, while `/readyz` answers 503.
 - `shutdown_timeout`: the time that the rest of a stop may take.
 
-[Stop the service](#stop-the-service) describes the two. Each duration has to be positive, except `shutdown_delay`, which can be 0, and `max_body_bytes` has to be positive.
+[Stop the service](#stop-the-service) describes the two. Each duration has to be positive, except `shutdown_delay`, which can be 0, and `max_body_bytes` has to be positive. [Serve TLS](#serve-tls) describes the `tls` section.
+
+### Serve TLS
+
+Without a `tls` section, the service serves plain HTTP, for a load balancer or an ingress in front that ends TLS. To serve TLS itself, give it the files of a certificate and its private key, in PEM:
+
+```yaml
+server:
+  tls:
+    cert_file: /run/tls/tls.crt
+    key_file: /run/tls/tls.key
+    interval: 30s
+```
+
+- `cert_file`: the certificate, followed by the intermediate certificates that a client needs to verify it.
+- `key_file`: the private key. As with the files of the master secret, a mode that lets other users read it, such as `0644`, is refused.
+- `interval`: how often the service reads the two files again. Left out or `0s`, it is 30 seconds.
+
+Set both files or neither, with absolute paths. The service accepts TLS 1.2 and 1.3, and serves HTTP/2 along with HTTP/1.1.
+
+Before it opens the database, the service loads the pair, and exits when a file can't be read or the two don't make a pair. While it runs, it reads both files at each interval. When their content has changed, new connections get the new pair, and the log has a `certificate loaded` line with its expiry. A new pair that can't be used, such as a new certificate with the old key, gives a `certificate reload failed` line at the `WARN` level. The service then keeps serving the pair it has, and tries again at the next interval. A tool that writes one file and then the other can cause one such line.
+
+On Kubernetes, a Secret of type `kubernetes.io/tls` holds the two files as `tls.crt` and `tls.key`. Mount it as [the master secret's Secret](secrets.md#mount-a-secret-on-kubernetes) is mounted:
+
+```yaml
+volumes:
+  - name: tls
+    secret:
+      secretName: auth-tls
+      defaultMode: 0440
+```
+
+- Set `defaultMode`, with `fsGroup` for a process that doesn't run as root. Without it, the key file has mode `0644`, and the service refuses it.
+- Mount the whole Secret. Kubernetes doesn't update a file mounted with `subPath`, so a renewed certificate would never arrive.
+- Kubernetes updates the files of a running pod within the kubelet's sync period, one minute by default, plus the delay of its cache. A renewed certificate reaches the service after that, and up to one `interval` later. cert-manager renews a certificate when a third of its lifetime is left, by default, so the delay doesn't matter.
+- Set `scheme: HTTPS` in the pod's probes. The kubelet doesn't verify the certificate of a probe.
 
 ### Limit the size of a request body
 
@@ -316,6 +352,8 @@ The service writes its log to standard output, one JSON object per line, at the 
 | `serving` | The service takes requests. Its `address` field is the address it listens on. |
 | `not ready` | At the `WARN` level, `/readyz` answered 503 after it had answered 200. The `error` field says why, such as `database: context deadline exceeded`. |
 | `ready again` | `/readyz` answered 200 after it had answered 503. |
+| `certificate loaded` | The service loaded the pair of `server.tls`, at the start or after the files changed. Its `expires` field is the certificate's expiry, such as `2027-03-21T09:12:44Z`. |
+| `certificate reload failed` | At the `WARN` level, the files of `server.tls` changed, and the new pair can't be used. The `error` field says why. The service keeps the pair it has. |
 | `stopping` | A signal started the stop. |
 | `stopped` | Every step of the stop finished. The exit code is 0. |
 

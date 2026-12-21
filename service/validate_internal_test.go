@@ -78,6 +78,9 @@ func TestPrepareAccepts(t *testing.T) {
 		"a delay before the stop":                   {"server": "{shutdown_delay: 5s}"},
 		"a smaller body":                            {"server": "{max_body_bytes: 4096}"},
 		"no delay before the stop":                  {"server": "{shutdown_delay: 0s}"},
+		"a certificate":                             {"server": "{tls: {cert_file: /run/tls/tls.crt, key_file: /run/tls/tls.key}}"},
+		"a certificate read every minute":           {"server": "{tls: {cert_file: /run/tls/tls.crt, key_file: /run/tls/tls.key, interval: 1m}}"},
+		"an interval of 0":                          {"server": "{tls: {interval: 0s}}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := prepare(writeFile(t, fileWith(changes)), nil, Factories(), Openers())
@@ -127,6 +130,19 @@ func TestPrepareRefuses(t *testing.T) {
 			"FILE: server.max_body_bytes: it is 0, and has to be positive: with 0, every request with a body would get 413"}},
 		"a negative body size": {map[string]string{"server": "{max_body_bytes: -1}"}, []string{
 			"FILE: server.max_body_bytes: it is -1, and has to be positive"}},
+		"a certificate without its key": {map[string]string{"server": "{tls: {cert_file: /run/tls/tls.crt}}"}, []string{
+			"FILE: server.tls.key_file: it is required with cert_file: set both files, or neither to serve plain HTTP"}},
+		"a key without its certificate": {map[string]string{"server": "{tls: {key_file: /run/tls/tls.key}}"}, []string{
+			"FILE: server.tls.cert_file: it is required with key_file"}},
+		"relative paths": {map[string]string{"server": "{tls: {cert_file: tls.crt, key_file: ./tls.key}}"}, []string{
+			`FILE: server.tls.cert_file: want an absolute path, got "tls.crt": a relative one would depend on the working directory`,
+			`FILE: server.tls.key_file: want an absolute path, got "./tls.key"`}},
+		"a negative interval": {map[string]string{"server": "{tls: {cert_file: /c, key_file: /k, interval: -1s}}"}, []string{
+			"FILE: server.tls.interval: it is -1s, and can't be negative"}},
+		"an interval without files": {map[string]string{"server": "{tls: {interval: 1m}}"}, []string{
+			"FILE: server.tls.interval: it does nothing without cert_file and key_file: set them, or remove it"}},
+		"a negative interval without files": {map[string]string{"server": "{tls: {interval: -1s}}"}, []string{
+			"FILE: server.tls.interval: it is -1s, and can't be negative"}},
 		"no base URL": {map[string]string{"router": ""}, []string{
 			"FILE: router.base_url: it is required: set the address that browsers reach the service at"}},
 		"a base URL with a path": {map[string]string{"router": "{base_url: https://example.com/auth}"}, []string{

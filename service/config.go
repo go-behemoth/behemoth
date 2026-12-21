@@ -162,8 +162,9 @@ func (m Migration) migrationConfig() migration.MigrationConfig {
 
 // Server is the section of the configuration file for the listener of the
 // serve command: where it listens, how long a connection may take, how large
-// a request body may be, and how long a stop may take. A key that the file leaves out keeps the default that
-// its field names. Every duration has to be positive, except ShutdownDelay,
+// a request body may be, how long a stop may take, and the certificate it
+// serves TLS with. A key that the file leaves out keeps the default that its
+// field names. Every duration has to be positive, except ShutdownDelay,
 // which can be 0.
 type Server struct {
 	// Address is the host and the port to listen on, such as ":8080" or
@@ -206,4 +207,43 @@ type Server struct {
 	// queued, and closes the database. Default 8s, under the 10 seconds that
 	// Docker waits after a stop request before it kills a container.
 	ShutdownTimeout time.Duration `config:"shutdown_timeout"`
+
+	// TLS is the certificate that the service serves TLS with. Without it,
+	// the service serves plain HTTP, for a proxy in front that ends TLS.
+	TLS TLS `config:"tls"`
+}
+
+// TLS is the server.tls section: the files of a certificate and its private
+// key, in PEM, as a Kubernetes Secret of type kubernetes.io/tls mounts them
+// (tls.crt and tls.key). The two files are set together or not at all, and
+// their paths are absolute. The service reads them again at an interval, so
+// that a renewed certificate is served without a restart.
+//
+// TLS takes two paths, and not the forms of the secrets section: a variable
+// can't change while the process runs, and a directory of the secrets section
+// holds the versions of one secret.
+type TLS struct {
+	// CertFile is the path of the certificate, followed by the intermediate
+	// certificates that a client needs to verify it.
+	CertFile string `config:"cert_file"`
+	// KeyFile is the path of the certificate's private key. As a file of the
+	// secrets section, it is refused when its mode lets other users read it.
+	KeyFile string `config:"key_file"`
+	// Interval is how often the two files are read again. Zero means
+	// defaultTLSInterval (30s), and a negative interval is refused. It goes
+	// with CertFile and KeyFile only.
+	Interval time.Duration `config:"interval"`
+}
+
+// on reports whether the section names a certificate, so that the service
+// serves TLS.
+func (t TLS) on() bool { return t.CertFile != "" || t.KeyFile != "" }
+
+// interval returns how often the files are read again: Interval, or
+// defaultTLSInterval when it is 0.
+func (t TLS) interval() time.Duration {
+	if t.Interval == 0 {
+		return defaultTLSInterval
+	}
+	return t.Interval
 }

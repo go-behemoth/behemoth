@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -42,6 +43,26 @@ func TestValidateWithTheDatabase(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, stdout, "Not checked: the secrets, the database,")
 	assert.Contains(t, stdout, "Add -database to check them.")
+}
+
+// With -database, the command loads the certificate of server.tls too.
+func TestValidateWithTheDatabaseLoadsTheCertificate(t *testing.T) {
+	first := newPair(t, time.Now().Add(time.Hour))
+	m := newMount(t, first.certPEM, first.keyPEM)
+	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": tlsSection(m.settings(0))})
+	_, code, stdout, stderr := validateOn(t, &testDatabase{}, file, "-database")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, "no problem found, and the service can start")
+	assert.NotContains(t, stderr, logCertificateLoaded, "a line at Info")
+
+	m.put(t, first.certPEM, first.keyPEM, 0o644)
+	db := &testDatabase{}
+	path, code, stdout, stderr := validateOn(t, db, file, "-database")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, path+": the file has no problem, and the service can't start with it: server.tls.key_file: ")
+	assert.Contains(t, stderr, "which lets other users read it")
+	assert.Empty(t, db.dsn, "the database was opened")
 }
 
 func TestValidateReportsAServiceThatCantStart(t *testing.T) {
