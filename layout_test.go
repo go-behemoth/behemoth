@@ -28,7 +28,7 @@ var layoutRows = [][]string{
 	{"core/hooks"},
 	{"auth", "dispatch", "ratelimit", "messaging"},
 	{"httpapi"},
-	{"plugins/*"},
+	{"plugins/*", "internal/routertest"},
 	{"engine", "internal/migratecmd", "cli", "cmd/*"},
 	{"service", "service/*"},
 	{"examples/*", "tests", "tests/*"},

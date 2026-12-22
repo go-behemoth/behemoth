@@ -9,6 +9,7 @@ package chi
 import (
 	"fmt"
 	"net/http"
+	"regexp"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/httpapi"
@@ -27,33 +28,46 @@ func New(router chi.Router) *ChiDriver {
 
 // Mount implements [httpapi.FrameworkDriver].
 //
-// Unlike gin and echo, chi silently replaces a route registered twice, so
-// conflicts with the application's existing routes are checked here, by
-// exact method and pattern. Panics chi raises for an invalid route are
-// returned as errors.
+// chi silently replaces a route registered twice, so conflicts with the
+// application's existing routes are checked here, by method and pattern. To
+// chi, two patterns that differ only in the names of their parameters are
+// one route, so the names are left out of the comparison. Panics chi raises
+// for an invalid route are returned as errors.
 func (cd *ChiDriver) Mount(routes ...httpapi.Route) error {
 	existing, err := cd.existingRoutes()
 	if err != nil {
 		return err
 	}
 	for _, rt := range routes {
-		if existing[routeKey{rt.Method, rt.Path}] {
+		key := newRouteKey(rt.Method, rt.Path)
+		if existing[key] {
 			return fmt.Errorf("chi: cannot mount %s %s: route already registered", rt.Method, rt.Path)
 		}
 		if err := cd.handle(rt); err != nil {
 			return err
 		}
-		existing[routeKey{rt.Method, rt.Path}] = true
+		existing[key] = true
 	}
 	return nil
 }
 
 type routeKey struct{ method, path string }
 
+// paramName matches the opening of a parameter and its name: "{id" of
+// "{id}" and of "{id:[0-9]+}". The expression after the colon stays in the
+// key, because chi keeps such a route apart from one without it.
+var paramName = regexp.MustCompile(`\{[^{}:]*`)
+
+// newRouteKey returns the key that two routes share when chi would answer
+// the same requests with them.
+func newRouteKey(method, path string) routeKey {
+	return routeKey{method, paramName.ReplaceAllString(path, "{")}
+}
+
 func (cd *ChiDriver) existingRoutes() (map[routeKey]bool, error) {
 	existing := map[routeKey]bool{}
 	err := chi.Walk(cd.router, func(method, route string, _ http.Handler, _ ...func(http.Handler) http.Handler) error {
-		existing[routeKey{method, route}] = true
+		existing[newRouteKey(method, route)] = true
 		return nil
 	})
 	if err != nil {

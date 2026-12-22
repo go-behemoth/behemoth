@@ -205,6 +205,9 @@ Tags are never moved or deleted after they are pushed.
 - `messaging.DefaultMailer.Close` and `messaging.DefaultSMS.Close` return nil when no message is queued or being sent, even when their context has already ended. With such a context they almost always returned its error, even for a queue that never held a message. These are the methods that `Mailer.Close` and `SMS.Close` ran, and that `engine.Instance.Close` calls now.
 - `engine.Boot` fails on a `RateLimitConfig.FailureMode` it does not know, such as `"fail-closed"`. A check with such a mode used to let the request through when its count failed, as `core.FailOpen` does.
 - The error of a call that fails in `outbound.Do`, `GetJSON`, or `PostForm` names the URL without its query, as their other errors do. It quoted the whole URL, and a query can hold a secret.
+- `Boot` returns an error on Echo, chi, and Fiber when one of your routes and a route of Behemoth's have the same method and path but another name for a path parameter, such as `/users/{name}` and `/users/{id}`. On Echo and chi, Behemoth's route replaced yours without an error, and on Fiber, Behemoth's was never reached. The same holds for the routes of two plugins. Behemoth's own plugins have no route with a path parameter.
+- `Boot` returns an error on Echo when you registered one of Behemoth's paths for every method with `e.Any`. Behemoth's route took its method from your handler without an error.
+- `Boot` returns an error on Echo for a plugin's route without a method, as on the other routers. Echo accepted the route and never answered with it.
 
 ### Security
 

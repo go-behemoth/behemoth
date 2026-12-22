@@ -307,3 +307,19 @@ func TestRequestStaysValidAfterTheHandler(t *testing.T) {
 		}
 	}
 }
+
+// To fiber, a parameter with a constraint is another route than one
+// without: the first answers what its constraint allows, and the second the
+// rest.
+func TestParameterWithAConstraintIsNotAConflict(t *testing.T) {
+	app := fiber.New()
+	app.Get("/api/auth/users/:number<int>", func(c fiber.Ctx) error { return c.SendStatus(http.StatusTeapot) })
+	if err := New(app).Mount(httpapi.Route{Method: http.MethodGet, Path: "/api/auth/users/{id}", Handler: ok}); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/api/auth/users/42": http.StatusTeapot, "/api/auth/users/ada": http.StatusOK} {
+		if resp, _ := serve(t, app, httptest.NewRequest(http.MethodGet, path, nil)); resp.StatusCode != want {
+			t.Errorf("GET %s = %d, want %d", path, resp.StatusCode, want)
+		}
+	}
+}

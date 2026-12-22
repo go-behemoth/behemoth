@@ -10,6 +10,8 @@ The code lives in:
 - `.github/codecov.yml`: what Codecov does with the uploaded profile
 - `tests/testutils/test_setup.go`: the database containers and their images
 - `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
+- `internal/routertest`: the contract suite of the router adapters
+- `crypto/library_contract_test.go`: the contract tests of golang-jwt
 - `tests/plugins/faults_test.go`, `tests/plugins/plugin_contract_test.go`: the failure injection tests
 
 ---
@@ -108,6 +110,26 @@ Two test files in `tests/plugins` check every flow of every plugin under failure
 `plugin_contract_test.go` checks the plugins outside a flow: each passes on a failed declaration or handler registration instead of starting with part of its declarations; a flow called before `Boot` returns a configuration error; and no malformed body makes a route answer 5xx.
 
 To cover a new flow, add it to `faultFlows`: a function that prepares the application for a new user, and returns the flow. The SQLite database of these tests does not sync to disk, which keeps the thousands of transactions they run to a second or two.
+
+---
+
+## Contract tests of libraries
+
+Some code relies on what a library does and not only on its API: that a duplicate route is an error, or which error a missing claim gives. An update can change that and still compile. A contract test asserts the behavior, so that the update fails a test and someone decides.
+
+- **The routers:** `internal/routertest` is one suite that the tests of all five router adapters run (`TestRouterContract`). What Behemoth promises on every router is checked the same way for each: the decoded parameters, the request, the response, and the refused conflicts. What the routers answer differently is declared in each adapter's test as `routertest.Answers`, and `docs/api/routers.md` shows it to plugin authors. The suite uses the standard library alone, because the adapters' modules have no test dependencies.
+- **golang-jwt:** `crypto/library_contract_test.go` calls the library directly. Each test names the code that relies on what it checks. `crypto/token_refusals_test.go` checks the outcome, which tokens Behemoth refuses and with which code.
+
+To write one for another library:
+
+1. Assert only what Behemoth's code relies on. A test of the library's other behavior, or of the wording of a message that no code reads, fails on updates that change nothing for Behemoth.
+2. Call the library directly, and name the code that relies on the behavior in the test's comment. The person who reads the failure then knows what to review.
+3. Put the test in the module that requires the library, so that it runs with the version the update brings.
+4. Run it once against an older release that behaves differently, if there is one, to see it fail.
+
+When a contract test fails on an update, read the code it names first. Then change the code, or accept the new behavior: update the test, and add a changelog entry if an application can see the difference.
+
+A contract test finds only a change to something it asserts. Read the release notes of a library that security depends on, whatever the tests say.
 
 ---
 
