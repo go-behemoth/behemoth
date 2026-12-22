@@ -605,6 +605,23 @@ type SendRequest struct {
 	userID string
 }
 
+// FromMap sets the request from a request body: "phone_number" and the
+// optional "metadata". A missing number is left empty, for SendCode to
+// refuse. A value of the wrong type is a validation error.
+func (r *SendRequest) FromMap(data map[string]any) error {
+	const op = "phonenumber.SendCode"
+	number, err := stringField(op, data, HookValuePhoneNumber)
+	if err != nil {
+		return err
+	}
+	metadata, err := metadataField(op, data)
+	if err != nil {
+		return err
+	}
+	r.PhoneNumber, r.Metadata = number, metadata
+	return nil
+}
+
 // SendResult is what SendCode and RequestPasswordReset return, and what
 // handlers on auth.phoneNumber.afterSend receive. It does not hold the code.
 type SendResult struct {
@@ -772,6 +789,23 @@ type VerifyRequest struct {
 	Code        string
 }
 
+// FromMap sets the request from a request body: "phone_number" and "code".
+// A missing value is left empty, for Verify to refuse. One that is not a
+// string is a validation error.
+func (r *VerifyRequest) FromMap(data map[string]any) error {
+	const op = "phonenumber.Verify"
+	number, err := stringField(op, data, HookValuePhoneNumber)
+	if err != nil {
+		return err
+	}
+	code, err := stringField(op, data, keyCode)
+	if err != nil {
+		return err
+	}
+	r.PhoneNumber, r.Code = number, code
+	return nil
+}
+
 // VerifyResult is what Verify returns. One of its two fields is set.
 type VerifyResult struct {
 	// User is the user who now holds the number, when a number was added.
@@ -801,7 +835,7 @@ func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*VerifyResult, 
 		}
 		return &VerifyResult{User: user}, nil
 	}
-	result, err := p.SignInWithCode(ctx, req.PhoneNumber, req.Code)
+	result, err := p.SignInWithCode(ctx, SignInWithCodeRequest(req))
 	if err != nil {
 		return nil, err
 	}
@@ -897,6 +931,15 @@ func (p *Plugin) verifyBody(hctx *core.HookContext, in verifyInput) (*models.Use
 	return user, nil
 }
 
+// SignInWithCodeRequest is the input of SignInWithCode. It has no FromMap: a
+// client signs in by code through the verify route, whose input is a
+// VerifyRequest.
+type SignInWithCodeRequest struct {
+	// PhoneNumber is the number the code was sent to, in E.164 form.
+	PhoneNumber string
+	Code        string
+}
+
 // signInInput is the input of the wrapped flow behind SignInWithCode. Its
 // payload on auth.signIn.before is "method" and "phone_number". The code is
 // not in it, and nothing is read back: a handler can stop the sign-in, but
@@ -911,17 +954,17 @@ func (v *signInInput) ToMap() (map[string]any, error) {
 
 func (v *signInInput) FromMap(map[string]any) error { return nil }
 
-// SignInWithCode signs in the user who holds phoneNumber, once code is the
-// one SendCode sent to it. The session is pending instead of active when a
-// handler on auth.signIn.credentialsVerified asked for a second factor.
+// SignInWithCode signs in the user who holds the number, once the code is
+// the one SendCode sent to it. The session is pending instead of active when
+// a handler on auth.signIn.credentialsVerified asked for a second factor.
 //
 // A number nobody holds and a code that is wrong, expired, used or out of
 // attempts get one error with ErrorCodeInvalidCode. It fires core's
 // auth.signIn.before, .after and .failed, like every sign-in; the result's
 // Method is "phonenumber". The raw session token is in the result and is the
 // caller's to deliver.
-func (p *Plugin) SignInWithCode(ctx context.Context, phoneNumber, code string) (*core.SignInResult, error) {
-	number, err := Parse(phoneNumber)
+func (p *Plugin) SignInWithCode(ctx context.Context, req SignInWithCodeRequest) (*core.SignInResult, error) {
+	number, err := Parse(req.PhoneNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -930,7 +973,7 @@ func (p *Plugin) SignInWithCode(ctx context.Context, phoneNumber, code string) (
 		return nil, err
 	}
 	hctx.Values[hooks.HookValueMethod] = PluginName // core's per-address limit counts each method apart
-	return p.signIn(hctx, signInInput{number: number, code: code})
+	return p.signIn(hctx, signInInput{number: number, code: req.Code})
 }
 
 func (p *Plugin) signInBody(hctx *core.HookContext, in signInInput) (*core.SignInResult, error) {
@@ -1032,6 +1075,20 @@ func stringField(op string, data map[string]any, key string) (string, error) {
 	}
 }
 
+// metadataField reads the optional "metadata" object of a request body.
+func metadataField(op string, data map[string]any) (behemoth.M, error) {
+	switch v := data[keyMetadata].(type) {
+	case nil:
+		return nil, nil
+	case behemoth.M: // a map the application built
+		return v, nil
+	case map[string]any: // a decoded request body
+		return v, nil
+	default:
+		return nil, errs.NewInvalidInputError(op, keyMetadata, keyMetadata+" must be an object", nil)
+	}
+}
+
 // SignIn verifies a phone number and a password and creates a session for
 // the user who holds the number. It is the email/password plugin's sign-in
 // with another lookup (emailpassword.Plugin.SignInWith), as the username
@@ -1071,6 +1128,21 @@ type ResetRequest struct {
 	Metadata behemoth.M
 }
 
+// FromMap sets the request from a request body, as SendRequest.FromMap does.
+func (r *ResetRequest) FromMap(data map[string]any) error {
+	const op = "phonenumber.RequestPasswordReset"
+	number, err := stringField(op, data, HookValuePhoneNumber)
+	if err != nil {
+		return err
+	}
+	metadata, err := metadataField(op, data)
+	if err != nil {
+		return err
+	}
+	r.PhoneNumber, r.Metadata = number, metadata
+	return nil
+}
+
 // RequestPasswordReset sends a code to the user who holds the number, with
 // which ResetPassword sets a new password. Its errors and its result are
 // SendCode's: a number nobody holds is a result with Sent false, not an
@@ -1102,8 +1174,38 @@ func (v *resetInput) ToMap() (map[string]any, error) {
 
 func (v *resetInput) FromMap(map[string]any) error { return nil }
 
-// ResetPassword sets newPassword on the user who holds phoneNumber, once
-// code is the one RequestPasswordReset sent to it. It returns the user.
+// ResetPasswordRequest is the input of ResetPassword.
+type ResetPasswordRequest struct {
+	// PhoneNumber is the number the code was sent to, in E.164 form.
+	PhoneNumber string
+	Code        string
+	// Password is the new password.
+	Password string
+}
+
+// FromMap sets the request from a request body: "phone_number", "code" and
+// "password". A missing value is left empty, for ResetPassword to refuse.
+// One that is not a string is a validation error.
+func (r *ResetPasswordRequest) FromMap(data map[string]any) error {
+	const op = "phonenumber.ResetPassword"
+	number, err := stringField(op, data, HookValuePhoneNumber)
+	if err != nil {
+		return err
+	}
+	code, err := stringField(op, data, keyCode)
+	if err != nil {
+		return err
+	}
+	password, err := stringField(op, data, keyPassword)
+	if err != nil {
+		return err
+	}
+	r.PhoneNumber, r.Code, r.Password = number, code, password
+	return nil
+}
+
+// ResetPassword sets a new password on the user who holds the number, once
+// the code is the one RequestPasswordReset sent to it. It returns the user.
 //
 // The password is the email/password plugin's to set
 // (emailpassword.Plugin.SetPassword): its rules apply, every session of the
@@ -1116,12 +1218,12 @@ func (v *resetInput) FromMap(map[string]any) error { return nil }
 // It fires auth.phoneNumber.beforePasswordReset, .afterPasswordReset and
 // .passwordResetFailed. It is the flow behind POST
 // /phone-number/reset-password.
-func (p *Plugin) ResetPassword(ctx context.Context, phoneNumber, code, newPassword string) (*models.User, error) {
+func (p *Plugin) ResetPassword(ctx context.Context, req ResetPasswordRequest) (*models.User, error) {
 	const op = "phonenumber.ResetPassword"
 	if !p.opts.PasswordReset {
 		return nil, errResetOff(op)
 	}
-	number, err := Parse(phoneNumber)
+	number, err := Parse(req.PhoneNumber)
 	if err != nil {
 		return nil, err
 	}
@@ -1129,10 +1231,10 @@ func (p *Plugin) ResetPassword(ctx context.Context, phoneNumber, code, newPasswo
 	if err != nil {
 		return nil, err
 	}
-	if err := p.passwords.ValidatePassword(newPassword); err != nil {
+	if err := p.passwords.ValidatePassword(req.Password); err != nil {
 		return nil, err
 	}
-	return p.reset(hctx, resetInput{number: number, code: code, password: newPassword})
+	return p.reset(hctx, resetInput{number: number, code: req.Code, password: req.Password})
 }
 
 func (p *Plugin) resetBody(hctx *core.HookContext, in resetInput) (*models.User, error) {
@@ -1196,25 +1298,14 @@ func (p *Plugin) SetPhoneNumber(ctx context.Context, userID, phoneNumber string)
 	return p.write(ctx, userID, number)
 }
 
-// body decodes a request body as a map.
-func body(rctx *httpapi.RequestContext, op string) (behemoth.M, error) {
+// decode reads the request's JSON body into in. A body that is not a JSON
+// object is a validation error.
+func decode(rctx *httpapi.RequestContext, op string, in interface{ FromMap(map[string]any) error }) error {
 	var data behemoth.M
 	if err := json.NewDecoder(rctx.Request.Body).Decode(&data); err != nil {
-		return nil, errs.NewValidationError(op, "request", err)
+		return errs.NewValidationError(op, "request", err)
 	}
-	return data, nil
-}
-
-// metadataField reads the optional "metadata" object of a request body.
-func metadataField(op string, data behemoth.M) (behemoth.M, error) {
-	switch v := data[keyMetadata].(type) {
-	case nil:
-		return nil, nil
-	case map[string]any:
-		return v, nil
-	default:
-		return nil, errs.NewInvalidInputError(op, keyMetadata, keyMetadata+" must be an object", nil)
-	}
+	return in.FromMap(data)
 }
 
 // handleSend answers every well-formed request the same: the flow's result
@@ -1222,20 +1313,11 @@ func metadataField(op string, data behemoth.M) (behemoth.M, error) {
 // validation error and a rate limit are the flow's errors and are reported,
 // since they do not depend on who holds the number.
 func (p *Plugin) handleSend(rctx *httpapi.RequestContext) error {
-	const op = "phonenumber.SendCode"
-	data, err := body(rctx, op)
-	if err != nil {
+	var req SendRequest
+	if err := decode(rctx, "phonenumber.SendCode", &req); err != nil {
 		return err
 	}
-	number, err := stringField(op, data, HookValuePhoneNumber)
-	if err != nil {
-		return err
-	}
-	metadata, err := metadataField(op, data)
-	if err != nil {
-		return err
-	}
-	if _, err := p.SendCode(rctx.Ctx, SendRequest{PhoneNumber: number, Metadata: metadata}); err != nil {
+	if _, err := p.SendCode(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})
@@ -1245,20 +1327,11 @@ func (p *Plugin) handleSend(rctx *httpapi.RequestContext) error {
 // the way every sign-in route does (httpapi.WriteSignIn) for one who signed
 // in.
 func (p *Plugin) handleVerify(rctx *httpapi.RequestContext) error {
-	const op = "phonenumber.Verify"
-	data, err := body(rctx, op)
-	if err != nil {
+	var req VerifyRequest
+	if err := decode(rctx, "phonenumber.Verify", &req); err != nil {
 		return err
 	}
-	number, err := stringField(op, data, HookValuePhoneNumber)
-	if err != nil {
-		return err
-	}
-	code, err := stringField(op, data, keyCode)
-	if err != nil {
-		return err
-	}
-	result, err := p.Verify(rctx.Ctx, VerifyRequest{PhoneNumber: number, Code: code})
+	result, err := p.Verify(rctx.Ctx, req)
 	if err != nil {
 		return err
 	}
@@ -1275,12 +1348,8 @@ func (p *Plugin) handleVerify(rctx *httpapi.RequestContext) error {
 // handleSignIn decodes the body, calls SignIn and answers with
 // httpapi.WriteSignIn. It returns the flow's error unchanged.
 func (p *Plugin) handleSignIn(rctx *httpapi.RequestContext) error {
-	data, err := body(rctx, "phonenumber.SignIn")
-	if err != nil {
-		return err
-	}
 	var creds Credentials
-	if err := creds.FromMap(data); err != nil {
+	if err := decode(rctx, "phonenumber.SignIn", &creds); err != nil {
 		return err
 	}
 	result, err := p.SignIn(rctx.Ctx, creds)
@@ -1293,20 +1362,11 @@ func (p *Plugin) handleSignIn(rctx *httpapi.RequestContext) error {
 // handleResetRequest answers every well-formed request the same, like
 // handleSend.
 func (p *Plugin) handleResetRequest(rctx *httpapi.RequestContext) error {
-	const op = "phonenumber.RequestPasswordReset"
-	data, err := body(rctx, op)
-	if err != nil {
+	var req ResetRequest
+	if err := decode(rctx, "phonenumber.RequestPasswordReset", &req); err != nil {
 		return err
 	}
-	number, err := stringField(op, data, HookValuePhoneNumber)
-	if err != nil {
-		return err
-	}
-	metadata, err := metadataField(op, data)
-	if err != nil {
-		return err
-	}
-	if _, err := p.RequestPasswordReset(rctx.Ctx, ResetRequest{PhoneNumber: number, Metadata: metadata}); err != nil {
+	if _, err := p.RequestPasswordReset(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})
@@ -1315,24 +1375,11 @@ func (p *Plugin) handleResetRequest(rctx *httpapi.RequestContext) error {
 // handleReset returns ResetPassword's error unchanged. It delivers no
 // session token: a reset does not sign the user in.
 func (p *Plugin) handleReset(rctx *httpapi.RequestContext) error {
-	const op = "phonenumber.ResetPassword"
-	data, err := body(rctx, op)
-	if err != nil {
+	var req ResetPasswordRequest
+	if err := decode(rctx, "phonenumber.ResetPassword", &req); err != nil {
 		return err
 	}
-	number, err := stringField(op, data, HookValuePhoneNumber)
-	if err != nil {
-		return err
-	}
-	code, err := stringField(op, data, keyCode)
-	if err != nil {
-		return err
-	}
-	password, err := stringField(op, data, keyPassword)
-	if err != nil {
-		return err
-	}
-	if _, err := p.ResetPassword(rctx.Ctx, number, code, password); err != nil {
+	if _, err := p.ResetPassword(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "password_reset"})

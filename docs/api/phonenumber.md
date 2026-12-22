@@ -167,11 +167,13 @@ sent, err = phones.SendCode(ctx, phonenumber.SendRequest{PhoneNumber: number})  
 
 admin := identity.WithCaller(ctx, identity.System("support-tool"))
 user, err := phones.AddNumber(admin, userID, number, code) // admin: a user adds their own with Verify
-result, err := phones.SignInWithCode(ctx, number, code)
+result, err := phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: number, Code: code})
 result, err = phones.SignIn(ctx, phonenumber.Credentials{PhoneNumber: number, Password: password})
 
 sent, err = phones.RequestPasswordReset(ctx, phonenumber.ResetRequest{PhoneNumber: number})
-user, err = phones.ResetPassword(ctx, number, code, newPassword)
+user, err = phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{
+	PhoneNumber: number, Code: code, Password: newPassword,
+})
 
 user, err = phones.SetPhoneNumber(admin, userID, number) // admin; no code; "" removes the number
 number, ok, err := phonenumber.Column.Get(user)

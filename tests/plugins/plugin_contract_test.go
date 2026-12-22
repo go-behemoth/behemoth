@@ -184,7 +184,7 @@ func TestPluginsRefuseToRunBeforeBoot(t *testing.T) {
 			return err
 		},
 		"phonenumber.SignInWithCode": func() error {
-			_, err := phones.SignInWithCode(ctx, "+14155550100", "123456")
+			_, err := phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: "+14155550100", Code: "123456"})
 			return err
 		},
 		"phonenumber.SetPhoneNumber": func() error {

@@ -206,7 +206,7 @@ func TestPostedMessagesSignAUserIn(t *testing.T) {
 	assert.Equal(t, "sms.sign_in", sms.Type)
 	assert.Equal(t, number, sms.Data.To)
 	assert.Equal(t, a.user.ID, sms.Data.User["id"])
-	byCode, err := a.phones.SignInWithCode(ctx, number, sms.Data.Code)
+	byCode, err := a.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: number, Code: sms.Data.Code})
 	require.NoError(t, err)
 	assert.Equal(t, a.user.ID, byCode.User.ID)
 	assert.NotEmpty(t, byCode.RawToken)
