@@ -2,6 +2,7 @@ package crypto_test
 
 import (
 	"bytes"
+	"crypto/rsa"
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
@@ -9,7 +10,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strings"
+	"slices"
 	"testing"
 
 	"github.com/golang-jwt/jwt/v5"
@@ -183,19 +184,27 @@ func TestWycheproofAESGCM(t *testing.T) {
 	t.Logf("valid %d, invalid %d", count["valid"], count["invalid"])
 }
 
+// verifyingMethod returns the method that VerifyJWT checks a signature made
+// with alg with. It repeats the unexported function of that name in crypto,
+// which this module can't call. TestWycheproofJOSE runs the salt lengths
+// through VerifyJWT itself.
+func verifyingMethod(alg string) jwt.SigningMethod {
+	method := jwt.GetSigningMethod(alg)
+	if pss, ok := method.(*jwt.SigningMethodRSAPSS); ok {
+		strict := *pss
+		strict.VerifyOptions = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}
+		return &strict
+	}
+	return method
+}
+
 // Wycheproof's signature vectors of every JWS algorithm VerifyJWT accepts,
 // through the steps of VerifyJWT that check a signature: the group's public
 // key, as a JWK, goes through ParseJWKSet, and the signature through the
 // method VerifyJWT takes for the algorithm. A valid signature verifies and
 // an invalid one does not. An acceptable one may do either, and the test
-// logs what it did. A key ParseJWKSet leaves out may have no valid
-// signature.
-//
-// One kind of invalid signature verifies: a PSS signature with a salt
-// length other than the hash's, which RFC 7518 section 3.5 sets. golang-jwt's
-// PSS methods find the salt length rather than require it. Only the holder
-// of the key can make such a signature. docs/ongoing.md has the entry; the
-// test counts these and fails on any other invalid signature that verifies.
+// logs what it did. ParseJWKSet leaves out the Ed25519 keys of small order
+// and no other key.
 func TestWycheproofSignatures(t *testing.T) {
 	for _, tc := range []struct{ alg, file string }{
 		{"ES256", "ecdsa_secp256r1_sha256_p1363_test.json"},
@@ -211,7 +220,7 @@ func TestWycheproofSignatures(t *testing.T) {
 	} {
 		t.Run(tc.alg, func(t *testing.T) {
 			f := loadWycheproof(t, tc.file)
-			method := jwt.GetSigningMethod(tc.alg)
+			method := verifyingMethod(tc.alg)
 			count := map[string]int{}
 			for gi, g := range f.TestGroups {
 				jwk := g.jwk(t)
@@ -220,23 +229,20 @@ func TestWycheproofSignatures(t *testing.T) {
 				if len(keys) == 0 {
 					count["refused keys"]++
 					for _, v := range g.Tests {
-						assert.NotEqual(t, "valid", v.Result, "tcId %d: a valid signature by a key ParseJWKSet left out: %s", v.ID, jwk)
+						assert.Contains(t, v.Flags, "SmallOrderPublicKey", "tcId %d: ParseJWKSet left the key out: %s", v.ID, jwk)
 					}
 					continue
 				}
 				key := keys[0]
 				assert.Contains(t, []string{"", tc.alg}, key.Algorithm, "group %d", gi)
 				for _, v := range g.Tests {
+					assert.False(t, slices.Contains(v.Flags, "SmallOrderPublicKey"), "tcId %d: ParseJWKSet kept the key: %s", v.ID, jwk)
 					count[v.Result]++
 					err := method.Verify(string(v.Msg), v.Sig, key.Key)
 					switch v.Result {
 					case "valid":
 						assert.NoError(t, err, "tcId %d (%s %v)", v.ID, v.Comment, v.Flags)
 					case "invalid":
-						if err == nil && strings.HasPrefix(tc.alg, "PS") && strings.HasPrefix(v.Comment, "s_len changed to") {
-							count["other salt lengths"]++
-							continue
-						}
 						assert.Error(t, err, "tcId %d (%s %v): verified", v.ID, v.Comment, v.Flags)
 					case "acceptable":
 						t.Logf("tcId %d (%s %v), acceptable: verified %v", v.ID, v.Comment, v.Flags, err == nil)
@@ -247,8 +253,11 @@ func TestWycheproofSignatures(t *testing.T) {
 			}
 			require.NotZero(t, count["valid"])
 			require.NotZero(t, count["invalid"])
-			t.Logf("valid %d, invalid %d (of which other salt lengths that verified %d), acceptable %d, keys left out %d",
-				count["valid"], count["invalid"], count["other salt lengths"], count["acceptable"], count["refused keys"])
+			if tc.alg == "EdDSA" {
+				assert.Equal(t, 8, count["refused keys"], "the points of small order")
+			}
+			t.Logf("valid %d, invalid %d, acceptable %d, keys left out %d",
+				count["valid"], count["invalid"], count["acceptable"], count["refused keys"])
 		})
 	}
 }

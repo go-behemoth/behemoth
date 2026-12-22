@@ -37,7 +37,7 @@ userID := verified.Subject
 - **The encoding.** The token is three segments of base64url without padding, in their one encoding: a line break, a space, or a last character with its unused bits set is refused. A token can't be changed into another string that verifies.
 - **The algorithm.** The header's `alg` is one of `VerifyOptions.Algorithms`, and the key's own algorithm. For a key that names none, such as an RSA key without `alg`, it is one the key's type signs with. `none` and the HMAC algorithms are always refused.
 - **The key.** The header's `kid` names a key of the set. A token without a `kid` is refused, unless `AllowMissingKID` is set. A key the header carries itself (`jwk`, `jku`, `x5u`, `x5c`) is never used.
-- **The signature.** It is checked before the claims are decoded.
+- **The signature.** It is checked before the claims are decoded. A `PS256`, `PS384`, or `PS512` signature needs a salt as long as its hash, as RFC 7518 requires.
 - **The time.** `exp` is required and has not passed. `nbf`, when present, has passed. `iat` is checked with `CheckIssuedAt`.
 - **The issuer and the audience.** `iss` is one of `Issuers`, and `aud` holds one of `Audiences`.
 
@@ -118,6 +118,15 @@ All of them have the same public message, so a client is not told which check fa
 
 `NewCachedKeySet` takes any `crypto.KeySource`: a type with `Keys(ctx) ([]crypto.PublishedKey, error)`, which returns the keys as they are each time it is called. `keysource.JWKSet` is one. Write your own for keys from a file or a key management service.
 
-To read a JWK set you already have, use `crypto.ParseJWKSet`. It returns the keys that can verify a signature, and leaves out the others: symmetric keys, keys for encryption, RSA keys under 2048 bits, keys that carry a private part, and keys whose `alg` does not fit them. `crypto.MarshalJWKSet` writes keys as a JWK set.
+To read a JWK set you already have, use `crypto.ParseJWKSet`. It returns the keys that can verify a signature, and leaves out the others:
+
+- symmetric keys and keys for encryption
+- keys that carry a private part
+- keys whose `alg` does not fit them
+- RSA keys under 2048 bits, and RSA keys with the ROCA weakness (CVE-2017-15361), whose private key can be computed from the public one
+- EC and Ed25519 keys that are not a point on their curve
+- Ed25519 keys of small order, under which anyone can sign
+
+`crypto.MarshalJWKSet` writes keys as a JWK set, and returns an error for a key that `ParseJWKSet` would leave out.
 
 `VerifyJWT` takes any `crypto.KeySet`. Behemoth's own key set is one, and `ac.JWT.Verify` checks Behemoth's tokens with it in the process that issues them.

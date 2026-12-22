@@ -24,7 +24,8 @@ import (
 
 // Negative tests of token verification, one for each kind of attack: the
 // none algorithm, algorithm confusion, the kid, the time claims, the issuer
-// and the audience, the size, critical headers, and the encoding. Most run
+// and the audience, the size, critical headers, the encoding, and the salt of
+// a PSS signature. Most run
 // on the three paths a token is verified on: VerifyJWT with the keys of
 // another issuer, and the internal and external tokens of the JWT provider.
 // Wycheproof's JOSE vectors are in tests/crypto.
@@ -559,4 +560,34 @@ func withUnusedBits(t *testing.T, segment string) string {
 	require.NoError(t, err)
 	require.Equal(t, decoded, again, "a lenient decoder reads the same bytes")
 	return changed
+}
+
+// The salt of a PS256, PS384, or PS512 signature is as long as the hash (RFC
+// 7518, section 3.5). A signature with a salt of another length is refused,
+// even though only the holder of the private key can make one. crypto/rsa
+// can't sign with an empty salt, which Wycheproof's vectors cover.
+func TestVerifyRefusesAnotherPSSSaltLength(t *testing.T) {
+	key, options := newRSAKey(t, 2048), newVerifyFixture(t).options
+	lenient := *jwt.SigningMethodPS256.VerifyOptions
+	defer func() {
+		assert.Equal(t, lenient, *jwt.SigningMethodPS256.VerifyOptions, "golang-jwt's own method, which the application may use, changed")
+	}()
+	for _, method := range []*jwt.SigningMethodRSAPSS{jwt.SigningMethodPS256, jwt.SigningMethodPS384, jwt.SigningMethodPS512} {
+		hash := method.Hash.Size()
+		longest := key.Size() - hash - 2
+		for _, salt := range []int{1, 20, hash - 1, hash, hash + 1, longest} {
+			signing := *method
+			signing.Options = &rsa.PSSOptions{SaltLength: salt}
+			token := tokenWith(t, &signing, key, "k", validClaims())
+			for _, alg := range []string{"", method.Alg()} {
+				keys := &staticKeys{keys: []crypto.PublishedKey{{KID: "k", Algorithm: alg, Key: &key.PublicKey}}}
+				_, err := crypto.VerifyJWT(t.Context(), token, keys, options)
+				if salt == hash {
+					assert.NoError(t, err, "%s with a salt of %d bytes", method.Alg(), salt)
+				} else {
+					refused(t, err, errs.CodeJWTInvalidSignature, "%s with a salt of %d bytes", method.Alg(), salt)
+				}
+			}
+		}
+	}
 }

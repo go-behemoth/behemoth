@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -110,7 +109,7 @@ func TestJOSEExampleSignatures(t *testing.T) {
 			assert.Equal(t, tc.kid, key.KID)
 			require.True(t, fits(key, p.alg), "the key does not fit %s", p.alg)
 
-			method := jwt.GetSigningMethod(p.alg)
+			method := verifyingMethod(p.alg)
 			assert.NoError(t, method.Verify(p.signingString, p.signature, key.Key))
 			changed := bytes.Clone(p.signature)
 			changed[len(changed)/2] ^= 1

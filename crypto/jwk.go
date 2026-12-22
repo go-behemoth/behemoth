@@ -52,6 +52,10 @@ type jwk struct {
 // part ("d") is left out as well: a set that publishes a private key can't
 // be trusted with it.
 //
+// So is a key under which others than its owner can sign: an RSA key with
+// the ROCA weakness (CVE-2017-15361), whose private key can be computed, and
+// an Ed25519 key of small order.
+//
 // A key that names no algorithm gets the one its type allows: ES256, ES384,
 // or ES512 for an EC key, by its curve, and EdDSA for an Ed25519 key. An RSA
 // key may sign with six, and keeps an empty Algorithm.
@@ -157,8 +161,11 @@ func (k jwk) publicKey() (any, error) {
 			return nil, fmt.Errorf("OKP key: curve %q", k.Crv)
 		}
 		x, err := unb64(k.X)
-		if err != nil || len(x) != ed25519.PublicKeySize {
+		if err != nil {
 			return nil, errors.New("Ed25519 key: bad x")
+		}
+		if err := checkEd25519(x); err != nil {
+			return nil, err
 		}
 		return ed25519.PublicKey(x), nil
 	}
@@ -216,8 +223,8 @@ func toJWK(key PublishedKey) (jwk, error) {
 		k.Kty, k.Crv, k.X, k.Y = "EC", name, b64(point[1:1+size]), b64(point[1+size:])
 		return k, nil
 	case ed25519.PublicKey:
-		if len(pub) != ed25519.PublicKeySize {
-			return jwk{}, errors.New("Ed25519 key: wrong size")
+		if err := checkEd25519(pub); err != nil {
+			return jwk{}, err
 		}
 		k.Kty, k.Crv, k.X = "OKP", "Ed25519", b64(pub)
 		return k, nil
@@ -246,14 +253,18 @@ func algorithmsOf(key any) []string {
 }
 
 // checkRSA refuses an RSA key the codec neither reads nor writes: one
-// shorter than minRSABits, or with an exponent that is even, under 3, or
-// over 2^31-1, which crypto/rsa refuses to verify with.
+// shorter than minRSABits, one with an exponent that is even, under 3, or
+// over 2^31-1, which crypto/rsa refuses to verify with, or one whose private
+// key can be computed from its modulus (hasROCAWeakness).
 func checkRSA(key *rsa.PublicKey) error {
 	if key.N == nil || key.N.BitLen() < minRSABits {
 		return fmt.Errorf("RSA key: shorter than %d bits", minRSABits)
 	}
 	if key.E < 3 || key.E > 1<<31-1 || key.E%2 == 0 {
 		return fmt.Errorf("RSA key: exponent %d", key.E)
+	}
+	if hasROCAWeakness(key.N) {
+		return errors.New("RSA key: a modulus with the ROCA weakness (CVE-2017-15361)")
 	}
 	return nil
 }
