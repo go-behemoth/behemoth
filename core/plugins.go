@@ -151,9 +151,9 @@ func BeginOperation(ctx context.Context) context.Context {
 // AsOperation returns a copy of hctx set up as one operation: Values is
 // never nil, and Ctx carries it, so the store writes and manager calls the
 // operation makes with Ctx nest under it. A flow that receives a HookContext
-// from its caller (WithLifecycle, emailpassword.SignOut) calls it first and
-// uses the result for every dispatch. Values that are nil start as a copy of
-// the enclosing operation's.
+// from its caller (WithLifecycle) calls it first and uses the result for
+// every dispatch. Values that are nil start as a copy of the enclosing
+// operation's.
 func AsOperation(hctx *HookContext) *HookContext {
 	op := *hctx
 	if op.Values == nil {

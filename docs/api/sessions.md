@@ -73,7 +73,7 @@ A second revoke of a revoked session writes the revoked copy again, so a retry f
 
 Under `core.FailClosed`, these routes answer `503` while the cache is down, although they made their change and revoked the rows:
 
-- `POST /sign-out` of the `emailpassword` plugin. See [Sign out](#sign-out).
+- `POST /sign-out`. See [Sign out](#sign-out).
 - `POST /password-reset/confirm` of the `emailpassword` plugin. The password is set, the link is used up, and the user is told their password changed. See [Email and password](emailpassword.md#what-a-reset-does).
 - `POST /two-factor/confirm` with the user's first method. The method is on. See [Two-factor authentication](twofactor.md#turn-a-method-on).
 - `POST /email/change/revert` of the `emailverification` plugin. The address is back. See [Email verification](emailverification.md#what-the-revert-link-does).
@@ -259,7 +259,7 @@ From Go, call `CallerSessions.Current` on the `AuthContext`. It reads the caller
 
 ## Sign out
 
-`POST /sign-out` of the `emailpassword` plugin revokes the session the request carries. What happens to the token on the client depends on the delivery:
+`POST /sign-out` (`httpapi.PathSignOut`), below the base path, revokes the session the request carries. Behemoth mounts it whichever plugins you install. What happens to the token on the client depends on the delivery:
 
 | `Delivery` | The sign-out response | What the client does |
 | --- | --- | --- |
@@ -275,6 +275,20 @@ curl -i -X POST localhost:8080/api/auth/sign-out --cookie 'session_token=r8_x6fa
 ```
 
 The cookie is removed when the sign-out went through. If a hook handler refuses the sign-out, the session is still live and the cookie stays. The cookie also stays when the sign-out answers `503` because the session cache couldn't be written, so that the client can try again. See [When the session cache is down](#when-the-session-cache-is-down).
+
+A session that waits for its second factor can be signed out too. This cancels the sign-in: the pending token stops working, and the cookie is removed.
+
+Without a session to end, the answer is `401` with the reason, such as `session_missing` or `session_revoked`. [Protect your own routes](#protect-your-own-routes) lists the codes. A client can treat all of them as signed out.
+
+From Go, `CallerSessions.SignOut` on the `AuthContext` ends the session of the caller on the context, and fires the `auth.signOut.*` points. It needs the permission `core.PermissionSignOut` (`session:sign_out`), which a signed-in user holds:
+
+```go
+err := inst.Auth.CallerSessions.SignOut(ctx)
+```
+
+A job that acts for a user has no session, and gets `session_missing`.
+
+`SignOut` writes no response. A route of yours that calls it takes the token back as [Write a route that ends the session](#write-a-route-that-ends-the-session) shows. To end a session that isn't the caller's, call `SessionManager.Revoke` with its ID.
 
 A session can also end without a sign-out from that browser: it was revoked from another device, ended with all the user's sessions, or expired. The browser still holds the cookie. The next request it sends to a route behind `httpapi.RequireSession` is refused with `401`, and that response removes the cookie. See [Protect your own routes](#protect-your-own-routes).
 

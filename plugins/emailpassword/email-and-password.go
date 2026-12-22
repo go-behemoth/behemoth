@@ -18,7 +18,6 @@ import (
 	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
-	"github.com/go-behemoth/behemoth/identity"
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -34,10 +33,10 @@ const PluginName = "emailpassword"
 const pluginVersion = "0.1.0"
 
 // Plugin is the email and password authentication plugin. It adds the
-// sign-up, sign-in and sign-out routes. Users, credential accounts and
-// sessions are core tables, written through the store and the session
-// manager, and the auth.signUp.*, auth.signIn.* and auth.signOut.* points it
-// fires are declared by core.
+// sign-up and sign-in routes. Signing out is core's (core.CallerSessions).
+// Users, credential accounts and sessions are core tables, written through
+// the store and the session manager, and the auth.signUp.* and auth.signIn.*
+// points it fires are declared by core.
 //
 // With Options.Reset.LinkURL set it also adds password reset (reset.go): two
 // more routes, the password_reset token kind, the auth.passwordReset.*
@@ -67,22 +66,16 @@ func (p *Plugin) Version() string {
 	return pluginVersion
 }
 
-// The permissions the plugin declares.
-const (
-	// PermissionSignOut is the permission SignOut requires: ending the
-	// caller's own session.
-	PermissionSignOut core.Permission = "session:sign_out"
-	// PermissionSetPassword is the admin permission SetPassword requires:
-	// setting the password of an account named in the input.
-	PermissionSetPassword core.Permission = "user:set_password"
-)
+// PermissionSetPassword is the admin permission SetPassword requires:
+// setting the password of an account named in the input. The plugin declares
+// it.
+const PermissionSetPassword core.Permission = "user:set_password"
 
 // Declare implements [core.Plugin]. Without password reset the plugin
-// declares two permissions, PermissionSignOut and PermissionSetPassword, and
-// nothing else:
-//   - hook points: it fires core's auth.signUp.*, auth.signIn.* and
-//     auth.signOut.* points, which core declares before any plugin's Declare
-//     runs (CoreDeclareHookPoints);
+// declares one permission, PermissionSetPassword, and nothing else:
+//   - hook points: it fires core's auth.signUp.* and auth.signIn.* points,
+//     which core declares before any plugin's Declare runs
+//     (CoreDeclareHookPoints);
 //   - tables: the password hash lives on the core accounts table;
 //   - token kinds: none. Email verification is a plugin of its own
 //     (plugins/emailverification), which sends a link to a user this plugin
@@ -94,13 +87,10 @@ const (
 // rate-limit rules (declareReset). Password change for a signed-in user is
 // not built.
 func (p *Plugin) Declare(ic *core.PluginInitContext) error {
-	for _, def := range []core.PermissionDef{
-		{Name: PermissionSignOut, Kind: core.PermissionSelf, Description: "Sign out of this session"},
-		{Name: PermissionSetPassword, Kind: core.PermissionAdmin, Description: "Set the password of any account"},
-	} {
-		if err := ic.Permissions.Declare(def); err != nil {
-			return err
-		}
+	if err := ic.Permissions.Declare(core.PermissionDef{
+		Name: PermissionSetPassword, Kind: core.PermissionAdmin, Description: "Set the password of any account",
+	}); err != nil {
+		return err
 	}
 	if p.opts.Reset.enabled() {
 		return p.declareReset(ic)
@@ -259,8 +249,6 @@ func (p *Plugin) Routes() []httpapi.Route {
 	routes := []httpapi.Route{
 		{Method: http.MethodPost, Path: "/sign-up/email", Handler: p.handleSignUp},
 		{Method: http.MethodPost, Path: "/sign-in/email", Handler: p.handleSignIn},
-		// No session middleware: SignOut requires the caller itself.
-		{Method: http.MethodPost, Path: "/sign-out", Handler: p.handleSignOut},
 	}
 	if p.opts.Reset.enabled() {
 		routes = append(routes,
@@ -885,48 +873,6 @@ func (p *Plugin) operation(ctx context.Context, op string) (*core.HookContext, e
 	}, nil
 }
 
-// SignOut revokes the session associated with the caller's context.
-// It fires auth.signOut.before and auth.signOut.after around the revoke.
-// Both hooks share the same operation Values, which are also passed to
-// the session manager's revoke hooks.
-//
-// The caller must have PermissionSignOut (Access.RequireUser) and an active
-// session. Unsigned callers receive the same session error as RequireSession.
-// System callers acting on behalf of a user have no session and receive
-// errs.CodeSessionMissing. Revoking another client's session is not a
-// self-service operation; use SessionManager.Revoke directly.
-//
-// This is the programmatic equivalent of POST /sign-out. It does not write
-// to the response. Routes that sign out the caller must clear the session
-// token afterward using TokenCarrier.Clear, as the plugin's route does.
-func (p *Plugin) SignOut(ctx context.Context) error {
-	const op = "emailpassword.SignOut"
-	hctx, err := p.operation(ctx, op)
-	if err != nil {
-		return err
-	}
-	if _, err := p.authContext.Access.RequireUser(ctx, PermissionSignOut); err != nil {
-		return err
-	}
-	session, ok := identity.CallerFrom(ctx).Session()
-	if !ok {
-		return errs.NewSessionError(op, errs.CodeSessionMissing, nil)
-	}
-	sessionID := session.ID
-	hctx = core.AsOperation(hctx)
-	hctx.Values[hooks.HookValueSessionID] = sessionID // for the operation's later points and its audit event
-	ac := hctx.Auth
-	// The returned payload is not read: a handler can stop the sign-out, but
-	// it can't point it at another session.
-	if _, err := ac.Dispatcher.RunBefore(hctx, hooks.HookSignOutBefore, behemoth.M{"sessionID": sessionID}); err != nil {
-		return err
-	}
-	if err := ac.SessionManager.Revoke(hctx.Ctx, sessionID, "user_logout"); err != nil {
-		return err
-	}
-	return ac.Dispatcher.RunAfter(hctx, hooks.HookSignOutAfter, nil)
-}
-
 // handleSignUp returns flow errors unchanged, leaving the router to map and
 // log them through RouterConfig.ErrorMapper. Sign-up validation errors are
 // typed (400), and an already registered email returns a conflict (409).
@@ -982,25 +928,6 @@ func (p *Plugin) handleSignIn(rctx *httpapi.RequestContext) error {
 	// The body every sign-in route answers with, and the session token the
 	// way RouterConfig.Carrier says.
 	return httpapi.WriteSignIn(rctx, result, nil)
-}
-
-// handleSignOut returns flow errors unchanged, leaving the router to map and
-// log them through RouterConfig.ErrorMapper.
-// Typed rejections from hook handlers retain their own status codes.
-// All other errors are treated as system failures: the router returns 500
-// without exposing the error message and logs the underlying error.
-// It then takes the session token back from the client after successful sign-out
-func (p *Plugin) handleSignOut(rctx *httpapi.RequestContext) error {
-	if err := p.SignOut(rctx.Ctx); err != nil {
-		return err
-	}
-	// The session is the caller's own and it has ended, so the client gives
-	// its token up: with a cookie delivery the response removes the cookie.
-	// A sign-out that returned an error above leaves the token in place, so
-	// that the client can try again. After a 503, the row has ended the
-	// session, but a cached copy may still accept the token.
-	rctx.TokenCarrier.Clear(rctx)
-	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "signed_out"})
 }
 
 var _ httpapi.Plugin = (*Plugin)(nil)

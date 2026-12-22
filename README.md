@@ -15,7 +15,7 @@ Behemoth is at `v0.x`, and the API can change between minor versions until `v1.0
 
 | Plugin | What it does |
 | --- | --- |
-| [`emailpassword`](./docs/api/emailpassword.md) | Sign-up, sign-in, sign-out, and password reset |
+| [`emailpassword`](./docs/api/emailpassword.md) | Sign-up, sign-in, and password reset |
 | [`username`](./docs/api/username.md) | Unique usernames and sign-in by username, on top of `emailpassword` |
 | [`phonenumber`](./docs/api/phonenumber.md) | A phone number confirmed by one-time code, sign-in by code or password, and password reset by code |
 | [`magiclink`](./docs/api/magiclink.md) | Sign-in by a link sent to the user's email |

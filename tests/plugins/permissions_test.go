@@ -7,7 +7,6 @@ import (
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
-	"github.com/go-behemoth/behemoth/identity"
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
 	"github.com/go-behemoth/behemoth/plugins/emailverification"
 	"github.com/go-behemoth/behemoth/plugins/phonenumber"
@@ -42,7 +41,7 @@ func TestFlowsDeclareTheirPermissions(t *testing.T) {
 	assert.Equal(t, map[core.Permission]declared{
 		core.PermissionSessionRead:              {"core", self},
 		core.PermissionSessionTokenIssue:        {"core", self},
-		emailpassword.PermissionSignOut:         {emailpassword.PluginName, self},
+		core.PermissionSignOut:                  {"core", self},
 		emailpassword.PermissionSetPassword:     {emailpassword.PluginName, admin},
 		emailverification.PermissionEmailChange: {emailverification.PluginName, self},
 		phonenumber.PermissionPhoneChange:       {phonenumber.PluginName, self},
@@ -80,31 +79,4 @@ func TestAdminOperationsRequireAPrivilegedCaller(t *testing.T) {
 
 	_, err = p.SetPasswordUnchecked(ctx, userID, "a third password")
 	require.NoError(t, err, "the unchecked step needs no caller")
-}
-
-// SignOut ends the session of the caller on the context, whatever reached
-// it. A caller without a session has nothing to end, and a system caller
-// that names no user is a mistake in the code that calls the flow.
-func TestSignOutEndsTheCallersSession(t *testing.T) {
-	ctx := context.Background()
-	ac, p, _ := bootedPlugin(t, nil, nil)
-	_, err := p.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse"})
-	require.NoError(t, err)
-	signedIn, err := p.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{Email: "ada@example.com", Password: "correct horse"})
-	require.NoError(t, err)
-
-	err = p.SignOut(ctx)
-	assert.True(t, errs.IsCode(err, errs.CodeSessionMissing), "an anonymous caller: %v", err)
-	err = p.SignOut(actingFor(ctx, signedIn.User.ID))
-	assert.True(t, errs.IsCode(err, errs.CodeSessionMissing), "a job acting for the user has no session: %v", err)
-	err = p.SignOut(identity.WithCaller(ctx, identity.System("job")))
-	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "a system caller for nobody: %v", err)
-	_, err = ac.SessionManager.Validate(ctx, signedIn.RawToken)
-	require.NoError(t, err, "no refused sign-out ended the session")
-
-	require.NoError(t, p.SignOut(presenting(ctx, ac, signedIn.RawToken)))
-	_, err = ac.SessionManager.Validate(ctx, signedIn.RawToken)
-	assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "the caller's session is gone: %v", err)
-	err = p.SignOut(presenting(ctx, ac, signedIn.RawToken))
-	assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "signing out again gets the reason: %v", err)
 }

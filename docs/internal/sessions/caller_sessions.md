@@ -10,13 +10,21 @@ The code lives in:
 
 `SessionManager` works on any session and checks no caller. `CallerSessions` takes the session from the caller on the context, checks the permission, and uses the manager.
 
-`[Status]` Built: reading the current session. Not built: listing the user's sessions and ending the others.
+`[Status]` Built: reading the current session, and ending it. Not built: listing the user's sessions and ending the others.
 
 ## Read the current session
 
 `Current` requires `session:read` through `Access.RequireUser`, and a session. It reads the user's row on every call, since the caller holds only the user's id. The session comes from the caller, so it costs no second read, and it has the new expiry when the authentication stage has just extended it.
 
 `GET /session` answers with four values of the session (`id`, `expires_at`, `fresh`, and `factors`) and the user's public columns. The handler names the four itself. `PublicView` can't choose them, because it works on a model, and the caller carries an `identity.SessionRef`.
+
+## Sign out
+
+`SignOut` requires a session, and `session:sign_out` through `Access.RequireUser`. It publishes the session's and the user's ids in the operation's `Values`, fires `auth.signOut.before`, revokes the session with the reason `user_logout`, and fires `auth.signOut.after`. A handler can refuse the sign-out, and can't point it at another session.
+
+The flow writes no response. The handler takes the token back from the client once the flow has returned without an error: see *Taking the token back* in [`token_delivery.md`](token_delivery.md).
+
+The caller of a pending session is anonymous, so `Access.RequireUser` would refuse it with `session_pending`. `SignOut` lets it through before that check. The audit event has the user as its subject and actor, since the operation's `Values` name them.
 
 ## Design decisions
 
@@ -30,6 +38,17 @@ The code lives in:
 - *`401` with a code,* as every route behind `RequireSession` answers. A client handles one form of "not signed in" everywhere, and tells `session_missing`, `session_expired`, and `session_pending` apart. Browsers log the failed request in the console.
 
 **Decision:** `401`. A failed lookup is still a `500`, so a client doesn't sign its user out during an outage.
+
+### Signing out is core's, and works on a pending session
+
+**Context:** `POST /sign-out` was a route of the email/password plugin, so an application with only the magic link plugin had none. It also refused a session that waits for its second factor. A user who gave up on the second factor kept the pending cookie until it expired, ten minutes by default.
+
+**Options considered:**
+
+- *A `sessions` plugin that the sign-in plugins depend on.* Every application that signs users in would need it, and a client couldn't count on it.
+- *Routes that core mounts.* They exist in every application. A plugin that mounts the same path fails `Boot`.
+
+**Decision:** core mounts the routes. The path, the answer, the hook points, and the permission's name stayed as they were in the plugin. Whoever holds a pending session's token can end that session. No permission is checked, since the caller isn't signed in yet and only gives up a sign-in.
 
 ### The session's ID is in the answer, and its token is not
 

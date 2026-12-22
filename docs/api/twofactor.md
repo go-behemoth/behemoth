@@ -126,6 +126,8 @@ The pending session is the one a sign-in route answered `requires_second_factor`
 2. calls `POST /two-factor/send-otp` for `email` or `sms`;
 3. posts the code to `POST /two-factor/verify`, and keeps the new token from its answer.
 
+To cancel the sign-in instead, call [`POST /sign-out`](sessions.md#sign-out) with the pending session.
+
 A field of the wrong type is a `400` named after the field, such as `method_invalid_input`, and a body that is not JSON a `400` with `request_validation_error`. The plugin's other rejections are under [Errors](#errors).
 
 ## Call the flows from code

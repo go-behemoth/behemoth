@@ -13,7 +13,7 @@ The code lives in:
 - `core/signin.go`: `SignInResult`
 - `httpapi/signin.go`: `WriteSignIn`
 - `auth/session.go`: `DefaultSessionManager.Touch`
-- `plugins/emailpassword/email-and-password.go`: `handleSignOut`, the one route that ends its caller's session
+- `httpapi/caller_sessions.go`: `signOutHandler`, the one route that ends its caller's session
 - `models/user.go`: the user's JSON
 
 ---
@@ -102,8 +102,8 @@ It has two callers: a route that ended its caller's own session, and the authent
 `[Convention, important]` **A route calls it only after the session has ended.** `POST /sign-out` is the one route that does:
 
 1. The authentication stage resolves the caller's session.
-2. `emailpassword.Plugin.SignOut` requires a signed-in caller (`Access.RequireUser`), fires the sign-out points, and revokes the caller's session.
-3. `handleSignOut` calls `TokenCarrier.Clear` and answers `200`.
+2. `CallerSessions.SignOut` requires a caller with a session, fires the sign-out points, and revokes the session. See [`caller_sessions.md`](caller_sessions.md).
+3. `signOutHandler` calls `TokenCarrier.Clear` and answers `200`.
 
 A sign-out that did not go through returns at step 2: a hook handler on `auth.signOut.before` refused it, or the revoke failed. The session is then still live, so the cookie stays. Clearing it would leave a live session that no client holds the token of.
 
@@ -285,7 +285,7 @@ The decisions written before the token carrier existed use the names of that tim
 - *`RequireSession` clears the token whenever `Validate` fails.* It would also cover sessions that ended elsewhere. `Validate` also fails for a session waiting for a second factor, and for every session while the database is down; both would lose a cookie they still need. With `TransportBoth` the refused token may have come from the `Authorization` header while the cookie holds another, live one.
 - *`SessionManager.ClearToken(rctx)`, called by the route.* The manager knows the transport and the cookie, as it does for `WriteToken`. The route knows that the session is the caller's and that it has ended. It adds a method to the `SessionManager` interface, whose only implementation is the one `Boot` builds.
 
-**Decision:** `ClearToken` on the session manager, called by `handleSignOut` after `SignOut` returned without an error.
+**Decision:** `ClearToken` on the session manager, called by the sign-out handler after `SignOut` returned without an error.
 
 **Revisit if:** a route ends sessions other than its caller's and wants to remove a cookie anyway. `ClearToken` acts on the token the request presented, and would need to be told otherwise.
 

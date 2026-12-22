@@ -1,6 +1,6 @@
 # Email and password
 
-The `emailpassword` plugin adds sign-up, sign-in, and sign-out with an email address and a password. It can also reset a forgotten password by a link sent to the user's address. See [Password reset](#password-reset).
+The `emailpassword` plugin adds sign-up and sign-in with an email address and a password. It can also reset a forgotten password by a link sent to the user's address. See [Password reset](#password-reset). Signing out is a route of core: see [Sign out](sessions.md#sign-out).
 
 ## Setup
 
@@ -105,7 +105,6 @@ The routes sit directly under the router's base path.
 | --- | --- | --- |
 | `POST /sign-up/email` | `email`, `password`, and optionally `firstname`, `lastname`, `image_url` | `201` with `{"user": {...}}`. Other fields in the body are not stored by this plugin. A plugin can take one: the [username](username.md) plugin stores `username`. |
 | `POST /sign-in/email` | `email`, `password`. Other fields are not used by sign-in, but handlers on `auth.signIn.before` see them. | `200` with `{"user": {...}}`, or `{"status": "requires_second_factor"}` when a second factor is pending. The session token arrives by the configured delivery: a cookie, the `Set-Auth-Token` header, or `token` in this body. |
-| `POST /sign-out` | none; needs a valid session | `200` with `{"status": "signed_out"}`, and the session is revoked. With a cookie delivery the response also removes the cookie. |
 
 The user is keyed by column name (for example `id`, `email`, `email_verified`, and `image_url`). [Sessions](sessions.md) describes the token deliveries, the response body, and the user's JSON in full.
 
@@ -122,13 +121,10 @@ An error response is JSON with an `error` message and, for most errors, a `code`
 | `POST /sign-up/email` | `password` is missing, not a string, or fails the password rules | `400` | `{"error": "invalid password", "code": "password_invalid_input"}` |
 | `POST /sign-up/email` | the email already has an account | `409` | `{"error": "an account with this email already exists", "code": "email_taken"}` |
 | `POST /sign-in/email` | unknown email, wrong password, or a user who has no password | `401` | `{"error": "invalid email or password", "code": "invalid_credentials"}` |
-| `POST /sign-out` | the request has no session token | `401` | `{"error": "missing session token", "code": "session_missing"}` |
-| `POST /sign-out` | the token belongs to no session, or its session is revoked or expired | `401` | the message and code of the reason: `session_invalid`, `session_revoked`, `session_expired`. With a cookie delivery the response also removes the cookie. See [Sessions](sessions.md#protect-your-own-routes). |
 | any | a hook handler rejected the request with a typed error | the error's status | the error's public message and code |
 | any | too many requests. Sign-in and sign-up each allow 10 attempts a minute per client address (`engine.RuleSignInAddress`, `engine.RuleSignUpAddress`) | `429` with a `Retry-After` header: the seconds left until the limit resets | `{"error": "too many requests, please try again later", "code": "rate_limited"}` |
 | `POST /sign-up/email`, `POST /sign-in/email` | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with a `Retry-After` header of one second | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
 | `POST /sign-up/email`, `POST /sign-in/email` | too many passwords are being hashed at once; see [Bound the password hashes that run at once](#bound-the-password-hashes-that-run-at-once) | `503` with a `Retry-After` header | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
-| `POST /sign-out` | the session is revoked, but the session cache couldn't be written; see [When the session cache is down](sessions.md#when-the-session-cache-is-down) | `503` with a `Retry-After` header of one second | `{"error": "the server is busy, please try again later", "code": "server_busy"}` |
 | any | Behemoth failed (the database is down, for example) | `500` | a generic message; the error's own text is logged, not sent |
 
 Sign-in gives the same answer for an unknown email and a wrong password, so the response does not show which addresses have an account. Sign-up does show it: a `409` says the address is registered. Two sign-ups for the same new address at the same moment get one account, and the other gets the same `409` with `email_taken`.
@@ -141,7 +137,7 @@ A handler on one of the plugin's hook points that rejects a request should retur
 
 ## Hook points
 
-The plugin fires the `auth.signUp.*`, `auth.signIn.*`, and `auth.signOut.*` points. See [Flow points](hooks.md#flow-points-tier-2) for their payloads and failure codes.
+The plugin fires the `auth.signUp.*` and `auth.signIn.*` points. See [Flow points](hooks.md#flow-points-tier-2) for their payloads and failure codes.
 
 ## Call the flows from code
 
@@ -245,12 +241,6 @@ Both behave as follows:
 - They send the `core.MailPasswordChanged` notice when a mail sender is configured.
 - They fire no points, and work with password reset by email off.
 - Call `ValidatePassword` first when a later refusal would cost you something, such as a code already used up.
-
-`passwords.SignOut(ctx)` ends the session of the caller on `ctx` and fires the sign-out points. It is the flow behind `POST /sign-out`, and requires the permission `emailpassword.PermissionSignOut` (`session:sign_out`), which a signed-in user holds:
-
-- **The caller is the one the router put on the request's context**, or the one another transport put there. A caller that is not signed in gets the reason as a `401` session error, as from `httpapi.RequireSession`.
-- **It ends the caller's own session only.** A job that acts for a user (`identity.System("job").For(userID)`) has no session, and gets `session_missing`. To end another session from code, call `ac.SessionManager.Revoke`.
-- **It writes nothing to a response,** so the session's cookie stays with its browser. A route of yours that calls it removes the cookie afterwards with `rctx.TokenCarrier.Clear(rctx)`; see [Sessions](sessions.md#write-a-route-that-ends-the-session).
 
 ## Reject a sign-up from a hook
 

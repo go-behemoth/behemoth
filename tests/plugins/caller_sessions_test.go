@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
@@ -23,6 +24,7 @@ import (
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
 
@@ -223,17 +225,97 @@ func TestCurrentSessionReadsTheCaller(t *testing.T) {
 	assert.True(t, errs.IsCode(err, errs.CodeSessionInvalid), "%v", err)
 }
 
-// sessionRoutePlugin is an application's plugin with a route of core's.
+// SignOut ends the session of the caller on the context, whatever reached
+// it. A caller without a session has nothing to end, and a system caller
+// that names no user is a mistake in the code that calls the flow.
+func TestSignOutEndsTheCallersSession(t *testing.T) {
+	ctx := context.Background()
+	app := bootSessionApp(t, core.SessionConfig{})
+	session, token := app.signIn(models.SessionActive)
+	_, other := app.signIn(models.SessionActive)
+	flows := app.ac.CallerSessions
+
+	err := flows.SignOut(ctx)
+	assert.True(t, errs.IsCode(err, errs.CodeSessionMissing), "an anonymous caller: %v", err)
+	err = flows.SignOut(actingFor(ctx, app.user.ID))
+	assert.True(t, errs.IsCode(err, errs.CodeSessionMissing), "a job acting for the user has no session: %v", err)
+	err = flows.SignOut(identity.WithCaller(ctx, identity.System("job")))
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "a system caller for nobody: %v", err)
+	_, err = app.ac.SessionManager.Validate(ctx, token)
+	require.NoError(t, err, "no refused sign-out ended the session")
+
+	require.NoError(t, flows.SignOut(presenting(ctx, app.ac, token)))
+	_, err = app.ac.SessionManager.Validate(ctx, token)
+	assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "the caller's session is gone: %v", err)
+	stored, err := app.ac.Store.FindSessionByID(ctx, session.ID)
+	require.NoError(t, err)
+	assert.Equal(t, core.SessionRevokedSignOut, stored.RevokedReason)
+	err = flows.SignOut(presenting(ctx, app.ac, token))
+	assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "signing out again gets the reason: %v", err)
+	_, err = app.ac.SessionManager.Validate(ctx, other)
+	assert.NoError(t, err, "the user's other session goes on")
+}
+
+// POST /sign-out needs no plugin. It ends the session and removes the
+// cookie. A session that waits for its second factor can be ended the same
+// way, which cancels the sign-in, and its audit event names the user.
+func TestSignOutRoute(t *testing.T) {
+	for _, state := range []models.SessionState{models.SessionActive, models.SessionPending} {
+		t.Run(string(state), func(t *testing.T) {
+			app := bootSessionApp(t, core.SessionConfig{})
+			session, token := app.signIn(state)
+
+			response, body := app.send(http.MethodPost, httpapi.PathSignOut, token)
+			assert.Equal(t, http.StatusOK, response.StatusCode, body)
+			assert.JSONEq(t, `{"status": "signed_out"}`, body)
+			require.Len(t, response.Cookies(), 1)
+			assert.Negative(t, response.Cookies()[0].MaxAge, "the cookie is removed")
+			_, err := app.ac.SessionManager.Get(t.Context(), token)
+			assert.True(t, errs.IsCode(err, errs.CodeSessionRevoked), "%v", err)
+
+			page, err := app.ac.Store.QueryAuditEvents(t.Context(), telemetry.AuditFilter{Types: []string{string(hooks.HookSignOutAfter)}})
+			require.NoError(t, err)
+			require.Len(t, page.Events, 1)
+			event := page.Events[0]
+			assert.Equal(t, session.ID, event.SessionID)
+			assert.Equal(t, models.UserTable, event.SubjectType)
+			assert.Equal(t, app.user.ID, event.SubjectID)
+			assert.Equal(t, telemetry.ActorUser, event.ActorType)
+			assert.Equal(t, app.user.ID, event.ActorID)
+		})
+	}
+}
+
+// Without a session, the sign-out answers 401 with the reason, as GET
+// /session does.
+func TestSignOutRouteWithoutASession(t *testing.T) {
+	app := bootSessionApp(t, core.SessionConfig{})
+	_, token := app.signIn(models.SessionActive)
+	response, _ := app.send(http.MethodPost, httpapi.PathSignOut, token)
+	require.Equal(t, http.StatusOK, response.StatusCode)
+
+	for code, token := range map[string]string{errs.CodeSessionMissing: "", errs.CodeSessionInvalid: "r8_unknown", errs.CodeSessionRevoked: token} {
+		response, body := app.send(http.MethodPost, httpapi.PathSignOut, token)
+		assert.Equal(t, http.StatusUnauthorized, response.StatusCode, code)
+		assert.Contains(t, body, `"code":"`+code+`"`)
+	}
+}
+
+// sessionRoutePlugin is an application's plugin with the session routes of core.
 type sessionRoutePlugin struct{ limitsPlugin }
 
 func (sessionRoutePlugin) Meta() core.PluginMeta { return core.PluginMeta{Name: "shop"} }
 func (sessionRoutePlugin) Routes() []httpapi.Route {
-	return []httpapi.Route{{Method: http.MethodGet, Path: httpapi.PathSession, Handler: func(*httpapi.RequestContext) error { return nil }}}
+	handler := func(*httpapi.RequestContext) error { return nil }
+	return []httpapi.Route{
+		{Method: http.MethodGet, Path: httpapi.PathSession, Handler: handler},
+		{Method: http.MethodPost, Path: httpapi.PathSignOut, Handler: handler},
+	}
 }
 
-// A plugin that mounts core's route fails Boot with the route and both
+// A plugin that mounts core's routes fails Boot with the routes and both
 // owners.
-func TestAPluginCannotMountTheSessionRoute(t *testing.T) {
+func TestAPluginCannotMountTheSessionRoutes(t *testing.T) {
 	app, err := engine.Prepare([]core.Plugin{sessionRoutePlugin{}}, engine.PrepareConfig{})
 	require.NoError(t, err)
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "conflict.db")+"?_foreign_keys=on")
@@ -247,7 +329,7 @@ func TestAPluginCannotMountTheSessionRoute(t *testing.T) {
 		},
 	})
 	require.Error(t, err)
-	for _, part := range []string{"GET /api/auth/session", `"shop"`, `"core"`} {
+	for _, part := range []string{"GET /api/auth/session", "POST /api/auth/sign-out", `"shop"`, `"core"`} {
 		assert.ErrorContains(t, err, part)
 	}
 }

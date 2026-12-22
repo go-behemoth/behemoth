@@ -8,16 +8,23 @@ import (
 	"github.com/go-behemoth/behemoth/core"
 )
 
-// PathSession is the route that returns the caller's session and user: GET,
-// below the router's base path.
-const PathSession = "/session"
+// The routes on the caller's own session, below the router's base path.
+const (
+	// PathSession returns the caller's session and user: GET.
+	PathSession = "/session"
+	// PathSignOut ends the caller's session: POST.
+	PathSignOut = "/sign-out"
+)
 
 // SessionRoutes returns the routes on the caller's own session, through
 // sessions. Boot mounts them below the base path, whichever plugins are
 // installed.
 func SessionRoutes(sessions core.CallerSessions) []Route {
 	// No session middleware: each flow requires the caller itself.
-	return []Route{{Method: http.MethodGet, Path: PathSession, Handler: currentSessionHandler(sessions)}}
+	return []Route{
+		{Method: http.MethodGet, Path: PathSession, Handler: currentSessionHandler(sessions)},
+		{Method: http.MethodPost, Path: PathSignOut, Handler: signOutHandler(sessions)},
+	}
 }
 
 // currentSessionHandler answers with the session and the user's public
@@ -49,5 +56,22 @@ func currentSessionHandler(sessions core.CallerSessions) HandlerFunc {
 			},
 			SignInUserKey: user,
 		})
+	}
+}
+
+// signOutHandler ends the caller's session, and then takes the token back:
+// with a cookie delivery the response removes the cookie. A sign-out that
+// failed leaves the token in place, so that the client can try again. After
+// a 503, the row has ended the session, but a cached copy may still accept
+// the token.
+//
+//	{"status": "signed_out"}
+func signOutHandler(sessions core.CallerSessions) HandlerFunc {
+	return func(rctx *RequestContext) error {
+		if err := sessions.SignOut(rctx.Ctx); err != nil {
+			return err
+		}
+		rctx.TokenCarrier.Clear(rctx)
+		return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "signed_out"})
 	}
 }

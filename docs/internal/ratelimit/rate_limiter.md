@@ -158,7 +158,7 @@ The payload is not passed to `KeyFunc`. The firing site publishes what a rule ma
 | `auth.oauth.beforeBegin` for a link, `auth.oauth.beforeLink`, `.beforeUnlink` | `HookValueUserID`: the user whose provider account changes; `oauth.HookValueProvider` on the link and unlink points | `oauth.Plugin.BeginLink`, `Complete` for a link (`finishLink`) and for a sign-in that links by a verified email (`linkByVerifiedEmail`), `Unlink` |
 | `auth.session.beforeCreate` | `HookValueUserID`: the user's id as a string | `DefaultSessionManager.create` |
 | `token.beforeIssue` | `HookValueTokenKind`, `HookValueTokenSubject` | `DefaultTokenManager.issue` |
-| `auth.signOut.before` | `HookValueSessionID` | `SignOut` (it predates this, for the audit event) |
+| `auth.signOut.before` | `HookValueSessionID`, `HookValueUserID` | `CallerSessions.SignOut` |
 | `data.user.beforeUpdate`, `.beforeDelete` | `HookValueUserID`: the row's id | `dataHooks` (it predates this, for handlers) |
 
 ```go
