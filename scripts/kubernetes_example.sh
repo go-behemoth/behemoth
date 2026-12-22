@@ -192,7 +192,10 @@ step "the migration Job"
 kubectl delete job behemothd-migrate --ignore-not-found
 kubectl apply -k "$EXAMPLE/migrate"
 wait_job behemothd-migrate
-kubectl logs job/behemothd-migrate | head -1
+# Through a file: under pipefail, "kubectl logs | head -1" fails with 141
+# when kubectl writes again after head has exited (SIGPIPE).
+kubectl logs job/behemothd-migrate > "$WORK/migrate.log"
+head -1 "$WORK/migrate.log"
 
 step "the service"
 kubectl apply -k "$EXAMPLE"
