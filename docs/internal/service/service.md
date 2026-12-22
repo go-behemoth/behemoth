@@ -20,13 +20,13 @@ The code lives in:
 - `service/memory.go`: `fitMemory`, which sizes the password hashes and Go's memory limit to the container's memory limit
 - `service/otel.go`: `planExport`, which reads the variables of OpenTelemetry, and `startExporting`, which sends the traces and metrics over OTLP
 - `service/migrate.go`: `migrate` and `generate`
-- `tests/service/`: the program run against PostgreSQL and MySQL containers
+- `tests/service/`: the program run against PostgreSQL, MySQL, and Redis containers
 - `service/cmd/behemothd/`: the program
 - `service/Dockerfile`: the image, built from the repository root, with `Dockerfile.dockerignore` next to it
 - `examples/custom-service/`: a custom build, the program with a plugin of its own
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` Built, and experimental: the file's keys can still change. Step 4 of the standalone service in `docs/plans.md` was done on 2026-12-22. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. The CI job `test-image` builds that image and checks the example's file with it. Not built yet: hook handlers over the network (step 5).
+`[Status]` Built, and experimental: the file's keys can still change. Step 4 of the standalone service in `docs/plans.md` was done on 2026-12-22. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose, with Redis, and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. The CI job `test-image` builds that image and checks the example's file with it. Not built yet: hook handlers over the network (step 5).
 
 ## From the file to a prepared app
 
@@ -65,7 +65,7 @@ start
 
 `Config.bootConfig` copies the sections into `engine.BootConfig`. `TestBootConfigHasEverySetting` loads a file that sets every key, and fails for a field of `BootConfig` that stays zero.
 
-The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `tests/service` runs `config validate -database` on PostgreSQL and MySQL, over a connection that can't write, and `serve` on both, from a start that a missing table refuses to a stop on `SIGTERM`.
+The tests in the module use an opener without a server behind it, because `start` isn't exported and a published module shouldn't depend on testcontainers. `tests/service` runs `config validate -database` on PostgreSQL and MySQL, over a connection that can't write, and `serve` on both, from a start that a missing table refuses to a stop on `SIGTERM`. `TestReplicasShareRedis` there runs two replicas on one PostgreSQL and one Redis, behind a TCP proxy that the test makes refuse connections or hang.
 
 ## Serving and stopping
 

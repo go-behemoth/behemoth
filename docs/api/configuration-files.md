@@ -311,6 +311,60 @@ A mistake in the list of openers stops `database.Open` whatever the file names:
 - an opener without a `Name` or an `Open`
 - two openers with one name
 
+## Open a key-value storage
+
+`keyvalue.Open`, in the `storage/keyvalue` package, does the same for the key-value storage of `BootConfig.KV`, which holds the rate-limit counters and [the session cache](sessions.md#the-session-cache). The only opener is `redis.Opener`, in the Redis module.
+
+```yaml
+key_value:
+  adapter: redis
+  url:
+    file: /run/secrets/redis-url
+```
+
+Both keys are required. `url` names the place of the URL, as `dsn` does for the database.
+
+```go
+import (
+	"github.com/go-behemoth/behemoth/storage/adapters/redis"
+	"github.com/go-behemoth/behemoth/storage/keyvalue"
+)
+
+// file.KeyValue is the key_value section, as your YAML, TOML, or JSON
+// library read it.
+var cfg keyvalue.Config
+if err := config.Decode(file.KeyValue, &cfg, config.With(secretsource.Decode)); err != nil {
+	return err
+}
+
+kv, err := keyvalue.Open(ctx, []keyvalue.Opener{redis.Opener()}, cfg)
+if err != nil {
+	return err
+}
+defer kv.Close()
+
+inst, err := engine.Boot(ctx, app, db.Database, engine.BootConfig{
+	KV: kv.Storage,
+	// ...
+})
+if err != nil {
+	return err
+}
+defer inst.Close(context.Background())
+```
+
+Without the section, leave `KV` nil: Behemoth then keeps everything in the database.
+
+The URL is `redis://user:PASSWORD@host:6379/0`, or `rediss://` for TLS, and the number at the end is the database number. Percent-encode the special characters of the password, such as `%2F` for `/` and `%23` for `#`. `redis.Opener` refuses a URL whose password has an unescaped `/`, `?`, or `#`. [Keep counters and sessions in Redis](service.md#keep-counters-and-sessions-in-redis) describes the rest of the URL, and what happens while Redis is down.
+
+`keyvalue.Open` reads the URL once, so a new password takes a restart. It pings Redis within `ctx`, and returns an error when Redis doesn't answer. As with the database, no error shows the URL or its password:
+
+```text
+keyvalue.Open: open the redis storage: ping Redis: WRONGPASS invalid username-password pair or user is disabled.
+```
+
+go-redis also writes some problems to a logger of its own, which prints to standard error. To send them to your log, call `redis.SetLogger` of `github.com/redis/go-redis/v9`, which sets the logger for the whole process.
+
 ## Set Boot's options
 
 Most of the settings of `engine.BootConfig` are structs that a section of the file can fill. Choose the sections' names yourself, and give each struct a field in a struct of your own:
