@@ -91,12 +91,12 @@ func authContext(t *testing.T) *core.AuthContext {
 	sm := auth.NewSessionManager(st, nil, c,
 		core.SessionConfig{ExpiresIn: time.Hour, PendingExpiresIn: time.Minute},
 		passDispatcher{}, nil, nil)
-	// The permission the plugin's Declare would have declared under Prepare.
+	// The permission of core that these tests need, as Prepare declares it.
 	permissions := auth.NewDefaultPermissionCatalog()
 	require.NoError(t, permissions.Declare(core.PermissionDef{
-		Name: emailpassword.PermissionSignOut, Kind: core.PermissionSelf, Description: "sign out", Owner: emailpassword.PluginName,
+		Name: core.PermissionSignOut, Kind: core.PermissionSelf, Description: "sign out", Owner: "core",
 	}))
-	return &core.AuthContext{
+	ac := &core.AuthContext{
 		Store:          st,
 		Crypto:         c,
 		Dispatcher:     passDispatcher{},
@@ -105,6 +105,18 @@ func authContext(t *testing.T) *core.AuthContext {
 		Access:         auth.NewAccess(permissions, sm.IsFresh),
 		Authenticator:  auth.NewAuthenticator(sm, nil),
 	}
+	ac.CallerSessions = auth.NewCallerSessions(ac)
+	return ac
+}
+
+// appRoutes returns, by path, the routes of p and core's session routes, as
+// they are before the router wraps them.
+func appRoutes(ac *core.AuthContext, p httpapi.Plugin) map[string]httpapi.Route {
+	routes := map[string]httpapi.Route{}
+	for _, r := range append(p.Routes(), httpapi.SessionRoutes(ac.CallerSessions)...) {
+		routes[r.Path] = r
+	}
+	return routes
 }
 
 // headerCarrier is the token carrier of the header delivery, which the
@@ -155,10 +167,7 @@ func TestEmailPasswordSignUpAndSignInThroughTheStore(t *testing.T) {
 	ac := authContext(t)
 	p := emailpassword.New(emailpassword.Options{})
 	require.NoError(t, p.Init(ac))
-	routes := map[string]httpapi.Route{}
-	for _, r := range p.Routes() {
-		routes[r.Path] = r
-	}
+	routes := appRoutes(ac, p)
 
 	w := call(t, ac, routes["/sign-up/email"],
 		`{"email":"  Ada@Example.COM ","password":"my-primus-stove","firstname":"Ada","email_verified":true,"role":"admin"}`)
@@ -226,10 +235,7 @@ func TestEmailPasswordSignInAndSignOutErrors(t *testing.T) {
 	ac := authContext(t)
 	p := emailpassword.New(emailpassword.Options{})
 	require.NoError(t, p.Init(ac))
-	routes := map[string]httpapi.Route{}
-	for _, r := range p.Routes() {
-		routes[r.Path] = r
-	}
+	routes := appRoutes(ac, p)
 	require.Equal(t, http.StatusCreated,
 		call(t, ac, routes["/sign-up/email"], `{"email":"ada@example.com","password":"my-primus-stove"}`).Code)
 	oauthOnly := &models.User{Email: "grace@example.com"}
@@ -376,11 +382,8 @@ func TestEmailPasswordThroughPrepareAndBoot(t *testing.T) {
 	require.NoError(t, err)
 	ac := inst.Auth
 
-	routes := map[string]httpapi.Route{}
-	for _, r := range p.Routes() {
-		routes[r.Path] = r
-	}
-	require.Len(t, routes, 3)
+	routes := appRoutes(ac, p)
+	require.Len(t, routes, 4)
 
 	w := call(t, ac, routes["/sign-up/email"], `{"email":"ada@example.com","password":"my-primus-stove"}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
@@ -1278,15 +1281,12 @@ func TestEmailPasswordLogging(t *testing.T) {
 	require.Len(t, boot, 1)
 	assert.Equal(t, "behemoth booted", boot[0].Message)
 	assert.Equal(t, []string{emailpassword.PluginName}, boot[0].Fields["plugins"])
-	assert.Equal(t, 4, boot[0].Fields["routes"], "the plugin's three, and core's GET /session")
+	assert.Equal(t, 4, boot[0].Fields["routes"], "two of the plugin, and two of core")
 	assert.Equal(t, true, boot[0].Fields["routes_mounted"])
 	assert.Equal(t, false, boot[0].Fields["secret_watch"], "a static secret has nothing to watch")
 	require.Len(t, find(slog.LevelWarn, "boot"), 1, "ClientIPHeader without TrustedProxies is warned about")
 
-	routes := map[string]httpapi.Route{}
-	for _, r := range p.Routes() {
-		routes[r.Path] = r
-	}
+	routes := appRoutes(ac, p)
 	w := call(t, ac, routes["/sign-up/email"], `{"email":"ada@example.com","password":"my-primus-stove"}`)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())
 
@@ -1448,7 +1448,7 @@ func bootedPluginOn(t *testing.T, db *sql.DB, tel *telemetry.Telemetry, appHooks
 	// the authentication stage, then the route's middlewares.
 	stage := httpapi.AuthenticateRequests(ac.Authenticator, headerCarrier, nil)
 	routes := map[string]httpapi.Route{}
-	for _, r := range p.Routes() {
+	for _, r := range appRoutes(ac, p) {
 		h := r.Handler
 		for i := len(r.Middlewares) - 1; i >= 0; i-- {
 			h = r.Middlewares[i](h)

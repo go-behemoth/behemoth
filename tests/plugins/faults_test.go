@@ -639,7 +639,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 		},
 		"sign-out": func(t *testing.T, app *faultApp) func() error {
 			_, session := app.signIn(t)
-			return func() error { return app.passwords.SignOut(session) }
+			return func() error { return app.ac.CallerSessions.SignOut(session) }
 		},
 		"password reset request": func(t *testing.T, app *faultApp) func() error {
 			user := app.signUp(t)

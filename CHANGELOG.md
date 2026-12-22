@@ -207,6 +207,11 @@ Tags are never moved or deleted after they are pushed.
 - When `crypto.PasswordLimit.MaxConcurrent` is zero and Go has a memory limit, set by `GOMEMLIMIT` or by `debug.SetMemoryLimit` before `Boot`, the bound on password hashes is the number that fit in half of that limit, at least 1 and at most `GOMAXPROCS`. It used to be `GOMAXPROCS` in every case, which in a container without a CPU limit can need more memory than the container has. With a 1 GiB limit and `DefaultParams`, the default is now 8. Set `MaxConcurrent` to keep the bound you had. Without a memory limit, the default is still `GOMAXPROCS`. See [Bound the password hashes that run at once](docs/api/emailpassword.md#bound-the-password-hashes-that-run-at-once).
 - `crypto.VerifyJWT`, which also checks external access tokens, refuses two kinds of malformed token with a more exact code. A token whose `exp` is 0 gets `token_expired`, and one whose `aud` is neither a string nor a list gets `invalid_claims`. Both got `missing_claim`. The change comes with `github.com/golang-jwt/jwt/v5` v5.4.0.
 - The SQLite adapter requires `github.com/mattn/go-sqlite3` v1.14.55, which compiles in SQLite 3.55.0. The minimum release of SQLite is still 3.53. See [Supported databases](docs/api/supported-databases.md).
+- `POST /sign-out` is a route of core, mounted whichever plugins you install. It used to belong to the `emailpassword` plugin. Its path, its answer, the `auth.signOut.*` points, and the name of its permission are the same.
+  - In Go, `emailpassword.Plugin.SignOut` is now `AuthContext.CallerSessions.SignOut`, and `emailpassword.PermissionSignOut` is now `core.PermissionSignOut`.
+  - It also ends a session that waits for its second factor, which cancels the sign-in. It used to answer `401` with `session_pending`. A handler on `auth.signOut.before` can now be called for a pending session.
+  - The operation's `Values` also hold `hooks.HookValueUserID`, so the audit event of a sign-out has the user as its subject.
+  - A plugin of your own that mounts `POST /sign-out` at the same path now fails `Boot` with a route conflict, also without the `emailpassword` plugin.
 
 ### Removed
 

@@ -119,11 +119,10 @@ Two things follow for server code. A plugin's routes, keys, and codes should mak
 
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
-- No route returns the caller's session, and `POST /sign-out` is mounted by the email/password plugin. "No route answers with the caller's session, and sign-out belongs to one plugin".
 - An application's `RouterConfig.ErrorMapper` returns the whole error body and can leave `code` out. "An application's error mapper decides the error body".
 - Two sign-ups racing for one email answer with the store's code and not `email_taken`. "Two sign-ups racing for one email answer with the store's code".
 - A route does not describe its input, its output or its codes, so no contract file can be generated or tested. "Routes do not describe their input and output".
-- The email/password plugin's sign-up, sign-in, and sign-out paths are string literals, repeated in core's rate-limit rules. No entry.
+- The email/password plugin's sign-up and sign-in paths are string literals, repeated in core's rate-limit rules. No entry.
 
 ## Design decisions
 

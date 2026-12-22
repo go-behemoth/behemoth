@@ -619,8 +619,8 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		globalMiddleware = append(globalMiddleware, p.Middlewares()...)
 	}
 
-	// The caller's own session, which every client reads, however its user
-	// signs in.
+	// The routes on the caller's own session, which every client uses,
+	// however its user signs in.
 	if err := router.Mount(coreOwner, "", httpapi.SessionRoutes(ac.CallerSessions)); err != nil {
 		return nil, err
 	}
@@ -1253,6 +1253,7 @@ func CoreDeclareSecretVersions(ic *core.PluginInitContext) error {
 func CoreDeclarePermissions(ic *core.PluginInitContext) error {
 	for _, def := range []core.PermissionDef{
 		{Name: core.PermissionSessionRead, Kind: core.PermissionSelf, Description: "See this session and your user"},
+		{Name: core.PermissionSignOut, Kind: core.PermissionSelf, Description: "Sign out of this session"},
 		{Name: core.PermissionSessionTokenIssue, Kind: core.PermissionSelf,
 			Description: "Get a short-lived token that proves your session to another service"},
 	} {

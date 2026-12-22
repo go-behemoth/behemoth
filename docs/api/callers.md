@@ -100,7 +100,7 @@ Each flow that requires a caller requires a permission. A signed-in user holds e
 | Permission | Kind | Required by |
 | --- | --- | --- |
 | `session:read` | self, with a session | `core.CallerSessions.Current` |
-| `session:sign_out` | self | `emailpassword.Plugin.SignOut` |
+| `session:sign_out` | self, with a session, or the caller of a pending session | `core.CallerSessions.SignOut` |
 | `email:change` | self, with a fresh session | `emailverification.Plugin.RequestChange` |
 | `session_token:issue` | self, with a session | `core.SessionTokens.Issue` |
 | `phone:change` | self, when the caller acts for a user | `phonenumber.Plugin.SendCode`, `phonenumber.Plugin.Verify` |
@@ -115,7 +115,7 @@ Each flow that requires a caller requires a permission. A signed-in user holds e
 | `user:add_phone` | admin | `phonenumber.Plugin.AddNumber` |
 | `user:reset_two_factor` | admin | `twofactor.Plugin.Reset` |
 
-Each package exports its permissions as constants, such as `emailpassword.PermissionSignOut` and `core.PermissionSessionTokenIssue`.
+Each package exports its permissions as constants, such as `core.PermissionSignOut` and `emailpassword.PermissionSetPassword`.
 
 ## Require a permission in a plugin
 

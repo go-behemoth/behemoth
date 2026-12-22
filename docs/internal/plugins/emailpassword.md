@@ -7,11 +7,11 @@ This document explains how `plugins/emailpassword` fits into `Prepare` and `Boot
 | `core.Plugin` method | Result | Why |
 | --- | --- | --- |
 | `Meta` | name `emailpassword`, no dependencies, no mount path | routes sit directly under the base path (`/sign-in/email`) |
-| `Declare` | the permission `session:sign_out` (`PermissionSignOut`), and with reset on: the `password_reset` token kind, six `auth.passwordReset.*` points and three rate-limit rules | core declares the sign-up, sign-in and sign-out points (`CoreDeclareHookPoints`) and owns `users`, `accounts` and `sessions` |
+| `Declare` | the admin permission `user:set_password` (`PermissionSetPassword`), and with reset on: the `password_reset` token kind, six `auth.passwordReset.*` points and three rate-limit rules | core declares the sign-up and sign-in points (`CoreDeclareHookPoints`) and owns `users`, `accounts` and `sessions` |
 | `Register` | nothing | the plugin fires points; it does not handle any |
-| `Middlewares` | nothing | no route has a session middleware: `SignOut` requires its caller itself (`Access.RequireUser`) |
+| `Middlewares` | nothing | no route needs a session |
 | `Init` | checks `Options`, wraps the flows with `core.WithLifecycle`; with reset on, also requires a mail sender | runs in `Boot`, after the dispatcher exists |
-| `Routes` | sign-up, sign-in, sign-out, and the two reset routes when reset is on | reads the session manager, so it must run after `Init`; `Boot` guarantees that order |
+| `Routes` | sign-up, sign-in, and the two reset routes when reset is on | reads the session manager, so it must run after `Init`; `Boot` guarantees that order |
 
 The sign-in route answers through `httpapi.WriteSignIn`, which writes the body every sign-in route shares and delivers the session token by the configured delivery; see [`../sessions/token_delivery.md`](../sessions/token_delivery.md). The sign-up route answers `{"user": ...}` itself: it has no session.
 
@@ -27,7 +27,8 @@ The plugin has these flows:
 
 - **Sign-up** (`Plugin.signUpBody`) validates the email and password with the plugin's `Options`, hashes the password with `AuthContext.Crypto.Passwords`, and creates the user and its credential account in one store transaction.
 - **Sign-in** (`Plugin.signInBody`) verifies the password against the credential account, replaces the stored hash when the hasher asks for it, and creates a session. It passes only the session's state to `SessionManager.Create`; the manager takes the IP address and user agent from the request on the context, so the flow also runs without a request. It applies no password rules, so a password accepted under an older policy still works.
-- **Sign-out** (`Plugin.SignOut(ctx)`) ends the session of the caller on the context. It requires `session:sign_out` through `Access.RequireUser`, and a session: a caller that is not signed in gets the reason as a session error, and a system caller acting for a user gets `session_missing`. The route, `handleSignOut`, then takes the token back from the client with `TokenCarrier.Clear`, which removes the cookie under a cookie delivery. `SignOut` itself writes no response: see *Taking the token back* in [`../sessions/token_delivery.md`](../sessions/token_delivery.md). Ending another session is not a self-service flow; code calls `SessionManager.Revoke`.
+
+Signing out is core's: see [`../sessions/caller_sessions.md`](../sessions/caller_sessions.md).
 
 `signUpBody` and `signInBody` are methods on the plugin, which `Init` wraps with `WithLifecycle`. `signUpBody` reads the options; `signInBody` reads none today and is a method so both flows have the same shape.
 
@@ -98,8 +99,6 @@ Rules that follow from the two methods:
 - **`SignInResult.Method` is `creds.Method`,** or this plugin's name when it is empty.
 
 The username plugin is the one caller; see [`username.md`](username.md) for the decision.
-
-`SignOut` is an exported function that takes a `HookContext` and only uses the `AuthContext` on it, so other plugins can call it. It turns the context into one operation with `core.AsOperation`.
 
 ## Password reset
 
@@ -181,7 +180,7 @@ These limits apply:
 
 - `[Not built]` Password change for a signed-in user. It needs a way to re-check the current password; see *Nothing refreshes a session in place* in `docs/ongoing.md`.
 - `[Limit]` A reset consumes its token just before it writes the password, outside the write's transaction. If that write fails, the link is spent and the user asks for another. `docs/ongoing.md` has what consuming inside the transaction would need.
-- Sign-up, sign-in, and sign-out return every error to the router unchanged (`handleSignUp`, `handleSignIn`, `handleSignOut`), which maps it with `RouterConfig.ErrorMapper`. This is how a data hook's veto on `data.user.beforeCreate` reaches the client with its own status and message; `signUpBody` also fires `auth.signUp.failed` with `rejected_by_hook` for it (`errs.IsRejection`). See *Sign-in's refusals are typed* below. The session check in front of sign-out, `httpapi.RequireSession`, does the same: see *`RequireSession` returns its refusals* in [`../sessions/token_delivery.md`](../sessions/token_delivery.md).
+- Sign-up and sign-in return every error to the router unchanged (`handleSignUp`, `handleSignIn`), which maps it with `RouterConfig.ErrorMapper`. This is how a data hook's veto on `data.user.beforeCreate` reaches the client with its own status and message; `signUpBody` also fires `auth.signUp.failed` with `rejected_by_hook` for it (`errs.IsRejection`). See *Sign-in's refusals are typed* below.
 - `Options.ValidateEmail` and `ValidatePassword` errors are replaced by `invalid email` and `invalid password` in the response, so a custom message does not reach the client. The function's error is the typed error's cause, for logs.
 
 ### The email and password rules belong to the plugin

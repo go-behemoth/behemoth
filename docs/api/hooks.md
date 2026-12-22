@@ -511,7 +511,7 @@ These operations put what they were called with in `hctx.Values` before the firs
 | `auth.passwordReset.beforeRequest`, `.before` | `hooks.HookValueEmail` | the email a reset link is requested for, or the one the link being used was sent to; absent at the reset when the token is not valid |
 | `auth.emailVerification.beforeSend`, `.beforeVerify` | `hooks.HookValueEmail` | the address being verified, trimmed and lowercased; absent at verify when the token is not valid |
 | `auth.emailChange.beforeRequest`, `.beforeConfirm`, `.beforeRevert` | `hooks.HookValueUserID` | the user whose address changes; absent at confirm and revert when the token is not valid |
-| `auth.signOut.before` | `hooks.HookValueSessionID` | the session being ended |
+| `auth.signOut.before` | `hooks.HookValueSessionID`, `hooks.HookValueUserID` | the session being ended, and its user |
 | `auth.session.beforeCreate` | `hooks.HookValueUserID` | the user the session is for, as a string |
 | `token.beforeIssue` | `hooks.HookValueTokenKind`, `hooks.HookValueTokenSubject` | the kind and the subject, as strings |
 | `data.user.beforeUpdate`, `data.user.beforeDelete` | `hooks.HookValueUserID` | the row's id |
@@ -704,7 +704,7 @@ Core declares these, so a handler can be registered on any of them.
 | `auth.signIn.credentialsVerified` | before | sign-in, after the password check | `HookValueUserID`, and `HookValueFactor`, the factor the sign-in checked: `password`, `email`, `sms`, or `oauth` (see [What a session proved](sessions.md#what-a-session-proved)). A second-factor plugin stops the sign-in here, or sets `HookValueRequireStepUp` (`requireStepUp`) to `true` to make the session pending. No other key is read back. |
 | `auth.signIn.after` | after | email/password sign-in, magic link verify | a `*core.SignInResult`: the user, the session, the raw session token, and `Method`, the name of the plugin that signed the user in (`"emailpassword"`, `"magiclink"`, `"username"`, `"phonenumber"`, `"oauth"`) |
 | `auth.signIn.failed` | failed | email/password sign-in | codes `user_not_found`, `no_credential_account`, `invalid_credentials`, `rejected_by_hook` |
-| `auth.signOut.before` | before | sign-out | `sessionID`. Veto only. |
+| `auth.signOut.before` | before | sign-out | `sessionID`. Veto only. The session can be a pending one: signing out then cancels a sign-in that waits for its second factor. |
 | `auth.signOut.after` | after | sign-out | nil |
 | `auth.sessionToken.beforeIssue` | before | session token flow | `userID`, `sessionID`, `audience`, and `claims`, an empty object. Only `claims` is read back; its keys go into the token under `custom`. See [Session tokens](session-tokens.md#hooks). |
 | `auth.sessionToken.afterIssue` | after | session token flow | a `*core.SessionToken` without the token |
@@ -722,7 +722,7 @@ Core declares these, so a handler can be registered on any of them.
 
 The session and token points are Tier 2 even though they sit next to a table write: the managers fire them outside any store transaction, `hctx.Tx` is nil, and an after handler's error is logged.
 
-The email/password plugin (`plugins/emailpassword`) fires the `auth.signUp.*`, `auth.signIn.*`, and `auth.signOut.*` points, so they only fire when that plugin is passed to `Prepare`. Other plugins relate to them as follows:
+The email/password plugin (`plugins/emailpassword`) fires the `auth.signUp.*` and `auth.signIn.*` points. Core fires the `auth.signOut.*` points for every sign-out, whichever plugin signed the user in. Other plugins relate to the sign-up and sign-in points as follows:
 
 - The magic link plugin (`plugins/magiclink`) fires the `auth.signIn.*` points too, when a link is verified, with a different `auth.signIn.before` payload: `method` and `email`, and no password. It also declares three points of its own around a link request. See [Magic link](magiclink.md#hooks).
 - The username plugin (`plugins/username`) signs in through the email/password plugin, so its sign-ins fire the same points. See [Username](username.md#hooks).

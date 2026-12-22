@@ -31,7 +31,7 @@ Each component takes a named logger once, at construction, so its lines carry a 
 | `PollingWatcher` | `crypto` | `Watch`, from the telemetry given to `NewPollingWatcher` | secret source load failed (Warn) |
 | `runPurges` | `purge` | `Boot`, when `BootConfig.Purge` has an interval | purge of old rows failed (Warn) |
 | `DefaultMigrationRunner`, managed path | `migration` | `NewMigrationRunner`, `warn` | atomicity warning, script render and write failures |
-| email/password plugin | `emailpassword` | `Plugin.Init` | sign-in failed, sign-out failed (Error) |
+| email/password plugin | `emailpassword` | `Plugin.Init` | nothing at present |
 | SQL adapters | `storage.sqlite`, `storage.postgres`, `storage.mysql`, `storage.sqlserver` | `adapters.LogQueries` | sql statement (Debug) |
 
 Constructors use `telemetry.OrDefault(tel).Named(name)`. `Telemetry.Named` returns a copy of the `Telemetry` with a named logger and the same audit recorder and metrics sink, so the component keeps writing `tel.Logger.Warn(...)` as before.
@@ -74,7 +74,7 @@ default:
 
 ## The email/password plugin
 
-The flows (`signUpBody`, `signInBody`) return their errors and log nothing. So do the three handlers: `handleSignIn` and `handleSignOut` return every error to the router, and `handleSignUp` returns the typed ones. A failed sign-in or sign-out is therefore logged once, by the router: as `request refused: no capacity` at Warn when the password hasher was busy, as `request failed` at Error for another 5xx, and as `request rejected` at Debug otherwise.
+The flows (`signUpBody`, `signInBody`) return their errors and log nothing. So do the two handlers: `handleSignIn` returns every error to the router, and `handleSignUp` returns the typed ones. A failed sign-in is therefore logged once, by the router: as `request refused: no capacity` at Warn when the password hasher was busy, as `request failed` at Error for another 5xx, and as `request rejected` at Debug otherwise.
 
 The plugin still takes a logger in `Init` (`p.log`) and writes nothing to it at present. `handleSignUp` answers sign-up's untyped refusals itself with a `400`; those are rejections, so nothing is lost by not logging them.
 
