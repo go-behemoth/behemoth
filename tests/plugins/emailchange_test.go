@@ -468,7 +468,7 @@ func TestEmailChangeRoutes(t *testing.T) {
 	ctx := context.Background()
 	opts := changeOptions()
 	opts.ChangeLimit = core.Limit{Max: 20, Window: time.Minute}
-	app := bootVerification(t, opts, func(cfg *engine.BootConfig) { cfg.Session.FreshAge = 400 * time.Millisecond })
+	app := bootVerification(t, opts)
 	change := app.mounted["/api/auth"+emailverification.PathChange]
 	confirm := app.mounted["/api/auth"+emailverification.PathChangeConfirm]
 	revert := app.mounted["/api/auth"+emailverification.PathChangeRevert]
@@ -499,8 +499,7 @@ func TestEmailChangeRoutes(t *testing.T) {
 		assert.Equal(t, http.StatusBadRequest, callAs(t, app.ac, change, body, rawSession).Code, reason)
 	}
 
-	// The session is valid for an hour, and fresh for 400ms.
-	time.Sleep(600 * time.Millisecond)
+	presentingStale(t, ctx, app.ac, rawSession)
 	require.True(t, app.sessionWorks(rawSession))
 	stale := callAs(t, app.ac, change, `{"email":"ada@late.example.com"}`, rawSession)
 	assert.Equal(t, http.StatusUnauthorized, stale.Code)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"testing"
-	"time"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
@@ -206,7 +205,7 @@ func TestOAuthLinkAttachesAProviderAccount(t *testing.T) {
 // Starting a link needs a user signed in with a fresh session. A system
 // caller acting for the user has no session to finish the link in.
 func TestOAuthBeginLinkNeedsAFreshSession(t *testing.T) {
-	app, err := bootOAuth(t, oauth.Options{}, nil, func(cfg *engine.BootConfig) { cfg.Session.FreshAge = 250 * time.Millisecond })
+	app, err := bootOAuth(t, oauth.Options{}, nil)
 	require.NoError(t, err)
 	user := app.member(t, "ada@example.com", true)
 	_, pending, err := app.ac.SessionManager.Create(context.Background(), user.ID, core.SessionMeta{State: models.SessionPending})
@@ -234,9 +233,9 @@ func TestOAuthBeginLinkNeedsAFreshSession(t *testing.T) {
 
 	// A link started while the session was fresh completes after it is not
 	// any more: the user may take a while at the provider.
-	ctx, _ := app.sessionOf(t, user.ID)
+	ctx, raw := app.sessionOf(t, user.ID)
 	req := app.beginLink(t, ctx, app.google, "")
-	time.Sleep(300 * time.Millisecond)
+	ctx = presentingStale(t, context.Background(), app.ac, raw)
 	_, err = app.plugin.BeginLink(ctx, oauth.BeginRequest{Provider: "google"})
 	assert.True(t, hasCode(err, errs.CategorySession, errs.CodeSessionNotFresh), "got %v", err)
 	app.google.identity = oauth.Identity{Subject: "g-7"}
@@ -547,12 +546,12 @@ func TestOAuthUnlink(t *testing.T) {
 
 // Unlink, like a link, needs a fresh session.
 func TestOAuthUnlinkNeedsAFreshSession(t *testing.T) {
-	app, err := bootOAuth(t, oauth.Options{}, nil, func(cfg *engine.BootConfig) { cfg.Session.FreshAge = 100 * time.Millisecond })
+	app, err := bootOAuth(t, oauth.Options{}, nil)
 	require.NoError(t, err)
 	user := app.member(t, "ada@example.com", true)
 	app.linkedTo(t, user, "google", "g-ada")
-	ctx, _ := app.sessionOf(t, user.ID)
-	time.Sleep(150 * time.Millisecond)
+	_, raw := app.sessionOf(t, user.ID)
+	ctx := presentingStale(t, context.Background(), app.ac, raw)
 
 	_, err = app.plugin.Unlink(ctx, oauth.UnlinkRequest{Provider: "google"})
 	assert.True(t, hasCode(err, errs.CategorySession, errs.CodeSessionNotFresh), "got %v", err)

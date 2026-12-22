@@ -2145,7 +2145,11 @@ func TestSessionCacheCapsTheCopiesOfLiveSessions(t *testing.T) {
 // still valid but older.
 func TestSessionFreshness(t *testing.T) {
 	ctx := context.Background()
-	sm, _ := newSessionManager(t, core.SessionConfig{FreshAge: 150 * time.Millisecond})
+	now := time.Now().UTC()
+	st := store.New(sessionsTokensDB(t), store.WithClock(func() time.Time { return now }))
+	sm := auth.NewSessionManager(st, nil, testCrypto(t), core.SessionConfig{
+		ExpiresIn: time.Hour, PendingExpiresIn: 5 * time.Minute, FreshAge: time.Minute,
+	}, &passDispatcher{}, nil, managersAuth)
 	active, raw, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionActive})
 	require.NoError(t, err)
 	pending, _, err := sm.Create(ctx, "u1", core.SessionMeta{State: models.SessionPending})
@@ -2173,7 +2177,7 @@ func TestSessionFreshness(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, reached)
 
-	time.Sleep(250 * time.Millisecond)
+	now = now.Add(time.Minute + time.Second)
 	stale, err := sm.Validate(ctx, raw)
 	require.NoError(t, err, "the session is still valid")
 	assert.False(t, sm.IsFresh(stale))
