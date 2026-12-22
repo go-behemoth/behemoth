@@ -22,6 +22,7 @@ import (
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
@@ -136,8 +137,9 @@ func (app *resetApp) signIn(password string) (*emailpassword.SignInResult, error
 // link requests a reset for Ada and returns the message that was sent.
 func (app *resetApp) link(t *testing.T) core.MailMessage {
 	t.Helper()
-	_, err := app.plugin.RequestPasswordReset(context.Background(), emailpassword.ResetRequest{Email: resetEmail})
+	sent, err := app.plugin.RequestPasswordReset(context.Background(), emailpassword.ResetRequest{Email: resetEmail})
 	require.NoError(t, err)
+	require.True(t, sent.Sent, sent.Reason)
 	return app.outbox.last(t)
 }
 
@@ -177,8 +179,9 @@ func TestPasswordResetRequestAndConfirm(t *testing.T) {
 	})
 	p := app.plugin
 
-	_, err := p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "nobody@example.com"})
-	assert.ErrorIs(t, err, emailpassword.ErrNoAccount)
+	none, err := p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "nobody@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, &emailpassword.ResetRequestResult{Reason: emailpassword.ReasonNoAccount}, none)
 	_, err = p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "not an email"})
 	assert.True(t, errs.IsValidationError(err), "%v", err)
 	require.Zero(t, app.outbox.count(), "neither sent a link")
@@ -194,7 +197,7 @@ func TestPasswordResetRequestAndConfirm(t *testing.T) {
 	assert.Equal(t, behemoth.M{"locale": "fr"}, first.Metadata, "passed to the sender as given")
 	assert.Equal(t, user.ID, first.User.ID)
 	assert.WithinDuration(t, time.Now().Add(emailpassword.DefaultResetTTL), first.ExpiresAt, time.Minute)
-	assert.Equal(t, &emailpassword.ResetRequestResult{UserID: user.ID, Email: resetEmail, TokenID: sent.TokenID, ExpiresAt: first.ExpiresAt}, sent)
+	assert.Equal(t, &emailpassword.ResetRequestResult{Sent: true, UserID: user.ID, Email: resetEmail, TokenID: sent.TokenID, ExpiresAt: first.ExpiresAt}, sent)
 	link, err := url.Parse(first.URL)
 	require.NoError(t, err)
 	assert.Equal(t, "https://app.example.com/auth/reset", link.Scheme+"://"+link.Host+link.Path)
@@ -393,8 +396,7 @@ func TestPasswordResetIsLimitedPerAddress(t *testing.T) {
 		for i := 2; i <= 10; i++ {
 			// A request for an email with no account counts as well, so the
 			// limit does not tell which addresses have one.
-			err := request(noisy, fmt.Sprintf("nobody%d@example.com", i))
-			require.ErrorIs(t, err, emailpassword.ErrNoAccount, "request %d reaches the flow", i)
+			require.NoError(t, request(noisy, fmt.Sprintf("nobody%d@example.com", i)), "request %d reaches the flow", i)
 		}
 		err := request(noisy, resetEmail)
 		assert.True(t, errs.IsCategory(err, errs.CategoryRateLimited), "the eleventh request: %v", err)
@@ -1017,8 +1019,9 @@ func TestPasswordResetObserverErrorsChangeNothing(t *testing.T) {
 	p := app.plugin
 
 	// A refusal keeps its answer, and is still audited.
-	_, err := p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "nobody@example.com"})
-	assert.ErrorIs(t, err, emailpassword.ErrNoAccount)
+	none, err := p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "nobody@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, emailpassword.ReasonNoAccount, none.Reason)
 	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: "not-a-token", Password: resetNewPassword})
 	assert.True(t, invalidResetToken(err), "%v", err)
 	assert.Len(t, app.rec.Audit.OfType(string(emailpassword.HookResetRequestFailed)), 1)
@@ -1157,6 +1160,54 @@ func TestPasswordResetOptions(t *testing.T) {
 	}
 }
 
+// RequestPasswordReset returns no error when a link did not go out, and gives
+// the reason in its result. The after point fires only for a link that went
+// out. The cause of a failure is logged once, and handlers on the failed
+// point receive it.
+func TestPasswordResetRequestReportsAnUnsentLinkInItsResult(t *testing.T) {
+	smtpDown, vetoed := errors.New("smtp down"), errs.NewForbidden("test handler", "vetoed", "no tokens today")
+	for reason, tc := range map[string]struct {
+		sendErr error
+		veto    bool
+		cause   error
+	}{
+		emailpassword.ReasonIssueFailed: {veto: true, cause: vetoed},
+		emailpassword.ReasonSendFailed:  {sendErr: smtpDown, cause: smtpDown},
+	} {
+		t.Run(reason, func(t *testing.T) {
+			var after int
+			var failed []core.FailureReason
+			app, _ := bootReset(t, emailpassword.ResetOptions{WaitForSend: true}, func(reg core.HookRegistry) error {
+				return errors.Join(
+					reg.OnBefore(hooks.HookTokenBeforeIssue, func(*core.HookContext, behemoth.M) (behemoth.M, error) {
+						if tc.veto {
+							return nil, vetoed
+						}
+						return nil, nil
+					}, nil),
+					reg.OnAfter(emailpassword.HookResetRequestAfter, func(*core.HookContext, any) error { after++; return nil }, nil),
+					reg.OnFailed(emailpassword.HookResetRequestFailed, func(_ *core.HookContext, reason core.FailureReason) error {
+						failed = append(failed, reason)
+						return nil
+					}, nil),
+				)
+			})
+			app.outbox.err = tc.sendErr
+
+			result, err := app.plugin.RequestPasswordReset(context.Background(), emailpassword.ResetRequest{Email: resetEmail})
+			require.NoError(t, err)
+			assert.Equal(t, &emailpassword.ResetRequestResult{Reason: reason}, result)
+			assert.Zero(t, after, "no link went out")
+			require.Len(t, failed, 1)
+			assert.Equal(t, reason, failed[0].Code)
+			assert.ErrorIs(t, failed[0].Cause, tc.cause)
+			logged := app.rec.Logger.At(slog.LevelError)
+			require.Len(t, logged, 1)
+			assert.Contains(t, fmt.Sprint(logged[0]), tc.cause.Error())
+		})
+	}
+}
+
 // By default the request does not wait for the sender: it returns while the
 // sender is still blocked, and a failed send leaves the link valid.
 func TestPasswordResetSendsInBackground(t *testing.T) {
@@ -1165,9 +1216,10 @@ func TestPasswordResetSendsInBackground(t *testing.T) {
 	app.outbox.err = errors.New("smtp down")
 
 	app.outbox.mu.Lock() // the sender blocks until the request has returned
-	_, err := app.plugin.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: resetEmail})
+	sent, err := app.plugin.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: resetEmail})
 	app.outbox.mu.Unlock()
 	require.NoError(t, err, "the request did not wait for the sender, and does not see its error")
+	assert.True(t, sent.Sent, "queued")
 
 	require.Eventually(t, func() bool { return app.outbox.count() == 1 }, 5*time.Second, time.Millisecond)
 	require.Eventually(t, func() bool { return len(app.rec.Logger.At(slog.LevelError)) == 1 }, 5*time.Second, time.Millisecond,
@@ -1395,10 +1447,10 @@ func (app *resetApp) warned(message string) (found []telemetrytest.LogEntry) {
 	return found
 }
 
-// A link that could not be sent is revoked, and the caller is told why the
-// send failed. When the revoke fails too, the link stays valid with nobody
-// holding it. The caller can't be told that and still gets the send's
-// failure, so the warning in the log is the only trace of it.
+// A link that could not be sent is revoked, and the result says that the send
+// failed. When the revoke fails too, the link stays valid with nobody holding
+// it. The result is the same then, so the warning in the log is the only
+// trace of it.
 func TestPasswordResetLinkThatCouldNotBeSentOrRevoked(t *testing.T) {
 	ctx := context.Background()
 	const warning = "the reset link that could not be sent was not revoked"
@@ -1414,27 +1466,24 @@ func TestPasswordResetLinkThatCouldNotBeSentOrRevoked(t *testing.T) {
 			}, nil)
 		})
 	app.outbox.err = errSMTP
-	request := func() error {
-		_, err := app.plugin.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: resetEmail})
-		return err
+	request := func() string {
+		sent, err := app.plugin.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: resetEmail})
+		require.NoError(t, err)
+		return sent.Reason
 	}
 	linkWorks := func(msg core.MailMessage) error {
 		_, err := app.ac.TokenManager.Verify(ctx, core.TokenKindPasswordReset, msg.Token)
 		return err
 	}
 
-	// The revoke works: the link that was not sent can't be used, and nothing is logged.
-	err := request()
-	require.Error(t, err)
-	assert.ErrorIs(t, err, errSMTP, "the caller gets the send's failure")
-	assert.Contains(t, err.Error(), errSMTP.Error(), "and its text")
+	// The revoke works: the link that was not sent can't be used, and there is no warning.
+	assert.Equal(t, emailpassword.ReasonSendFailed, request())
 	assert.True(t, errs.IsCategory(linkWorks(app.outbox.last(t)), errs.CategoryToken), "the link that was not sent is revoked")
 	assert.Empty(t, app.warned(warning))
 
 	// The revoke fails too: the link is still valid, and a warning says so.
 	revokeFails.Store(true)
-	err = request()
-	assert.ErrorIs(t, err, errSMTP, "the caller still gets the send's failure, not the revoke's")
+	assert.Equal(t, emailpassword.ReasonSendFailed, request(), "the result reports the send, not the revoke")
 	assert.NoError(t, linkWorks(app.outbox.last(t)), "the link could not be revoked, so it is still valid")
 	warnings := app.warned(warning)
 	require.Len(t, warnings, 1)

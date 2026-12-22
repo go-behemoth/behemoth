@@ -370,14 +370,17 @@ A reset has these effects:
 
 ```go
 sent, err := plugin.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "ada@example.com"})
-// sent.UserID, sent.TokenID, sent.ExpiresAt
+// sent.Sent, sent.Reason, sent.ExpiresAt
 
 user, err := plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: rawToken, Password: newPassword})
 ```
 
 The flows behave as follows:
 
-- Unlike the route, `RequestPasswordReset` reports an unknown email (`emailpassword.ErrNoAccount`) and a failed send.
+- `RequestPasswordReset` tells you in its result what the route hides. `sent.Sent` is false when no link went out, and `sent.Reason` says why: `emailpassword.ReasonNoAccount`, `ReasonIssueFailed`, or `ReasonSendFailed`. Check `Sent`, because the error is `nil` in these cases.
+- `sent.Sent` and `sent.Reason` show whether an email has an account, so don't pass them to a client. From a route of your own, return the flow's errors and answer the same for every result.
+- The errors of `RequestPasswordReset` are the same for every email: a refused email, a rate limit, a hook's rejection, and a failed lookup of the user. The cause of a failed issue or send is logged, and handlers on `auth.passwordReset.requestFailed` receive it.
+- By default `Sent` means that the message was queued. With `WaitForSend` it means that your sender accepted it.
 - `ResetPassword` returns a typed error with the code `emailpassword.ErrorCodeInvalidResetToken` for a link it refuses, and a validation error for a refused password. It also returns a validation error when the token or the password is missing, before any hook runs.
 - With reset off, both return a configuration error.
 

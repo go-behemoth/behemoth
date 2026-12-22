@@ -91,10 +91,12 @@ const ErrorCodeInvalidResetToken = "invalid_reset_token"
 // revokes a user's sessions.
 const SessionRevokedPasswordReset = "password_reset"
 
-// ErrNoAccount is returned by RequestPasswordReset when no account matches
-// the given email. The route returns the same response for every email to
-// prevent revealing which addresses have registered accounts.
-var ErrNoAccount = errors.New("emailpassword: no account with this email")
+// Reasons a ResetRequestResult gives for a link that was not sent.
+const (
+	ReasonNoAccount   = "no_account"   // no user has the email
+	ReasonIssueFailed = "issue_failed" // the token could not be issued
+	ReasonSendFailed  = "send_failed"  // the mail sender or its queue refused the message
+)
 
 // ResetOptions configures password reset. Reset is disabled when LinkURL is
 // empty; no reset routes are registered, and no mail sender is required.
@@ -209,8 +211,15 @@ func (r *ResetRequest) FromMap(data map[string]any) error {
 }
 
 // ResetRequestResult is returned by RequestPasswordReset and passed to
-// auth.passwordReset.afterRequest handlers. It contains no reset token. type ResetRequestResult struct
+// auth.passwordReset.afterRequest handlers. It contains no reset token.
 type ResetRequestResult struct {
+	// Sent says whether a link was handed to the mail sender. When it is
+	// false, Reason says why (the Reason constants) and the other fields are
+	// empty. Don't pass Sent or Reason on to a client: they tell whether the
+	// email has an account.
+	Sent   bool
+	Reason string
+
 	UserID    string
 	Email     string
 	TokenID   string
@@ -220,7 +229,7 @@ type ResetRequestResult struct {
 // AuditSubject implements [core.AuditSubject], identifying the user whose
 // password is being reset.
 func (r *ResetRequestResult) AuditSubject() (subjectType, subjectID string) {
-	if r == nil {
+	if r == nil || r.UserID == "" {
 		return "", ""
 	}
 	return models.UserTable, r.UserID
@@ -327,15 +336,18 @@ func (p *Plugin) resetOperation(ctx context.Context, op string) (*core.HookConte
 	return hctx, nil
 }
 
-// resetAfterLookupError represents a failure after finding the user, such
-// as token issuance or email delivery failure. Since it only occurs for
-// existing accounts, the route handles it like ErrNoAccount to avoid
-// revealing whether an email is registered. Direct callers receive this
-// error and the underlying cause.
-type resetAfterLookupError struct{ err error }
+// resetNotSentError says that resetRequestBody sent no link, and why.
+// RequestPasswordReset turns it into a ResetRequestResult. It has to be an
+// error inside the flow: WithLifecycle fires auth.passwordReset.afterRequest
+// when resetRequestBody returns no error, and that point is for a link that
+// went out.
+type resetNotSentError struct {
+	reason string // one of the Reason constants
+	cause  error  // what failed; nil when no user has the email
+}
 
-func (e *resetAfterLookupError) Error() string { return e.err.Error() }
-func (e *resetAfterLookupError) Unwrap() error { return e.err }
+func (e *resetNotSentError) Error() string { return "emailpassword: reset link not sent: " + e.reason }
+func (e *resetNotSentError) Unwrap() error { return e.cause }
 
 // RequestPasswordReset sends a password reset link to the address in req.Email.
 // Issuing a new link invalidates any earlier reset links for the user. The
@@ -346,21 +358,43 @@ func (e *resetAfterLookupError) Unwrap() error { return e.err }
 // or external provider, can also request a link. Using it sets their first
 // password.
 //
-// Returns ErrNoAccount if no user has the given email, without sending a
-// message. An invalid email format returns a validation error.
+// A nil error does not mean that a link went out: check Sent in the result.
+// When it is false, Reason is one of these:
 //
-// This is the programmatic equivalent of POST /password-reset/request.
-// Unlike the route, it exposes ErrNoAccount and email delivery failures.
-// The plugin must be initialized through Boot with password reset enabled.
+//   - ReasonNoAccount: no user has the email.
+//   - ReasonIssueFailed: the token could not be issued.
+//   - ReasonSendFailed: the message could not be sent or queued.
+//
+// The cause of a failure is logged, and handlers on
+// auth.passwordReset.requestFailed receive it.
+//
+// The errors do not depend on whether the email has an account, so a route
+// can return them to a client. They are a validation error for an email of
+// the wrong shape, a rate-limit error, a hook's rejection, and a failed
+// lookup of the user. The result does depend on it, so a route must answer
+// the same for every result.
+//
+// This is the flow behind POST /password-reset/request. The plugin must be
+// initialized through Boot with password reset enabled.
 func (p *Plugin) RequestPasswordReset(ctx context.Context, req ResetRequest) (*ResetRequestResult, error) {
 	hctx, err := p.resetOperation(ctx, "emailpassword.RequestPasswordReset")
 	if err != nil {
 		return nil, err
 	}
 	publishEmail(hctx, req.Email)
-	return p.resetRequest(hctx, req)
+	result, err := p.resetRequest(hctx, req)
+	if notSent, ok := errors.AsType[*resetNotSentError](err); ok {
+		if notSent.cause != nil {
+			// The result does not carry the cause, so this line reports it.
+			p.log.Error(ctx, "password reset link was not sent", telemetry.ErrorFields(notSent.cause))
+		}
+		return &ResetRequestResult{Reason: notSent.reason}, nil
+	}
+	return result, err
 }
 
+// resetRequestBody returns a *resetNotSentError for every outcome that
+// depends on whether the email has an account.
 func (p *Plugin) resetRequestBody(hctx *core.HookContext, req ResetRequest) (*ResetRequestResult, error) {
 	const op = "emailpassword.RequestPasswordReset"
 	ac := hctx.Auth
@@ -384,29 +418,29 @@ func (p *Plugin) resetRequestBody(hctx *core.HookContext, req ResetRequest) (*Re
 		}); failErr != nil {
 			return nil, failErr
 		}
-		return nil, ErrNoAccount
+		return nil, &resetNotSentError{reason: ReasonNoAccount}
 	}
 
 	// From here on a failure is one of a known account, and its audit event
 	// says which.
-	failed := func(code string, cause error) error {
+	failed := func(reason string, cause error) error {
 		if failErr := ac.Dispatcher.Fail(hctx, HookResetRequestFailed, core.FailureReason{
-			Code: code, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
+			Code: reason, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
 		}); failErr != nil {
 			return failErr
 		}
-		return &resetAfterLookupError{err: cause}
+		return &resetNotSentError{reason: reason, cause: cause}
 	}
 
 	// One live link per user. The subject is the user's id, not the
 	// email, so Store.DeleteUser removes the links with the user. The email
 	// the link was sent to is kept next to it and checked at the reset.
 	if err := ac.TokenManager.RevokeAllForSubject(hctx.Ctx, core.TokenKindPasswordReset, user.ID); err != nil {
-		return nil, failed("issue_failed", err)
+		return nil, failed(ReasonIssueFailed, err)
 	}
 	token, rawToken, err := ac.TokenManager.Issue(hctx.Ctx, core.TokenKindPasswordReset, user.ID, behemoth.M{credentialEmailKey: email})
 	if err != nil {
-		return nil, failed("issue_failed", err)
+		return nil, failed(ReasonIssueFailed, err)
 	}
 
 	link := *p.resetURL
@@ -433,10 +467,10 @@ func (p *Plugin) resetRequestBody(hctx *core.HookContext, req ResetRequest) (*Re
 		if revokeErr := ac.TokenManager.Revoke(hctx.Ctx, token.ID); revokeErr != nil {
 			p.log.Warn(hctx.Ctx, "the reset link that could not be sent was not revoked", telemetry.ErrorFields(revokeErr))
 		}
-		return nil, failed("send_failed", fmt.Errorf("emailpassword: send reset link: %w", err))
+		return nil, failed(ReasonSendFailed, fmt.Errorf("emailpassword: send reset link: %w", err))
 	}
 
-	return &ResetRequestResult{UserID: user.ID, Email: email, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
+	return &ResetRequestResult{Sent: true, UserID: user.ID, Email: email, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
 }
 
 // errInvalidResetToken returns the same unauthorized error for every
@@ -774,12 +808,9 @@ func (p *Plugin) setPassword(ctx context.Context, op, userID, password string) (
 	return user, nil
 }
 
-// handleResetRequest returns the same response for every well-formed
-// request, regardless of whether the email belongs to an account. Unknown
-// emails, token issuance failures, and send failures all return HTTP 200.
-// Validation and rate-limit errors are reported because they do not reveal
-// whether an account exists. Other errors indicate a system failure and
-// are handled by the router.
+// handleResetRequest answers every result of the flow with the same 200, so
+// a client can't tell whether a link went out. The flow's errors do not
+// depend on whether the email has an account, so they are returned.
 func (p *Plugin) handleResetRequest(rctx *httpapi.RequestContext) error {
 	var body behemoth.M
 	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
@@ -790,13 +821,7 @@ func (p *Plugin) handleResetRequest(rctx *httpapi.RequestContext) error {
 		return err
 	}
 
-	_, err := p.RequestPasswordReset(rctx.Ctx, req)
-	if hidden, ok := errors.AsType[*resetAfterLookupError](err); ok {
-		// Nothing tells the client, so this line is the only report.
-		p.log.Error(rctx.Ctx, "password reset link was not sent", telemetry.ErrorFields(hidden.err))
-		err = nil
-	}
-	if err != nil && !errors.Is(err, ErrNoAccount) {
+	if _, err := p.RequestPasswordReset(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})
