@@ -353,41 +353,6 @@ func TestMagicLinkRequestReportsAnUnsentLinkInItsResult(t *testing.T) {
 	}
 }
 
-// A database failure during a link request does not show whether the email
-// has an account. Whichever call fails, the request returns an error for an
-// email with an account only if it also does for one without.
-func TestMagicLinkRequestHidesTheAccountDuringAnOutage(t *testing.T) {
-	ctx := context.Background()
-	app := bootFaultApp(t)
-	request := func(email string, n int) (failed bool, reason string, calls int) {
-		app.faults.failCall(n)
-		result, err := app.links.RequestLink(ctx, magiclink.LinkRequest{Email: email})
-		calls = app.faults.stop()
-		if err == nil {
-			require.NotNil(t, result)
-			assert.NotEqual(t, result.Sent, result.Reason != "", "a link went out, or a reason says why not")
-			reason = result.Reason
-		}
-		return err != nil, reason, calls
-	}
-	errored := 0
-	for n := 1; n <= 200; n++ {
-		known, reason, calls := request(app.signUp(t).Email, n)
-		unknown, _, _ := request(app.email(), n)
-		assert.NotEqual(t, magiclink.ReasonNoAccount, reason, "call %d fails: a failed lookup is not an unknown email", n)
-		assert.Equal(t, unknown, known, "call %d fails", n)
-		if known {
-			errored++
-		}
-		if calls < n {
-			require.Greater(t, n, 2, "the request reads the user and writes a token")
-			assert.NotZero(t, errored, "a failed lookup is an error")
-			return
-		}
-	}
-	t.Fatal("the request makes more than 200 database calls")
-}
-
 // Link requests are limited per email from any caller, and the limit
 // answers the same for an email without an account.
 func TestMagicLinkRequestsAreLimitedPerEmail(t *testing.T) {

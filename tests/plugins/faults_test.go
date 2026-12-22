@@ -422,6 +422,202 @@ func TestFlowsPassOnAFailingHookHandler(t *testing.T) {
 	}
 }
 
+// sendOutcome is what a flow that sends a message came to.
+type sendOutcome struct {
+	sent   bool
+	reason string
+	err    error
+}
+
+// A database failure during a request for a link or a code does not show who
+// has an account. Whichever call fails, a request that would send a message
+// returns an error only if one that would not send does too.
+func TestRequestsHideAccountsDuringAnOutage(t *testing.T) {
+	const maxCalls = 200
+	ctx := context.Background()
+	reset := func(app *faultApp, email string) sendOutcome {
+		r, err := app.passwords.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: email})
+		if err != nil {
+			return sendOutcome{err: err}
+		}
+		return sendOutcome{r.Sent, r.Reason, nil}
+	}
+	link := func(app *faultApp, email string) sendOutcome {
+		r, err := app.links.RequestLink(ctx, magiclink.LinkRequest{Email: email})
+		if err != nil {
+			return sendOutcome{err: err}
+		}
+		return sendOutcome{r.Sent, r.Reason, nil}
+	}
+	verification := func(app *faultApp, email string) sendOutcome {
+		r, err := app.verification.SendVerification(ctx, emailverification.SendRequest{Email: email})
+		if err != nil {
+			return sendOutcome{err: err}
+		}
+		return sendOutcome{r.Sent, r.Reason, nil}
+	}
+	change := func(app *faultApp, userID, to string) sendOutcome {
+		r, err := app.verification.RequestChange(actingFor(ctx, userID), emailverification.ChangeRequest{NewEmail: to})
+		if err != nil {
+			return sendOutcome{err: err}
+		}
+		return sendOutcome{r.Sent, r.Reason, nil}
+	}
+	code := func(r *phonenumber.SendResult, err error) sendOutcome {
+		if err != nil {
+			return sendOutcome{err: err}
+		}
+		return sendOutcome{r.Sent, r.Reason, nil}
+	}
+	type prepare func(t *testing.T, app *faultApp) func() sendOutcome
+
+	for name, tc := range map[string]struct {
+		sends, sendsNot prepare
+		reason          string // why the second sends nothing
+	}{
+		"magic link, unknown email": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				email := app.signUp(t).Email
+				return func() sendOutcome { return link(app, email) }
+			},
+			sendsNot: func(_ *testing.T, app *faultApp) func() sendOutcome {
+				email := app.email()
+				return func() sendOutcome { return link(app, email) }
+			},
+			reason: magiclink.ReasonNoAccount,
+		},
+		"password reset, unknown email": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				email := app.signUp(t).Email
+				return func() sendOutcome { return reset(app, email) }
+			},
+			sendsNot: func(_ *testing.T, app *faultApp) func() sendOutcome {
+				email := app.email()
+				return func() sendOutcome { return reset(app, email) }
+			},
+			reason: emailpassword.ReasonNoAccount,
+		},
+		"verification, unknown email": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				email := app.signUp(t).Email
+				return func() sendOutcome { return verification(app, email) }
+			},
+			sendsNot: func(_ *testing.T, app *faultApp) func() sendOutcome {
+				email := app.email()
+				return func() sendOutcome { return verification(app, email) }
+			},
+			reason: emailverification.ReasonNoAccount,
+		},
+		"verification, verified email": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				email := app.signUp(t).Email
+				return func() sendOutcome { return verification(app, email) }
+			},
+			sendsNot: func(t *testing.T, app *faultApp) func() sendOutcome {
+				user := app.signUp(t)
+				_, err := app.ac.Store.UpdateUser(ctx, user.ID, behemoth.M{models.UserEmailVerified: true})
+				require.NoError(t, err)
+				return func() sendOutcome { return verification(app, user.Email) }
+			},
+			reason: emailverification.ReasonAlreadyVerified,
+		},
+		"email change, taken email": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				user, to := app.signUp(t), app.email()
+				return func() sendOutcome { return change(app, user.ID, to) }
+			},
+			sendsNot: func(t *testing.T, app *faultApp) func() sendOutcome {
+				user, holder := app.signUp(t), app.signUp(t)
+				return func() sendOutcome { return change(app, user.ID, holder.Email) }
+			},
+			reason: emailverification.ReasonEmailTaken,
+		},
+		"phone sign-in code, unknown number": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				number := app.withNumber(t)
+				return func() sendOutcome {
+					return code(app.phones.SendCode(ctx, phonenumber.SendRequest{PhoneNumber: number}))
+				}
+			},
+			sendsNot: func(_ *testing.T, app *faultApp) func() sendOutcome {
+				app.email() // moves on to a number nobody has
+				number := app.number()
+				return func() sendOutcome {
+					return code(app.phones.SendCode(ctx, phonenumber.SendRequest{PhoneNumber: number}))
+				}
+			},
+			reason: phonenumber.ReasonNoAccount,
+		},
+		"phone password reset, unknown number": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				number := app.withNumber(t)
+				return func() sendOutcome {
+					return code(app.phones.RequestPasswordReset(ctx, phonenumber.ResetRequest{PhoneNumber: number}))
+				}
+			},
+			sendsNot: func(_ *testing.T, app *faultApp) func() sendOutcome {
+				app.email()
+				number := app.number()
+				return func() sendOutcome {
+					return code(app.phones.RequestPasswordReset(ctx, phonenumber.ResetRequest{PhoneNumber: number}))
+				}
+			},
+			reason: phonenumber.ReasonNoAccount,
+		},
+		"phone number, taken number": {
+			sends: func(t *testing.T, app *faultApp) func() sendOutcome {
+				user := app.signUp(t)
+				number := app.number()
+				return func() sendOutcome {
+					return code(app.phones.SendCode(actingFor(ctx, user.ID), phonenumber.SendRequest{PhoneNumber: number}))
+				}
+			},
+			sendsNot: func(t *testing.T, app *faultApp) func() sendOutcome {
+				number := app.withNumber(t)
+				user := app.signUp(t)
+				return func() sendOutcome {
+					return code(app.phones.SendCode(actingFor(ctx, user.ID), phonenumber.SendRequest{PhoneNumber: number}))
+				}
+			},
+			reason: phonenumber.ReasonNumberTaken,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			app := bootFaultApp(t)
+			run := func(prepare prepare, n int) (sendOutcome, int) {
+				request := prepare(t, app)
+				app.faults.failCall(n)
+				outcome := request()
+				return outcome, app.faults.stop()
+			}
+			errored, unsent := 0, 0
+			for n := 1; n <= maxCalls; n++ {
+				sends, calls := run(tc.sends, n)
+				sendsNot, _ := run(tc.sendsNot, n)
+				if calls < n { // no call failed
+					assert.Equal(t, sendOutcome{sent: true}, sends)
+					assert.Equal(t, sendOutcome{reason: tc.reason}, sendsNot)
+					assert.NotZero(t, errored, "a failed lookup is an error")
+					assert.NotZero(t, unsent, "a failure after the lookup is a result")
+					return
+				}
+				assert.Equal(t, sendsNot.err != nil, sends.err != nil, "call %d fails: %v, and %v", n, sends.err, sendsNot.err)
+				switch {
+				case sends.err != nil:
+					errored++
+				case !sends.sent:
+					unsent++
+					assert.Equal(t, "issue_failed", sends.reason, "call %d fails", n)
+				}
+				if sendsNot.err == nil {
+					assert.Equal(t, sendOutcome{reason: tc.reason}, sendsNot, "call %d fails", n)
+				}
+			}
+			t.Fatalf("a request makes more than %d database calls", maxCalls)
+		})
+	}
+}
+
 // faultFlows returns, by name, the flows of the plugins. Each prepares app
 // for a user of its own, and returns the flow to run.
 func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
