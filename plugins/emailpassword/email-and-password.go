@@ -46,7 +46,7 @@ type Plugin struct {
 	opts        Options
 	authContext *core.AuthContext
 	log         telemetry.Logger
-	signUp      func(hctx *core.HookContext, in behemoth.M) (*models.User, error)
+	signUp      func(hctx *core.HookContext, in SignUpRequest) (*models.User, error)
 	signIn      func(hctx *core.HookContext, in IdentifierCredentials) (*SignInResult, error)
 
 	// Set by Init when reset is enabled, nil otherwise.
@@ -271,6 +271,81 @@ func (p *Plugin) Routes() []httpapi.Route {
 	return routes
 }
 
+// SignUpRequest is the input of SignUp.
+//
+// It implements [behemoth.Serializable], which is how WithLifecycle turns it
+// into the auth.signUp.before payload and back. The payload is flat:
+// handlers see "email", "password", the profile fields that are set, and the
+// keys of Extra side by side.
+type SignUpRequest struct {
+	// Email and Password are required.
+	Email    string
+	Password string
+
+	// The profile fields are optional. Their keys in a request body and in
+	// the payload are "firstname", "lastname" and "image_url".
+	Firstname string
+	Lastname  string
+	ImageURL  string
+
+	// Extra holds input the flow does not read but a handler on
+	// auth.signUp.before may: a username, an invite code. The route fills it
+	// with the request fields that are not named above. Nothing in it is
+	// stored. After the before chain it holds what the handlers left.
+	Extra behemoth.M
+}
+
+// ToMap returns the request as a hook payload: a copy of Extra with the keys
+// of the other fields set from those fields. "email" and "password" are
+// always there, and a profile field only when it is not empty. A key of
+// Extra with the name of a field is left out.
+func (r *SignUpRequest) ToMap() (map[string]any, error) {
+	m := make(map[string]any, len(r.Extra)+5)
+	maps.Copy(m, r.Extra)
+	m[credentialEmailKey], m[credentialPasswordKey] = r.Email, r.Password
+	for key, value := range map[string]string{
+		models.UserFirstname: r.Firstname, models.UserLastname: r.Lastname, models.UserImageURL: r.ImageURL,
+	} {
+		delete(m, key)
+		if value != "" {
+			m[key] = value
+		}
+	}
+	return m, nil
+}
+
+// FromMap sets the request from a request body or a rewritten payload. The
+// keys of the request's fields fill them and every other key goes to Extra,
+// which is replaced. A missing or null email or password is left empty, for
+// sign-up to refuse. One that is not a string is a validation error. A
+// profile field that is not a string is ignored: it is optional, and a
+// client that sends one can still sign up.
+func (r *SignUpRequest) FromMap(data map[string]any) error {
+	email, ok := data[credentialEmailKey].(string)
+	if !ok && data[credentialEmailKey] != nil {
+		return errInvalidEmail(errors.New("email must be a string"))
+	}
+	password, ok := data[credentialPasswordKey].(string)
+	if !ok && data[credentialPasswordKey] != nil {
+		return errInvalidPassword("emailpassword.SignUp", errors.New("password must be a string"))
+	}
+	profile := func(key string) string { v, _ := data[key].(string); return v }
+	extra := behemoth.M{}
+	maps.Copy(extra, data)
+	for _, key := range []string{credentialEmailKey, credentialPasswordKey, models.UserFirstname, models.UserLastname, models.UserImageURL} {
+		delete(extra, key)
+	}
+	if len(extra) == 0 {
+		extra = nil
+	}
+	*r = SignUpRequest{
+		Email: email, Password: password,
+		Firstname: profile(models.UserFirstname), Lastname: profile(models.UserLastname), ImageURL: profile(models.UserImageURL),
+		Extra: extra,
+	}
+	return nil
+}
+
 // EmailAndPasswordCredentials is sign-in's input. Email and Password are all
 // the flow itself reads.
 //
@@ -444,21 +519,21 @@ func errEmailTaken() error {
 	}
 }
 
-func (p *Plugin) signUpBody(hctx *core.HookContext, userData behemoth.M) (*models.User, error) {
+func (p *Plugin) signUpBody(hctx *core.HookContext, req SignUpRequest) (*models.User, error) {
 	ac := hctx.Auth
 	dispatcher := ac.Dispatcher
 
-	emailStr, ok := userData[credentialEmailKey].(string)
-	if !ok {
-		return nil, errInvalidEmail(nil)
+	// An empty email is refused whatever Options.ValidateEmail accepts. It
+	// is refused here and not in SignUp, so a before handler can fill it in.
+	email := strings.ToLower(strings.TrimSpace(req.Email))
+	if email == "" {
+		return nil, errInvalidEmail(errors.New("email is required"))
 	}
-	email := strings.ToLower(strings.TrimSpace(emailStr))
-
 	if err := p.opts.ValidateEmail(email); err != nil {
 		return nil, errInvalidEmail(err)
 	}
 
-	password, _ := userData[credentialPasswordKey].(string)
+	password := req.Password
 	if err := p.validatePassword(password); err != nil {
 		return nil, errInvalidPassword("emailpassword.SignUp", err)
 	}
@@ -487,8 +562,8 @@ func (p *Plugin) signUpBody(hctx *core.HookContext, userData behemoth.M) (*model
 		return nil, err // infra error - no Fail()
 	}
 
-	// Only accept these profile fields from the request.
-	// Passing the entire payload would make every model column, including
+	// Only these profile fields come from the request.
+	// Passing Extra on would make every model column, including
 	// plugin-added ones, client-writable (e.g. role: "admin" or verified flags).
 	// The store assigns the id and timestamps, and fires
 	// data.user.beforeCreate / afterCreate hooks (Tier 1), where plugins
@@ -497,11 +572,10 @@ func (p *Plugin) signUpBody(hctx *core.HookContext, userData behemoth.M) (*model
 	// The data hooks run inside this transaction, so data.user.afterCreate can see a
 	// user that the account insert then rolls back.
 	// auth.signUp.after runs only once the transaction has committed.
-	profile := func(key string) string { v, _ := userData[key].(string); return strings.TrimSpace(v) }
 	user := &models.User{
-		Firstname: profile(models.UserFirstname),
-		Lastname:  profile(models.UserLastname),
-		ImageUrl:  profile(models.UserImageURL),
+		Firstname: strings.TrimSpace(req.Firstname),
+		Lastname:  strings.TrimSpace(req.Lastname),
+		ImageUrl:  strings.TrimSpace(req.ImageURL),
 	}
 	user.Email = email
 	user.EmailVerified = false
@@ -696,25 +770,23 @@ func (p *Plugin) rehash(hctx *core.HookContext, credential *models.Account, pass
 // of SignIn.
 type SignInResult = core.SignInResult
 
-// SignUp creates a user and their email/password credential account. input contains
-// fields keyed by their column names ("email", "password", and optionally
-// "firstname", "lastname", and "image_url").
-// Other keys are not stored but are available to auth.signUp.before handlers.
-// The flow fires auth.signUp.before, auth.signUp.after, and auth.signUp.failed.
+// SignUp creates a user and their email/password credential account, and
+// returns the user. req.Extra is not stored but is available to
+// auth.signUp.before handlers. The flow fires auth.signUp.before,
+// auth.signUp.after, and auth.signUp.failed.
 //
 // This is the programmatic equivalent of POST /sign-up/email,
 // intended for callers such as CLIs, jobs, and other plugins.
 // Pass the request context when available so hook handlers can access the request.
 // The plugin must be initialized through Boot.
-func (p *Plugin) SignUp(ctx context.Context, input behemoth.M) (*models.User, error) {
+func (p *Plugin) SignUp(ctx context.Context, req SignUpRequest) (*models.User, error) {
 	hctx, err := p.operation(ctx, "emailpassword.SignUp")
 	if err != nil {
 		return nil, err
 	}
-	email, _ := input[credentialEmailKey].(string)
-	publishEmail(hctx, email)
+	publishEmail(hctx, req.Email)
 	hctx.Values[hooks.HookValueMethod] = PluginName // core's per-address limit counts each method apart
-	return p.signUp(hctx, input)
+	return p.signUp(hctx, req)
 }
 
 // SignIn verifies the credentials and creates a session for the user.
@@ -867,8 +939,12 @@ func (p *Plugin) handleSignUp(rctx *httpapi.RequestContext) error {
 	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
 		return errs.NewValidationError("emailpassword.SignUp", "request", err)
 	}
+	var req SignUpRequest
+	if err := req.FromMap(body); err != nil {
+		return err
+	}
 
-	user, err := p.SignUp(rctx.Ctx, body)
+	user, err := p.SignUp(rctx.Ctx, req)
 	if err != nil {
 		return err
 	}

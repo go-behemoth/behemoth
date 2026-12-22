@@ -76,9 +76,9 @@ func bootUsernames(t *testing.T, opts username.Options, hookFn func(reg core.Hoo
 
 func (app *usernameApp) signUp(t *testing.T, email, name string) *models.User {
 	t.Helper()
-	in := behemoth.M{"email": email, "password": "correct horse"}
+	in := emailpassword.SignUpRequest{Email: email, Password: "correct horse"}
 	if name != "" {
-		in["username"] = name
+		in.Extra = behemoth.M{"username": name}
 	}
 	user, err := app.passwords.SignUp(context.Background(), in)
 	require.NoError(t, err)
@@ -207,16 +207,16 @@ func TestUsernameRulesAtSignUp(t *testing.T) {
 		"ADA":                   username.ErrorCodeUsernameTaken,   // taken, in any casing
 	} {
 		failed = nil
-		_, err := app.passwords.SignUp(ctx, behemoth.M{"email": "new@example.com", "password": "correct horse", "username": name})
+		_, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "new@example.com", Password: "correct horse", Extra: behemoth.M{"username": name}})
 		require.Error(t, err, name)
 		assert.True(t, errs.IsCode(err, code), "%q: %v", name, err)
 		assert.Equal(t, []string{"rejected_by_hook"}, failed, "%q: the sign-up's failed point fires", name)
 		_, err = app.ac.Store.FindUserByEmail(ctx, "new@example.com")
 		assert.True(t, errs.IsNotFound(err), "%q: no user was created", name)
 	}
-	_, err := app.passwords.SignUp(ctx, behemoth.M{"email": "new@example.com", "password": "correct horse", "username": 7})
+	_, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "new@example.com", Password: "correct horse", Extra: behemoth.M{"username": 7}})
 	assert.True(t, hasCode(err, errs.CategoryValidation, username.ErrorCodeInvalidUsername), "a username that is not a string: %v", err)
-	_, err = app.passwords.SignUp(ctx, behemoth.M{"email": "new@example.com", "password": "correct horse", "username": "ADA"})
+	_, err = app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "new@example.com", Password: "correct horse", Extra: behemoth.M{"username": "ADA"}})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConflict), "a taken username is a conflict: %v", err)
 
 	// A username is optional, and any number of users go without one.
@@ -235,7 +235,7 @@ func TestUsernameRequiredAtSignUp(t *testing.T) {
 	ctx := context.Background()
 	app := bootUsernames(t, username.Options{RequireAtSignUp: true}, nil)
 
-	_, err := app.passwords.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "correct horse"})
+	_, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse"})
 	assert.True(t, hasCode(err, errs.CategoryValidation, username.ErrorCodeInvalidUsername), "%v", err)
 	app.signUp(t, "ada@example.com", "ada")
 
@@ -306,9 +306,7 @@ func TestUsernameIsUniqueUnderConcurrentSignUps(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			_, results[i] = app.passwords.SignUp(ctx, behemoth.M{
-				"email": string(rune('a'+i)) + "@example.com", "password": "correct horse", "username": "ada",
-			})
+			_, results[i] = app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: string(rune('a'+i)) + "@example.com", Password: "correct horse", Extra: behemoth.M{"username": "ada"}})
 		}()
 	}
 	wg.Wait()
@@ -515,9 +513,7 @@ func TestDisplayUsername(t *testing.T) {
 	}
 
 	// Given at sign-up next to the username.
-	ada, err := app.passwords.SignUp(ctx, behemoth.M{
-		"email": "ada@example.com", "password": "correct horse", "username": "ada_l", "display_username": " Ada_L ",
-	})
+	ada, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse", Extra: behemoth.M{"username": "ada_l", "display_username": " Ada_L "}})
 	require.NoError(t, err)
 	shown, _ := app.shownAs(t, ada.ID)
 	assert.Equal(t, "Ada_L", shown)
@@ -526,13 +522,12 @@ func TestDisplayUsername(t *testing.T) {
 
 	// Refused at sign-up: another name, a display form without a username,
 	// a value that is not a string. No user is created.
-	for attempt, in := range map[string]behemoth.M{
+	for attempt, extra := range map[string]behemoth.M{
 		"another name": {"username": "grace", "display_username": "Ada_L"},
 		"no username":  {"display_username": "Grace"},
 		"not a string": {"username": "grace", "display_username": 7},
 	} {
-		in["email"], in["password"] = "grace@example.com", "correct horse"
-		_, err := app.passwords.SignUp(ctx, in)
+		_, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "grace@example.com", Password: "correct horse", Extra: extra})
 		assert.True(t, invalidDisplay(err), "%s: %v", attempt, err)
 		_, err = app.ac.Store.FindUserByEmail(ctx, "grace@example.com")
 		assert.True(t, errs.IsNotFound(err), "%s: no user was created", attempt)

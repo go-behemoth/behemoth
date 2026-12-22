@@ -514,7 +514,7 @@ func TestEmailPasswordFlowsShareValuesAndRunWithoutARequest(t *testing.T) {
 	require.NoError(t, err)
 
 	p := emailpassword.New(emailpassword.Options{})
-	_, err = p.SignUp(ctx, behemoth.M{"email": "early@example.com", "password": "my-primus-stove"})
+	_, err = p.SignUp(ctx, emailpassword.SignUpRequest{Email: "early@example.com", Password: "my-primus-stove"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "a flow called before Boot is a configuration error: %v", err)
 
 	app, err := engine.Prepare([]core.Plugin{p}, engine.PrepareConfig{})
@@ -584,7 +584,7 @@ func TestEmailPasswordFlowsShareValuesAndRunWithoutARequest(t *testing.T) {
 	})
 	require.NoError(t, err)
 
-	user, err := p.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "my-primus-stove", "inviteCode": "ABC123"})
+	user, err := p.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "my-primus-stove", Extra: behemoth.M{"inviteCode": "ABC123"}})
 	require.NoError(t, err)
 	require.NotEmpty(t, user.ID)
 
@@ -1122,11 +1122,11 @@ CREATE TABLE tokens (
 	limited := func(err error) bool { return errs.IsCategory(err, errs.CategoryRateLimited) }
 
 	// Sign-up: one per email, counted on the normalized form.
-	user, err := p.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "my-primus-stove"})
+	user, err := p.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "my-primus-stove"})
 	require.NoError(t, err)
-	_, err = p.SignUp(ctx, behemoth.M{"email": "  ADA@Example.com ", "password": "my-primus-stove"})
+	_, err = p.SignUp(ctx, emailpassword.SignUpRequest{Email: "  ADA@Example.com ", Password: "my-primus-stove"})
 	assert.True(t, limited(err), "the same email in another spelling shares the count: %v", err)
-	_, err = p.SignUp(ctx, behemoth.M{"email": "grace@example.com", "password": "my-primus-stove"})
+	_, err = p.SignUp(ctx, emailpassword.SignUpRequest{Email: "grace@example.com", Password: "my-primus-stove"})
 	require.NoError(t, err, "another email has its own count")
 
 	// Sign-in: two per email, whatever the password and the outcome.

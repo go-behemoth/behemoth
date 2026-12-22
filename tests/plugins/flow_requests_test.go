@@ -2,10 +2,16 @@ package plugins_test
 
 import (
 	"context"
+	"maps"
+	"net/http"
 	"testing"
 
 	"github.com/go-behemoth/behemoth"
+	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/errs"
+	"github.com/go-behemoth/behemoth/models"
+	"github.com/go-behemoth/behemoth/plugins/emailpassword"
 	"github.com/go-behemoth/behemoth/plugins/emailverification"
 	"github.com/go-behemoth/behemoth/plugins/magiclink"
 	"github.com/go-behemoth/behemoth/plugins/phonenumber"
@@ -66,6 +72,18 @@ var tokenRequests = []tokenRequest{
 		},
 		run: func(app *faultApp, token string) error {
 			_, err := app.verification.RevertChange(context.Background(), emailverification.RevertChangeRequest{Token: token})
+			return err
+		},
+	},
+	{
+		name: "emailpassword.ResetPassword",
+		fromMap: func(data map[string]any) (string, error) {
+			var req emailpassword.ResetPasswordRequest
+			err := req.FromMap(data)
+			return req.Token, err
+		},
+		run: func(app *faultApp, token string) error {
+			_, err := app.passwords.ResetPassword(context.Background(), emailpassword.ResetPasswordRequest{Token: token, Password: password})
 			return err
 		},
 	},
@@ -167,4 +185,140 @@ func TestPhoneNumberRequestsFromMap(t *testing.T) {
 	var req phonenumber.SendRequest
 	require.NoError(t, req.FromMap(behemoth.M{"metadata": metadata}))
 	assert.Equal(t, metadata, req.Metadata)
+}
+
+// A reset without a password is refused before any handler runs, and the
+// request type reads the password as it reads the token.
+func TestPasswordResetRefusesAMissingPassword(t *testing.T) {
+	app := bootFaultApp(t)
+	app.handlerFaults.failCall(0)
+	_, err := app.passwords.ResetPassword(context.Background(), emailpassword.ResetPasswordRequest{Token: "a-token"})
+	assert.Zero(t, app.handlerFaults.stop(), "no handler runs")
+	assert.True(t, hasCode(err, errs.CategoryValidation, emailpassword.ErrorCodeInvalidPassword), "%v", err)
+
+	var req emailpassword.ResetPasswordRequest
+	require.NoError(t, req.FromMap(behemoth.M{"token": "a-token", "password": password}))
+	assert.Equal(t, emailpassword.ResetPasswordRequest{Token: "a-token", Password: password}, req)
+	err = req.FromMap(behemoth.M{"token": "a-token", "password": 42})
+	assert.True(t, hasCode(err, errs.CategoryValidation, emailpassword.ErrorCodeInvalidPassword), "%v", err)
+	require.NoError(t, req.FromMap(behemoth.M{"token": "a-token", "password": nil}))
+	assert.Empty(t, req.Password)
+}
+
+// A sign-up request becomes one flat payload and comes back from it.
+func TestSignUpRequestAsAPayload(t *testing.T) {
+	full := emailpassword.SignUpRequest{
+		Email: "ada@example.com", Password: password,
+		Firstname: "Ada", Lastname: "Lovelace", ImageURL: "https://example.com/ada.png",
+		Extra: behemoth.M{"username": "ada", "inviteCode": 7},
+	}
+	payload, err := full.ToMap()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{
+		"email": "ada@example.com", "password": password,
+		"firstname": "Ada", "lastname": "Lovelace", "image_url": "https://example.com/ada.png",
+		"username": "ada", "inviteCode": 7,
+	}, payload)
+	back := emailpassword.SignUpRequest{Extra: behemoth.M{"old": true}}
+	require.NoError(t, back.FromMap(payload))
+	assert.Equal(t, full, back)
+
+	payload["username"] = "grace"
+	assert.Equal(t, "ada", full.Extra["username"], "the payload is a copy")
+
+	// The fields win over keys of Extra with their names, also when empty.
+	payload, err = (&emailpassword.SignUpRequest{Email: "ada@example.com", Extra: behemoth.M{
+		"email": "eve@example.com", "password": "eve's", "firstname": "Eve", "lastname": "Eve", "image_url": "eve.png",
+	}}).ToMap()
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"email": "ada@example.com", "password": ""}, payload)
+
+	var empty emailpassword.SignUpRequest
+	require.NoError(t, empty.FromMap(behemoth.M{"email": nil}))
+	assert.Equal(t, emailpassword.SignUpRequest{}, empty, "nothing is set, and Extra is nil")
+	require.NoError(t, empty.FromMap(behemoth.M{"firstname": 42, "lastname": []any{}, "image_url": nil}))
+	assert.Equal(t, emailpassword.SignUpRequest{}, empty, "a profile field that is not a string is ignored")
+
+	err = empty.FromMap(behemoth.M{"email": 42})
+	assert.True(t, hasCode(err, errs.CategoryValidation, emailpassword.ErrorCodeInvalidEmail), "%v", err)
+	err = empty.FromMap(behemoth.M{"email": "ada@example.com", "password": 42})
+	assert.True(t, hasCode(err, errs.CategoryValidation, emailpassword.ErrorCodeInvalidPassword), "%v", err)
+}
+
+// The sign-up route refuses an email or a password that is not a string
+// before any handler runs, and signs up a client whose profile fields have
+// another type.
+func TestSignUpRouteReadsTheRequestType(t *testing.T) {
+	app := bootFaultApp(t)
+	route := app.routes["/api/auth/sign-up/email"]
+	require.NotNil(t, route.Handler)
+	for body, code := range map[string]string{
+		`{"email": 42, "password": "correct horse"}`:                emailpassword.ErrorCodeInvalidEmail,
+		`{"email": "typed@example.com", "password": ["a", "list"]}`: emailpassword.ErrorCodeInvalidPassword,
+	} {
+		app.handlerFaults.failCall(0)
+		w := call(t, app.ac, route, body)
+		assert.Zero(t, app.handlerFaults.stop(), "no handler runs: %s", body)
+		assert.Equal(t, http.StatusBadRequest, w.Code, body)
+		assert.Contains(t, w.Body.String(), code, body)
+	}
+	w := call(t, app.ac, route, `{"email": "typed@example.com", "password": "correct horse battery", "firstname": 42, "lastname": " Lovelace "}`)
+	require.Equal(t, http.StatusCreated, w.Code, w.Body)
+	user, err := app.ac.Store.FindUserByEmail(context.Background(), "typed@example.com")
+	require.NoError(t, err)
+	assert.Empty(t, user.Firstname)
+	assert.Equal(t, "Lovelace", user.Lastname)
+}
+
+// signUpDispatcher runs before on the payload of auth.signUp.before.
+type signUpDispatcher struct {
+	passDispatcher
+	before func(payload behemoth.M)
+}
+
+func (d signUpDispatcher) RunBefore(_ *core.HookContext, point core.HookPoint, payload behemoth.M) (behemoth.M, error) {
+	if point == hooks.HookSignUpBefore {
+		d.before(payload)
+	}
+	return payload, nil
+}
+
+// A handler on auth.signUp.before reads every field of the request side by
+// side, and what it writes is what the sign-up uses.
+func TestSignUpHandlersReadAndRewriteTheRequest(t *testing.T) {
+	ctx := context.Background()
+	ac := authContext(t)
+	signUp := func(t *testing.T, req emailpassword.SignUpRequest, before func(payload behemoth.M)) (*models.User, error) {
+		t.Helper()
+		ac.Dispatcher = signUpDispatcher{before: before}
+		p := emailpassword.New(emailpassword.Options{ValidateEmail: func(string) error { return nil }})
+		require.NoError(t, p.Init(ac))
+		return p.SignUp(ctx, req)
+	}
+
+	var seen behemoth.M
+	user, err := signUp(t, emailpassword.SignUpRequest{
+		Email: "Ada@example.com", Password: password, Firstname: " Ada ", Extra: behemoth.M{"inviteCode": 7},
+	}, func(payload behemoth.M) {
+		seen = maps.Clone(payload)
+		payload["lastname"] = "Lovelace"
+	})
+	require.NoError(t, err)
+	assert.Equal(t, behemoth.M{"email": "Ada@example.com", "password": password, "firstname": " Ada ", "inviteCode": 7}, seen)
+	assert.Equal(t, []string{"ada@example.com", "Ada", "Lovelace"}, []string{user.Email, user.Firstname, user.Lastname})
+
+	user, err = signUp(t, emailpassword.SignUpRequest{Password: password}, func(payload behemoth.M) {
+		payload["email"] = "filled-in@example.com"
+	})
+	require.NoError(t, err, "a handler can fill in the email")
+	assert.Equal(t, "filled-in@example.com", user.Email)
+
+	for name, before := range map[string]func(payload behemoth.M){
+		"no email":                 func(behemoth.M) {},
+		"a blank email":            func(payload behemoth.M) { payload["email"] = "  " },
+		"an email of a wrong type": func(payload behemoth.M) { payload["email"] = 42 },
+	} {
+		_, err := signUp(t, emailpassword.SignUpRequest{Password: password}, before)
+		assert.True(t, hasCode(err, errs.CategoryValidation, emailpassword.ErrorCodeInvalidEmail), "%s: %v", name, err)
+	}
 }

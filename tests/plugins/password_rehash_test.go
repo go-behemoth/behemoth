@@ -45,7 +45,7 @@ func newRehashApp(t *testing.T) rehashApp {
 	require.NoError(t, err)
 	tel, rec := telemetrytest.New()
 	ac, p, _ := bootedPluginOn(t, db, tel, nil)
-	user, err := p.SignUp(context.Background(), behemoth.M{"email": adasPassword.Email, "password": adasPassword.Password})
+	user, err := p.SignUp(context.Background(), emailpassword.SignUpRequest{Email: adasPassword.Email, Password: adasPassword.Password})
 	require.NoError(t, err)
 	rec.Logger.Reset()
 	return rehashApp{ac: ac, p: p, rec: rec, db: db, user: user}

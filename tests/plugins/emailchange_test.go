@@ -307,7 +307,7 @@ func TestEmailChangeKeepsTheOldAddress(t *testing.T) {
 	_, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 	require.NoError(t, err)
 
-	_, err = app.passwords.SignUp(ctx, behemoth.M{"email": "Ada@example.com", "password": "correct horse"})
+	_, err = app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "Ada@example.com", Password: "correct horse"})
 	assert.True(t, changeError(err, errs.CategoryConflict, emailpassword.ErrorCodeEmailTaken), "a sign-up with the old address: %v", err)
 	_, err = app.plugin.RequestChange(actingFor(ctx, other.ID), emailverification.ChangeRequest{NewEmail: "ada@example.com"})
 	assert.ErrorIs(t, err, emailverification.ErrEmailTaken, "another account's change to it")
@@ -327,7 +327,7 @@ func TestEmailChangeKeepsTheOldAddress(t *testing.T) {
 func TestEmailChangeReservationEnds(t *testing.T) {
 	ctx := context.Background()
 	signUp := func(app *verificationApp, email string) error {
-		_, err := app.passwords.SignUp(ctx, behemoth.M{"email": email, "password": "correct horse"})
+		_, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: email, Password: "correct horse"})
 		return err
 	}
 	changed := func(t *testing.T) (*verificationApp, *models.User) {

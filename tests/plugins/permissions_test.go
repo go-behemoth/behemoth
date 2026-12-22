@@ -4,7 +4,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
@@ -59,7 +58,7 @@ func TestFlowsDeclareTheirPermissions(t *testing.T) {
 func TestAdminOperationsRequireAPrivilegedCaller(t *testing.T) {
 	ctx := context.Background()
 	ac, p, _ := bootedPlugin(t, nil, nil)
-	_, err := p.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "correct horse"})
+	_, err := p.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse"})
 	require.NoError(t, err)
 	signedIn, err := p.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{Email: "ada@example.com", Password: "correct horse"})
 	require.NoError(t, err)
@@ -88,7 +87,7 @@ func TestAdminOperationsRequireAPrivilegedCaller(t *testing.T) {
 func TestSignOutEndsTheCallersSession(t *testing.T) {
 	ctx := context.Background()
 	ac, p, _ := bootedPlugin(t, nil, nil)
-	_, err := p.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "correct horse"})
+	_, err := p.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse"})
 	require.NoError(t, err)
 	signedIn, err := p.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{Email: "ada@example.com", Password: "correct horse"})
 	require.NoError(t, err)

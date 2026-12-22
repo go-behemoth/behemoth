@@ -279,7 +279,7 @@ func (app *faultApp) number() string {
 func (app *faultApp) signUp(t *testing.T) *models.User {
 	t.Helper()
 	email := app.email()
-	user, err := app.passwords.SignUp(context.Background(), behemoth.M{"email": email, "password": password})
+	user, err := app.passwords.SignUp(context.Background(), emailpassword.SignUpRequest{Email: email, Password: password})
 	require.NoError(t, err)
 	app.mail.to(t, core.MailEmailVerification, email)
 	return user
@@ -430,7 +430,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 		"password sign-up": func(t *testing.T, app *faultApp) func() error {
 			email := app.email()
 			return func() error {
-				_, err := app.passwords.SignUp(ctx, behemoth.M{"email": email, "password": password})
+				_, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: email, Password: password})
 				return err
 			}
 		},
@@ -458,7 +458,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 			require.NoError(t, err)
 			token := app.mail.to(t, core.MailPasswordReset, user.Email).Token
 			return func() error {
-				_, err := app.passwords.ResetPassword(ctx, token, "another horse")
+				_, err := app.passwords.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: token, Password: "another horse"})
 				return err
 			}
 		},

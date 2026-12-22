@@ -6,7 +6,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
@@ -120,7 +119,7 @@ func TestEmailPasswordCountsAndDropsTheHashesOfAVersion(t *testing.T) {
 	first.signedIn(t, "ada@example.com") // hashed under version 1
 	second, err := bootTwoFactorOn(t, first.db, false, opts, secretsAt(2, 1, 2))
 	require.NoError(t, err)
-	_, err = second.passwords.SignUp(ctx, behemoth.M{"email": "bob@example.com", "password": password}) // under version 2
+	_, err = second.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "bob@example.com", Password: password}) // under version 2
 	require.NoError(t, err)
 
 	count := func(version int) int {

@@ -118,7 +118,7 @@ func waited(opts phonenumber.Options) phonenumber.Options {
 
 func (app *phoneApp) signUp(t *testing.T, email string) *models.User {
 	t.Helper()
-	user, err := app.passwords.SignUp(context.Background(), behemoth.M{"email": email, "password": password})
+	user, err := app.passwords.SignUp(context.Background(), emailpassword.SignUpRequest{Email: email, Password: password})
 	require.NoError(t, err)
 	return user
 }

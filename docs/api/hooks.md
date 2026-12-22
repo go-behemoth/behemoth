@@ -697,7 +697,7 @@ Core declares these, so a handler can be registered on any of them.
 
 | Point | Phase | Fired by | Payload, result or reason |
 | --- | --- | --- | --- |
-| `auth.signUp.before` | before | email/password sign-up | the sign-up fields from the request, including `email` and the plaintext `password`. The returned payload becomes the sign-up's input. |
+| `auth.signUp.before` | before | email/password sign-up | the sign-up fields from the request: `email`, the plaintext `password`, the profile fields that are set, and every other field as it was sent. The returned payload becomes the sign-up's input. |
 | `auth.signUp.after` | after | email/password sign-up | the created `*models.User` |
 | `auth.signUp.failed` | failed | email/password sign-up | codes `user_exists`, `rejected_by_hook` (a handler on `auth.signUp.before` or on a `data.user.*` create point rejected the sign-up) |
 | `auth.signIn.before` | before | email/password sign-in | `email`, the plaintext `password`, and any other field of the request (the keys of `EmailAndPasswordCredentials.Extra` for a call from code). The returned payload becomes the sign-in's input. An `email` or `password` that is not a string is a validation error. A sign-in by username has `username` in place of `email`. |

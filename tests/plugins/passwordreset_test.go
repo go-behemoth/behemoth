@@ -124,7 +124,7 @@ func bootResetPlugin(t *testing.T, pluginOpts emailpassword.Options, tokens core
 	require.NoError(t, err)
 	app.inst, app.ac = inst, inst.Auth
 
-	user, err := app.plugin.SignUp(ctx, behemoth.M{"email": resetEmail, "password": resetOldPassword})
+	user, err := app.plugin.SignUp(ctx, emailpassword.SignUpRequest{Email: resetEmail, Password: resetOldPassword})
 	require.NoError(t, err)
 	return app, user
 }
@@ -207,14 +207,14 @@ func TestPasswordResetRequestAndConfirm(t *testing.T) {
 
 	// A second request replaces the first link.
 	second := app.link(t)
-	_, err = p.ResetPassword(ctx, first.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: first.Token, Password: resetNewPassword})
 	assert.True(t, invalidResetToken(err), "the replaced link: %v", err)
 
 	// A password the rules refuse does not use the link up.
-	_, err = p.ResetPassword(ctx, second.Token, "short")
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: second.Token, Password: "short"})
 	assert.True(t, errs.IsValidationError(err), "%v", err)
 
-	reset, err := p.ResetPassword(ctx, second.Token, resetNewPassword)
+	reset, err := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: second.Token, Password: resetNewPassword})
 	require.NoError(t, err)
 	assert.Equal(t, user.ID, reset.ID)
 	assert.True(t, reset.EmailVerified, "following the link verifies the address")
@@ -240,9 +240,9 @@ func TestPasswordResetRequestAndConfirm(t *testing.T) {
 	assert.Empty(t, notice.URL)
 	assert.Equal(t, 3, app.outbox.count(), "two links and one notice: a refused reset sends none")
 
-	_, err = p.ResetPassword(ctx, second.Token, "yet another password")
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: second.Token, Password: "yet another password"})
 	assert.True(t, invalidResetToken(err), "a link works once: %v", err)
-	_, err = p.ResetPassword(ctx, "not-a-token", "yet another password")
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: "not-a-token", Password: "yet another password"})
 	assert.True(t, invalidResetToken(err), "an unknown token gets the same answer: %v", err)
 
 	// auth.passwordReset.before saw the email and the password, never the
@@ -413,7 +413,7 @@ func TestPasswordResetIsLimitedPerAddress(t *testing.T) {
 		app, _ := bootReset(t, emailpassword.ResetOptions{WaitForSend: true}, nil)
 		link := app.link(t) // asked for in-process: no address, so not counted
 		confirm := func(ip, token string) error {
-			_, err := app.plugin.ResetPassword(overPeer(ip), token, resetNewPassword)
+			_, err := app.plugin.ResetPassword(overPeer(ip), emailpassword.ResetPasswordRequest{Token: token, Password: resetNewPassword})
 			return err
 		}
 
@@ -426,7 +426,7 @@ func TestPasswordResetIsLimitedPerAddress(t *testing.T) {
 
 		// The refusal came before the link was looked at, so it is still
 		// usable, from an address with its own count.
-		_, err = app.plugin.ResetPassword(overPeer(quiet), link.Token, resetNewPassword)
+		_, err = app.plugin.ResetPassword(overPeer(quiet), emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 		require.NoError(t, err, "the refused attempt did not use the link up")
 		// The address that used up its attempts can still ask for a link.
 		_, err = app.plugin.RequestPasswordReset(overPeer(noisy), emailpassword.ResetRequest{Email: resetEmail})
@@ -492,7 +492,7 @@ func TestPasswordResetRefusals(t *testing.T) {
 	stale := app.link(t)
 	_, err := app.ac.Store.UpdateUser(ctx, user.ID, behemoth.M{models.UserEmail: "ada@new.example.com"})
 	require.NoError(t, err)
-	_, err = p.ResetPassword(ctx, stale.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: stale.Token, Password: resetNewPassword})
 	assert.True(t, invalidResetToken(err), "a link sent to the old address: %v", err)
 	failures := app.rec.Audit.OfType(string(emailpassword.HookResetFailed))
 	require.NotEmpty(t, failures)
@@ -504,7 +504,7 @@ func TestPasswordResetRefusals(t *testing.T) {
 	require.NoError(t, err)
 	orphan := app.outbox.last(t)
 	require.NoError(t, app.ac.Store.DeleteUser(ctx, user.ID))
-	_, err = p.ResetPassword(ctx, orphan.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: orphan.Token, Password: resetNewPassword})
 	assert.True(t, invalidResetToken(err), "a deleted user's link: %v", err)
 }
 
@@ -532,7 +532,7 @@ func TestPasswordResetExpiredLink(t *testing.T) {
 	expired := app.outbox.last(t)
 	app.expireLink(t, sent.TokenID)
 
-	_, err = p.ResetPassword(ctx, expired.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: expired.Token, Password: resetNewPassword})
 	assert.True(t, invalidResetToken(err), "an expired link: %v", err)
 
 	// The route gives the same answer for the expired link as for a token
@@ -568,7 +568,7 @@ func TestPasswordResetExpiredLink(t *testing.T) {
 	// A new request replaces the expired link, and the new one works.
 	fresh := app.link(t)
 	assert.NotEqual(t, expired.Token, fresh.Token)
-	reset, err := p.ResetPassword(ctx, fresh.Token, resetNewPassword)
+	reset, err := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: fresh.Token, Password: resetNewPassword})
 	require.NoError(t, err)
 	assert.Equal(t, user.ID, reset.ID)
 	_, err = app.signIn(resetNewPassword)
@@ -604,7 +604,7 @@ func TestPasswordResetLinkUsedInTheGap(t *testing.T) {
 		if err := reg.OnBefore(emailpassword.HookResetBefore, func(_ *core.HookContext, payload behemoth.M) (behemoth.M, error) {
 			if racing {
 				racing = false // the reset in the gap passes through this handler too
-				first, firstErr = app.plugin.ResetPassword(context.Background(), link.Token, firstPassword)
+				first, firstErr = app.plugin.ResetPassword(context.Background(), emailpassword.ResetPasswordRequest{Token: link.Token, Password: firstPassword})
 			}
 			return payload, nil
 		}, nil); err != nil {
@@ -626,7 +626,7 @@ func TestPasswordResetLinkUsedInTheGap(t *testing.T) {
 	link = app.link(t)
 
 	racing = true
-	_, err = app.plugin.ResetPassword(ctx, link.Token, secondPassword)
+	_, err = app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: secondPassword})
 	require.False(t, racing, "the handler ran the first reset in the gap")
 	require.NoError(t, firstErr, "the reset that consumed the link first")
 	assert.Equal(t, user.ID, first.ID)
@@ -687,7 +687,7 @@ func TestPasswordResetLinkUsedAtTheSameTime(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			<-start
-			_, results[i] = app.plugin.ResetPassword(ctx, link.Token, passwords[i])
+			_, results[i] = app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: passwords[i]})
 		}()
 	}
 	close(start)
@@ -770,7 +770,7 @@ func TestPasswordResetUserDeletedInTheGap(t *testing.T) {
 	link := app.link(t)
 
 	deleting = true
-	_, err := app.plugin.ResetPassword(ctx, link.Token, resetNewPassword)
+	_, err := app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	require.False(t, deleting, "the handler deleted the user in the gap")
 	require.NoError(t, deleteErr)
 	assert.True(t, invalidResetToken(err), "the answer is the one for any unusable link: %v", err)
@@ -873,7 +873,7 @@ func TestPasswordResetRequestRefusedByAHook(t *testing.T) {
 
 	// The earlier link was not revoked by the refused requests.
 	refusing = false
-	_, err := p.ResetPassword(ctx, earlier.Token, resetNewPassword)
+	_, err := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: earlier.Token, Password: resetNewPassword})
 	require.NoError(t, err, "the user's earlier link still works")
 }
 
@@ -907,7 +907,7 @@ func TestPasswordResetRefusedByAHook(t *testing.T) {
 	link := app.link(t)
 
 	refusing = true
-	_, err = p.ResetPassword(ctx, link.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	assert.True(t, errs.IsCode(err, resetRefusedCode), "the handler's own error, not the answer for an unusable link: %v", err)
 	w := call(t, app.ac, confirm, `{"token":"`+link.Token+`","password":"`+resetNewPassword+`"}`)
 	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
@@ -938,7 +938,7 @@ func TestPasswordResetRefusedByAHook(t *testing.T) {
 
 	// The link was not used up by the refused attempts.
 	refusing = false
-	reset, err := p.ResetPassword(ctx, link.Token, resetNewPassword)
+	reset, err := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	require.NoError(t, err, "the link works once the handler lets the reset through")
 	assert.Equal(t, user.ID, reset.ID)
 	require.Eventually(t, func() bool { return app.outbox.last(t).Kind == core.MailPasswordChanged }, 5*time.Second, time.Millisecond)
@@ -982,7 +982,7 @@ func TestPasswordResetHandlerSystemErrorFiresNoFailedPoint(t *testing.T) {
 	down = true
 	_, err := p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: resetEmail})
 	require.ErrorIs(t, err, errDown)
-	_, err = p.ResetPassword(ctx, link.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	require.ErrorIs(t, err, errDown)
 
 	assert.Empty(t, failures, "no failed handler ran")
@@ -991,7 +991,7 @@ func TestPasswordResetHandlerSystemErrorFiresNoFailedPoint(t *testing.T) {
 	assert.Equal(t, 1, app.outbox.count(), "no new link was sent")
 
 	down = false
-	_, err = p.ResetPassword(ctx, link.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	require.NoError(t, err, "the link was neither replaced nor used up")
 }
 
@@ -1019,7 +1019,7 @@ func TestPasswordResetObserverErrorsChangeNothing(t *testing.T) {
 	// A refusal keeps its answer, and is still audited.
 	_, err := p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "nobody@example.com"})
 	assert.ErrorIs(t, err, emailpassword.ErrNoAccount)
-	_, err = p.ResetPassword(ctx, "not-a-token", resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: "not-a-token", Password: resetNewPassword})
 	assert.True(t, invalidResetToken(err), "%v", err)
 	assert.Len(t, app.rec.Audit.OfType(string(emailpassword.HookResetRequestFailed)), 1)
 	assert.Len(t, app.rec.Audit.OfType(string(emailpassword.HookResetFailed)), 1)
@@ -1028,7 +1028,7 @@ func TestPasswordResetObserverErrorsChangeNothing(t *testing.T) {
 	_, err = p.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: resetEmail})
 	require.NoError(t, err, "a failing after handler does not fail the request")
 	require.Equal(t, 1, app.outbox.count())
-	reset, err := p.ResetPassword(ctx, app.outbox.last(t).Token, resetNewPassword)
+	reset, err := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: app.outbox.last(t).Token, Password: resetNewPassword})
 	require.NoError(t, err, "a failing after handler does not fail the reset")
 	assert.Equal(t, user.ID, reset.ID)
 	_, err = app.signIn(resetNewPassword)
@@ -1094,7 +1094,7 @@ func TestPasswordResetWithoutAPasswordAndLeavingEmailUnverified(t *testing.T) {
 	_, err := app.plugin.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: grace.Email})
 	require.NoError(t, err)
 
-	reset, err := app.plugin.ResetPassword(ctx, app.outbox.last(t).Token, resetNewPassword)
+	reset, err := app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: app.outbox.last(t).Token, Password: resetNewPassword})
 	require.NoError(t, err)
 	assert.False(t, reset.EmailVerified, "the option leaves the flag alone")
 	stored, err := app.ac.Store.FindUserByID(ctx, grace.ID)
@@ -1138,7 +1138,7 @@ func TestPasswordResetOptions(t *testing.T) {
 		assert.NotContains(t, mounted, "/api/auth"+emailpassword.PathResetConfirm)
 		_, err = p.RequestPasswordReset(context.Background(), emailpassword.ResetRequest{Email: resetEmail})
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
-		_, err = p.ResetPassword(context.Background(), "token", resetNewPassword)
+		_, err = p.ResetPassword(context.Background(), emailpassword.ResetPasswordRequest{Token: "token", Password: resetNewPassword})
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
 	})
 	for name, tc := range map[string]struct {
@@ -1172,7 +1172,7 @@ func TestPasswordResetSendsInBackground(t *testing.T) {
 	require.Eventually(t, func() bool { return app.outbox.count() == 1 }, 5*time.Second, time.Millisecond)
 	require.Eventually(t, func() bool { return len(app.rec.Logger.At(slog.LevelError)) == 1 }, 5*time.Second, time.Millisecond,
 		"the mailer logs the failed send")
-	reset, err := app.plugin.ResetPassword(ctx, app.outbox.last(t).Token, resetNewPassword)
+	reset, err := app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: app.outbox.last(t).Token, Password: resetNewPassword})
 	require.NoError(t, err, "the link was not revoked: nobody was waiting for the send")
 	assert.Equal(t, user.ID, reset.ID)
 }
@@ -1185,7 +1185,7 @@ func TestPasswordResetEndsTheUsersSessions(t *testing.T) {
 	ctx := context.Background()
 	app, user := bootReset(t, emailpassword.ResetOptions{WaitForSend: true}, nil)
 	p := app.plugin
-	grace, err := p.SignUp(ctx, behemoth.M{"email": "grace@example.com", "password": resetOldPassword})
+	grace, err := p.SignUp(ctx, emailpassword.SignUpRequest{Email: "grace@example.com", Password: resetOldPassword})
 	require.NoError(t, err)
 	graceIn, err := p.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{Email: grace.Email, Password: resetOldPassword})
 	require.NoError(t, err)
@@ -1206,13 +1206,13 @@ func TestPasswordResetEndsTheUsersSessions(t *testing.T) {
 	link := app.link(t)
 
 	// A password the rules refuse and a token nobody issued end nothing.
-	_, err = p.ResetPassword(ctx, link.Token, "short")
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: "short"})
 	require.Error(t, err)
-	_, err = p.ResetPassword(ctx, "not-a-token", resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: "not-a-token", Password: resetNewPassword})
 	require.Error(t, err)
 	require.Equal(t, 3, liveOf(user.ID), "the three sessions are live")
 
-	_, err = p.ResetPassword(ctx, link.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	require.NoError(t, err)
 
 	// Each session was ended, with the reason a client can read in the row.
@@ -1244,7 +1244,7 @@ func TestPasswordResetAppliesThePasswordRules(t *testing.T) {
 	refuseAll := func(t *testing.T, app *resetApp, link core.MailMessage, refused map[string]string) {
 		t.Helper()
 		for name, password := range refused {
-			_, err := app.plugin.ResetPassword(ctx, link.Token, password)
+			_, err := app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: password})
 			assert.True(t, errs.IsCode(err, emailpassword.ErrorCodeInvalidPassword), "refused, %s: %v", name, err)
 		}
 	}
@@ -1253,7 +1253,7 @@ func TestPasswordResetAppliesThePasswordRules(t *testing.T) {
 	acceptAll := func(t *testing.T, app *resetApp, link core.MailMessage, accepted map[string]string) {
 		t.Helper()
 		for name, password := range accepted {
-			_, err := app.plugin.ResetPassword(ctx, link.Token, password)
+			_, err := app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: password})
 			require.NoError(t, err, "accepted, %s", name)
 			_, err = app.signIn(password)
 			require.NoError(t, err, "accepted, %s: it signs in", name)
@@ -1308,7 +1308,7 @@ func TestPasswordResetAppliesThePasswordRules(t *testing.T) {
 
 		refuseAll(t, app, link, refused)
 		assert.Equal(t, []string{leaked}, seen, "the validator was asked only about the password whose length was allowed")
-		_, err := app.plugin.ResetPassword(ctx, link.Token, leaked)
+		_, err := app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: leaked})
 		assert.ErrorIs(t, err, errWeak, "the validator's error is the cause")
 
 		// The route answers 400 and does not repeat what the validator said.
@@ -1328,7 +1328,7 @@ func TestPasswordResetAppliesThePasswordRules(t *testing.T) {
 			_, err = app.plugin.SetPassword(asAdmin(ctx), user.ID, password)
 			assert.True(t, errs.IsCode(err, emailpassword.ErrorCodeInvalidPassword), "SetPassword, %s: %v", name, err)
 			signUps++
-			_, err = app.plugin.SignUp(ctx, behemoth.M{"email": fmt.Sprintf("new%d@example.com", signUps), "password": password})
+			_, err = app.plugin.SignUp(ctx, emailpassword.SignUpRequest{Email: fmt.Sprintf("new%d@example.com", signUps), Password: password})
 			assert.True(t, errs.IsCode(err, emailpassword.ErrorCodeInvalidPassword), "SignUp, %s: %v", name, err)
 		}
 		for name, password := range accepted {
@@ -1354,8 +1354,8 @@ func TestPasswordResetRefusesAPasswordBeforeLookingAtTheLink(t *testing.T) {
 	require.NotNil(t, confirm.Handler)
 	link := app.link(t)
 
-	_, withLink := p.ResetPassword(ctx, link.Token, "short")
-	_, withNothing := p.ResetPassword(ctx, "not-a-token", "short")
+	_, withLink := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: "short"})
+	_, withNothing := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: "not-a-token", Password: "short"})
 	assert.True(t, errs.IsCode(withLink, emailpassword.ErrorCodeInvalidPassword), "%v", withLink)
 	assert.True(t, errs.IsCode(withNothing, emailpassword.ErrorCodeInvalidPassword), "%v", withNothing)
 
@@ -1365,9 +1365,9 @@ func TestPasswordResetRefusesAPasswordBeforeLookingAtTheLink(t *testing.T) {
 	assert.Equal(t, good.Code, unknown.Code)
 	assert.Equal(t, good.Body.String(), unknown.Body.String(), "the response does not tell whether the token is good")
 
-	_, err := p.ResetPassword(ctx, "not-a-token", resetNewPassword)
+	_, err := p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: "not-a-token", Password: resetNewPassword})
 	assert.True(t, invalidResetToken(err), "with a good password the unknown token is refused as such: %v", err)
-	_, err = p.ResetPassword(ctx, link.Token, resetNewPassword)
+	_, err = p.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	require.NoError(t, err, "the refusals did not use the link up")
 }
 
@@ -1460,7 +1460,7 @@ func TestPasswordResetWhileTheSessionCacheIsDown(t *testing.T) {
 	require.NoError(t, err)
 	link := app.link(t)
 
-	_, err = app.plugin.ResetPassword(ctx, link.Token, resetNewPassword)
+	_, err = app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	assert.True(t, errs.IsCode(err, errs.CodeServerBusy), "the caller is told the revoke is not finished: %v", err)
 	assert.ErrorIs(t, err, errRedisDown)
 
@@ -1471,7 +1471,7 @@ func TestPasswordResetWhileTheSessionCacheIsDown(t *testing.T) {
 		"the user is told, since the password changed")
 	_, err = app.signIn(resetNewPassword)
 	require.NoError(t, err, "the new password signs in")
-	_, err = app.plugin.ResetPassword(ctx, link.Token, "yet another password")
+	_, err = app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: "yet another password"})
 	assert.True(t, invalidResetToken(err), "the link was used up: %v", err)
 }
 
@@ -1491,7 +1491,7 @@ func TestPasswordChangedNoticeThatCouldNotBeQueued(t *testing.T) {
 	require.NoError(t, app.inst.Close(ctx))
 	require.Empty(t, app.warned(warning))
 
-	reset, err := app.plugin.ResetPassword(ctx, link.Token, resetNewPassword)
+	reset, err := app.plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: link.Token, Password: resetNewPassword})
 	require.NoError(t, err, "the reset stands")
 	assert.Equal(t, user.ID, reset.ID)
 	_, err = app.ac.SessionManager.Validate(ctx, session.RawToken)
@@ -1530,7 +1530,7 @@ func TestPasswordResetNeedsATokenManagerAndABootedPlugin(t *testing.T) {
 	idle := emailpassword.New(opts)
 	_, err = idle.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: resetEmail})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
-	_, err = idle.ResetPassword(ctx, "a-token", resetNewPassword)
+	_, err = idle.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: "a-token", Password: resetNewPassword})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
 }
 
@@ -1741,7 +1741,7 @@ func TestSetPasswordCreatesTheCredentialAccount(t *testing.T) {
 func TestSetPasswordWithoutPasswordReset(t *testing.T) {
 	ctx := context.Background()
 	ac, p, _ := bootedPlugin(t, nil, nil)
-	user, err := p.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "correct horse"})
+	user, err := p.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse"})
 	require.NoError(t, err)
 	signedIn, err := p.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{Email: "ada@example.com", Password: "correct horse"})
 	require.NoError(t, err)

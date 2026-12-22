@@ -98,7 +98,7 @@ func bootTwoFactorOn(t *testing.T, db *sql.DB, migrate bool, opts twofactor.Opti
 func (app *twoFactorApp) signedIn(t *testing.T, email string) (*models.User, context.Context, string) {
 	t.Helper()
 	ctx := context.Background()
-	user, err := app.passwords.SignUp(ctx, behemoth.M{"email": email, "password": password})
+	user, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: email, Password: password})
 	require.NoError(t, err)
 	ctx = app.signIn(t, email)
 	return user, ctx, app.lastToken
