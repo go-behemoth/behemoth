@@ -13,6 +13,8 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -23,7 +25,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/go-behemoth/behemoth/storage/database"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
@@ -106,7 +107,7 @@ func serveInBackgroundOn(t *testing.T, file string, db *testDatabase, root fs.FS
 	b := &background{signal: cancel, exit: make(chan int, 1), stdout: &logBuffer{}, stderr: &logBuffer{}}
 	args := []string{"-config", writeFile(t, file)}
 	go func() {
-		b.exit <- serve(ctx, args, environ, root, b.stdout, b.stderr, Factories(), []database.Opener{db.opener()})
+		b.exit <- serve(ctx, args, environ, root, b.stdout, b.stderr, db.parts())
 	}()
 	t.Cleanup(cancel)
 	return b
@@ -223,7 +224,7 @@ func TestServeLogsAtTheLevelOfTheFile(t *testing.T) {
 func TestServeAtTheErrorLevel(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"log": "{level: error}", "router": ""}))
 	stdout := &logBuffer{}
-	assert.Equal(t, 1, serve(failingStart(t), []string{"-config", path}, nil, noCgroup, stdout, &logBuffer{}, Factories(), Openers()))
+	assert.Equal(t, 1, serve(failingStart(t), []string{"-config", path}, nil, noCgroup, stdout, &logBuffer{}, Builtin()))
 	assert.Equal(t, []string{"the configuration can't be used"}, stdout.messages(t))
 
 	db := &testDatabase{events: &events{}}
@@ -231,7 +232,7 @@ func TestServeAtTheErrorLevel(t *testing.T) {
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"log": "{level: error}", "server": "{address: '127.0.0.1:0'}"})
 	ctx, stop := context.WithCancel(t.Context())
 	stop() // a stop that comes at once, so that the service stops after its start
-	assert.Equal(t, 0, serve(ctx, []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()}))
+	assert.Equal(t, 0, serve(ctx, []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, db.parts()))
 	assert.Empty(t, stdout.String())
 }
 
@@ -239,7 +240,7 @@ func TestServeAtTheErrorLevel(t *testing.T) {
 func TestServeLogsTheProblemsOfTheFile(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"router": "", "server": "{idle_timeout: 0s}"}))
 	stdout, stderr := &logBuffer{}, &logBuffer{}
-	code := serve(failingStart(t), []string{"-config", path}, nil, noCgroup, stdout, stderr, Factories(), Openers())
+	code := serve(failingStart(t), []string{"-config", path}, nil, noCgroup, stdout, stderr, Builtin())
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stderr.String())
 	lines := stdout.lines(t)
@@ -269,12 +270,40 @@ func TestServeOnAPortInUse(t *testing.T) {
 	db := &testDatabase{events: &events{}}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + taken.Addr().String() + "'}"})
 	stdout := &logBuffer{}
-	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, db.parts())
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't listen")
 	require.Len(t, lines, 1, stdout.String())
 	assert.Contains(t, lines[0]["error"], "address already in use")
 	assert.Empty(t, db.dsn, "the database was opened")
+}
+
+// The messages of go-redis are lines of the service's log. go-redis writes one
+// for a connection that it can't open, here to a port where nothing listens.
+func TestServeLogsTheMessagesOfGoRedis(t *testing.T) {
+	dir := secretFiles(t)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "kv"), []byte("redis://:hunter2@127.0.0.1:1/0"), 0o600))
+	db := &testDatabase{events: &events{}}
+	parts := db.parts()
+	parts.KeyValueStorages = Builtin().KeyValueStorages
+	file := startFile(dir, "https://m.example.com", map[string]string{
+		"server": "{address: '127.0.0.1:0'}", "key_value": "{adapter: redis, url: {file: " + dir + "/kv}}",
+	})
+	stdout, stderr := &logBuffer{}, &logBuffer{}
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, stderr, parts)
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stderr.String())
+
+	lines := stdout.withMessage(t, logRedisFailed)
+	require.NotEmpty(t, lines, stdout.String())
+	assert.Equal(t, "WARN", lines[0]["level"])
+	assert.Equal(t, "go-redis", lines[0]["component"])
+	assert.Contains(t, lines[0]["error"], "connection refused")
+	failed := stdout.withMessage(t, "the service can't start")
+	require.Len(t, failed, 1, stdout.String())
+	assert.Contains(t, failed[0]["error"], "keyvalue.Open: open the redis storage: ping Redis: ")
+	assert.NotContains(t, stdout.String(), "hunter2")
+	assert.Equal(t, []string{"database closed"}, db.events.all())
 }
 
 // A start that fails gives the port back, and closes the database.
@@ -287,7 +316,7 @@ func TestServeWhenTheStartFails(t *testing.T) {
 	db := &testDatabase{events: &events{}, lacksTable: "sessions"}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + address + "'}"})
 	stdout := &logBuffer{}
-	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, db.parts())
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't start")
 	require.Len(t, lines, 1, stdout.String())
@@ -454,7 +483,7 @@ func TestServeWithACertificateThatCantBeServed(t *testing.T) {
 	stdout := &logBuffer{}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second) // a start that works serves until then
 	defer cancel()
-	code := serve(ctx, []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(ctx, []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, db.parts())
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the certificate can't be loaded")
 	require.Len(t, lines, 1, stdout.String())
@@ -475,7 +504,7 @@ func TestServeRefusesARouteAtTheProbesPath(t *testing.T) {
 		"jwt":    "{audiences: {external: [https://api.example.com]}, jwks_path: " + pathHealthz + "}",
 	})
 	stdout := &logBuffer{}
-	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, db.parts())
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't start")
 	require.Len(t, lines, 1, stdout.String())

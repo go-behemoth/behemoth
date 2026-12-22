@@ -12,18 +12,13 @@
 package main
 
 import (
-	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/service"
 
 	"github.com/go-behemoth/behemoth/examples/custom-service/emaildomains"
 )
 
 func main() {
-	service.Main(factories(), service.Openers())
-}
-
-// factories returns the plugins that the configuration file can name: the
-// ones that behemothd ships, and emaildomains.
-func factories() []core.PluginFactory {
-	return append(service.Factories(), emaildomains.Factory())
+	parts := service.Builtin() // the plugins and the storages of behemothd
+	parts.Plugins = append(parts.Plugins, emaildomains.Factory())
+	service.Main(parts)
 }

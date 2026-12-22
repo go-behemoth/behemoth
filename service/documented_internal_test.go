@@ -27,7 +27,7 @@ func TestDocumentedFile(t *testing.T) {
 	}
 	path := writeFile(t, block("## Write the file", "yaml"))
 
-	_, app, err := prepare(path, nil, Factories(), Openers())
+	_, app, err := prepare(path, nil, Builtin())
 	require.NoError(t, err)
 	assert.Equal(t, []string{"emailpassword", "magiclink"}, app.Order)
 
@@ -38,7 +38,7 @@ func TestDocumentedFile(t *testing.T) {
 		require.True(t, ok, line)
 		environ = append(environ, name+"="+strings.Trim(value, "'"))
 	}
-	cfg, _, err := prepare(path, environ, Factories(), Openers())
+	cfg, _, err := prepare(path, environ, Builtin())
 	require.NoError(t, err)
 	assert.Equal(t, "mysql", cfg.Database.Adapter)
 	assert.Equal(t, []string{"https://app.example.com", "https://admin.example.com"}, cfg.Router.TrustedOrigins)

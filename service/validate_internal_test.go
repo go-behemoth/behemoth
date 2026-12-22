@@ -39,7 +39,7 @@ func fileWith(changes map[string]string) string {
 }
 
 func TestPrepare(t *testing.T) {
-	cfg, app, err := prepare(writeFile(t, fileWith(nil)), []string{"BEHEMOTH_CONFIG__PLUGINS__USERNAME="}, Factories(), Openers())
+	cfg, app, err := prepare(writeFile(t, fileWith(nil)), []string{"BEHEMOTH_CONFIG__PLUGINS__USERNAME="}, Builtin())
 	require.NoError(t, err)
 	assert.Equal(t, "https://auth.example.com", cfg.Router.BaseURL)
 	assert.Equal(t, []string{"emailpassword", "username"}, app.Order)
@@ -52,7 +52,7 @@ func TestPreparePassesItsSettingsToTheLibrary(t *testing.T) {
 	_, app, err := prepare(writeFile(t, fileWith(map[string]string{
 		"skip_secret_versions": "true",
 		"migration":            "{path: generate_only, folder: /migrations}",
-	})), nil, Factories(), Openers())
+	})), nil, Builtin())
 	require.NoError(t, err)
 	assert.True(t, app.SkipSecretVersions)
 	assert.Equal(t, migration.PathGenerateOnly, app.Migration.Path)
@@ -84,9 +84,11 @@ func TestPrepareAccepts(t *testing.T) {
 		"an interval of 0":                          {"server": "{tls: {interval: 0s}}"},
 		"the debug lines":                           {"log": "{level: debug}"},
 		"no level":                                  {"log": "{level: ''}"},
+		"a key-value storage":                       {"key_value": "{adapter: redis, url: {file: /run/secrets/redis-url}}"},
+		"an empty key-value section":                {"key_value": "null"},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := prepare(writeFile(t, fileWith(changes)), nil, Factories(), Openers())
+			_, _, err := prepare(writeFile(t, fileWith(changes)), nil, Builtin())
 			assert.NoError(t, err)
 		})
 	}
@@ -111,6 +113,13 @@ func TestPrepareRefuses(t *testing.T) {
 			`FILE: database.adapter: no database is named "postgresql" (known: mysql, postgres)`}},
 		"a negative pool setting": {map[string]string{"database": "{adapter: mysql, dsn: {env: AUTH_DSN}, pool: {max_open_conns: -1}}"}, []string{
 			"FILE: database: pool.max_open_conns is negative: -1"}},
+		"a key-value section without a key": {map[string]string{"key_value": "{}"}, []string{
+			"FILE: key_value.adapter: it is required: name the key-value storage (known: redis)",
+			"FILE: key_value.url: it is required: name the place of the storage's URL, such as {file: /run/secrets/redis-url}"}},
+		"an unknown key-value storage": {map[string]string{"key_value": "{adapter: memcached, url: {env: KV_URL}}"}, []string{
+			`FILE: key_value.adapter: no key-value storage is named "memcached" (known: redis)`}},
+		"a key-value URL in the file": {map[string]string{"key_value": "{adapter: redis, url: 'redis://:hunter2@cache'}"}, []string{
+			"FILE: key_value.url: "}},
 		"a migration folder that nothing uses": {map[string]string{"migration": "{folder: /migrations}"}, []string{
 			`FILE: migration: folder is set, and the path "managed" writes no files`}},
 		"an address without a port": {map[string]string{"server": "{address: localhost}"}, []string{
@@ -189,7 +198,7 @@ func TestPrepareRefuses(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			path := writeFile(t, fileWith(tc.changes))
-			cfg, app, err := prepare(path, nil, Factories(), Openers())
+			cfg, app, err := prepare(path, nil, Builtin())
 			require.Error(t, err)
 			assert.Nil(t, cfg)
 			assert.Nil(t, app)
@@ -206,7 +215,7 @@ func TestPrepareRefuses(t *testing.T) {
 // A file that can't be loaded is the only problem: there is nothing to check.
 func TestPrepareStopsAtAFileItCannotLoad(t *testing.T) {
 	path := writeFile(t, "version: 2\n")
-	cfg, app, err := prepare(path, nil, Factories(), Openers())
+	cfg, app, err := prepare(path, nil, Builtin())
 	assert.Nil(t, cfg)
 	assert.Nil(t, app)
 	assert.ErrorContains(t, err, path+": version is 2, and this service reads files of version 1 only")
@@ -222,7 +231,7 @@ func TestPrepareNamesTheVariable(t *testing.T) {
 		"BEHEMOTH_CONFIG__PLUGINS__EMAILPASSWORD__MIN_PASSWORD_LENGTH=long",
 		"BEHEMOTH_CONFIG__SESSION__FRESH_AGE=-1s",
 		"BEHEMOTH_CONFIG__SERVER__IDLE_TIMEOUT=0s",
-	}, Factories(), Openers())
+	}, Builtin())
 	require.Error(t, err)
 	lines := strings.Split(err.Error(), "\n")
 	require.Len(t, lines, 4, "%v", err)
@@ -239,12 +248,13 @@ func (reservedPlugin) Meta() core.PluginMeta { return core.PluginMeta{Name: "app
 
 // A conflict that only Prepare sees, here in a plugin of a custom build.
 func TestPrepareReportsAConflictBetweenPlugins(t *testing.T) {
-	factories := append(Factories(), core.PluginFactory{
+	parts := Builtin()
+	parts.Plugins = append(parts.Plugins, core.PluginFactory{
 		Name:  "app",
 		Build: func(core.FactoryInput) (core.Plugin, error) { return reservedPlugin{}, nil },
 	})
 	path := writeFile(t, fileWith(map[string]string{"plugins": "{app: }"}))
-	_, _, err := prepare(path, nil, factories, Openers())
+	_, _, err := prepare(path, nil, parts)
 	assert.ErrorContains(t, err, path+`: plugins: plugin name "app" is the application's name`)
 }
 

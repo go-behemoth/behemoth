@@ -15,7 +15,7 @@ import (
 // runWith runs the program with args and returns its exit code and output.
 func runWith(args []string, environ ...string) (code int, stdout, stderr string) {
 	var out, errOut bytes.Buffer
-	code = run(context.Background(), args, environ, noCgroup, nil, &out, &errOut, Factories(), Openers())
+	code = run(context.Background(), args, environ, noCgroup, nil, &out, &errOut, Builtin())
 	return code, out.String(), errOut.String()
 }
 

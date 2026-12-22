@@ -24,7 +24,6 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/protobuf/proto"
 
-	"github.com/go-behemoth/behemoth/storage/database"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
@@ -508,7 +507,7 @@ func TestServeContinuesTheCallersTraceWithoutSendingIt(t *testing.T) {
 func TestServeLogsTheProblemsOfTheVariables(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"router": ""}))
 	stdout := &logBuffer{}
-	code := serve(failingStart(t), []string{"-config", path}, []string{"OTEL_TRACES_EXPORTER=console"}, noCgroup, stdout, &logBuffer{}, Factories(), Openers())
+	code := serve(failingStart(t), []string{"-config", path}, []string{"OTEL_TRACES_EXPORTER=console"}, noCgroup, stdout, &logBuffer{}, Builtin())
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the configuration can't be used")
 	require.Len(t, lines, 2, stdout.String())
@@ -522,7 +521,7 @@ func TestServeWhenTheExportersCantStart(t *testing.T) {
 	db := &testDatabase{events: &events{}}
 	stdout := &logBuffer{}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0'}"})
-	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, db.parts())
 	assert.Equal(t, 1, code)
 	assert.Len(t, stdout.withMessage(t, "the traces and metrics can't be sent"), 1, stdout.String())
 	assert.Empty(t, db.dsn, "the database was opened")
@@ -535,7 +534,7 @@ func TestServeFlushesAfterAStartThatFails(t *testing.T) {
 	db := &testDatabase{events: &events{}, lacksTable: "sessions"}
 	stdout := &logBuffer{}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0'}"})
-	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, db.parts())
 	assert.Equal(t, 1, code)
 	require.Len(t, stdout.withMessage(t, "the service can't start"), 1, stdout.String())
 	_, metrics, service := receiver.received()
@@ -547,7 +546,7 @@ func TestServeFlushesAfterAStartThatFails(t *testing.T) {
 func TestConfigValidateChecksTheVariables(t *testing.T) {
 	stdout, stderr := &logBuffer{}, &logBuffer{}
 	environ := []string{"OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318", "OTEL_EXPORTER_OTLP_PROTOCOL=http/json"}
-	code := run(t.Context(), []string{"config", "validate", "-config", writeFile(t, fileWith(nil))}, environ, noCgroup, nil, stdout, stderr, Factories(), Openers())
+	code := run(t.Context(), []string{"config", "validate", "-config", writeFile(t, fileWith(nil))}, environ, noCgroup, nil, stdout, stderr, Builtin())
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stdout.String())
 	assert.Equal(t, 2, strings.Count(stderr.String(), `OTEL_EXPORTER_OTLP_PROTOCOL: "http/json" isn't supported`), stderr.String())

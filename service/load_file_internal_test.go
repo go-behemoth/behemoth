@@ -23,6 +23,7 @@ import (
 	"github.com/go-behemoth/behemoth/outbound"
 	"github.com/go-behemoth/behemoth/secretsource"
 	"github.com/go-behemoth/behemoth/storage/database"
+	"github.com/go-behemoth/behemoth/storage/keyvalue"
 )
 
 // writeFile writes a configuration file and returns its path.
@@ -89,6 +90,9 @@ database:
     max_idle_conns: 5
     conn_max_lifetime: 30m
     conn_max_idle_time: 5m
+key_value:
+  adapter: redis
+  url: {env: AUTH_REDIS_URL}
 migration:
   path: generate_only
   folder: /migrations
@@ -195,6 +199,7 @@ func TestLoadAFileWithEveryKey(t *testing.T) {
 			Adapter: "mysql", DSN: secretsource.Variable{Name: "AUTH_DSN"},
 			Pool: database.Pool{MaxOpenConns: 20, MaxIdleConns: 5, ConnMaxLifetime: 30 * time.Minute, ConnMaxIdleTime: 5 * time.Minute},
 		},
+		KeyValue:  &keyvalue.Config{Adapter: "redis", URL: secretsource.Variable{Name: "AUTH_REDIS_URL"}},
 		Migration: Migration{Path: migration.PathGenerateOnly, Folder: "/migrations", Leave: []string{"alter_column_users_plan"}},
 		Server: Server{
 			Address: "127.0.0.1:9090", ReadHeaderTimeout: 2 * time.Second, ReadTimeout: 20 * time.Second,
