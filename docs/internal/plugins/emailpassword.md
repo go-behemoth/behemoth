@@ -114,14 +114,14 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 | Step | What | On failure |
 | --- | --- | --- |
 | 1 | normalize the email and check its shape (`utils.IsValidEmail`) | a validation error |
-| 2 | `Store.FindUserByEmail` | `Fail` with `user_not_found`, `ErrNoAccount` |
-| 3 | `TokenManager.RevokeAllForSubject(password_reset, user.ID)` | `Fail` with `issue_failed` |
-| 4 | `TokenManager.Issue`, subject the user's id, the email in the metadata | `Fail` with `issue_failed` |
-| 5 | `Mailer.SendAsync`, or `Send` with `WaitForSend` | the token is revoked, `Fail` with `send_failed` |
+| 2 | `Store.FindUserByEmail` | not found: `Fail` with `user_not_found`, return a `resetNotSentError` with `ReasonNoAccount` |
+| 3 | `TokenManager.RevokeAllForSubject(password_reset, user.ID)` | `Fail` with `issue_failed`, return a `resetNotSentError` with `ReasonIssueFailed` |
+| 4 | `TokenManager.Issue`, subject the user's id, the email in the metadata | as step 3 |
+| 5 | `Mailer.SendAsync`, or `Send` with `WaitForSend` | the token is revoked, `Fail` with `send_failed`, return a `resetNotSentError` with `ReasonSendFailed` |
 
 - **Step 1 does not use `Options.ValidateEmail`.** That option is the policy for new accounts. An account created under an older policy can still reset its password.
 - **The user needs no credential account.** A user created by a magic link gets a link too.
-- **The route hides everything after the lookup.** `handleResetRequest` answers `200` for `ErrNoAccount` and for a `resetAfterLookupError`, and logs the second at Error. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
+- **What depends on the account is in the result, not in an error.** `RequestPasswordReset` turns a `resetNotSentError` into a `ResetRequestResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleResetRequest` ignores the result, so it answers `200` either way. The reasoning is in [`magiclink.md`](magiclink.md), under *A link that was not sent is a result*. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
 
 ### Using a link
 
