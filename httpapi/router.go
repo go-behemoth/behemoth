@@ -371,7 +371,7 @@ func (r *Router) ApplyRateLimiting(rl core.RateLimiter, rules []RouteRateLimitRu
 // Build wraps every route in the request pipeline and hands the table to
 // driver. From outermost to innermost, a request passes through:
 //
-//	request scope (Auth, request on Ctx) -> tracing -> metrics -> error mapping -> origin check -> global middlewares -> route rate limit -> route middlewares -> handler
+//	request scope (Auth, request on Ctx) -> tracing -> metrics -> error mapping -> origin check -> global middlewares -> route rate limit -> authentication -> route middlewares -> handler
 //
 // Error mapping sits outside everything that can fail, so an error from a
 // middleware or the rate limiter becomes a response the same way a handler
