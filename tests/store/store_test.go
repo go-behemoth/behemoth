@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -755,14 +756,15 @@ func TestDataHooksSeeTheRequestBeingHandled(t *testing.T) {
 	})
 	require.NoError(t, err)
 	ac := inst.Auth
-	require.Len(t, driver.routes, 1)
+	signUp := slices.IndexFunc(driver.routes, func(r httpapi.Route) bool { return r.Path == "/api/auth/sign-up" })
+	require.GreaterOrEqual(t, signUp, 0, "the plugin's route is mounted")
 
 	// Called the way every adapter calls a route: a RequestContext built from
 	// the native request, with the request's own context.
 	req := httptest.NewRequest(http.MethodPost, "/api/auth/sign-up?email=ada@example.com", nil)
 	req.Header.Set("X-Username", "from-header")
 	rctx := &httpapi.RequestContext{Ctx: req.Context(), Request: req, Response: httpapi.NewResponseRecorder(), Values: behemoth.M{}}
-	require.NoError(t, driver.routes[0].Handler(rctx))
+	require.NoError(t, driver.routes[signUp].Handler(rctx))
 	w := httptest.NewRecorder()
 	rctx.Response.Flush(w)
 	require.Equal(t, http.StatusCreated, w.Code, w.Body.String())

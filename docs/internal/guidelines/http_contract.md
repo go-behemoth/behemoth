@@ -63,6 +63,7 @@ A client ignores keys it does not know, so a new key is safe. A renamed or remov
 | --- | --- | --- |
 | A finished sign-in | `{"user": {...}}`, or `{"status": "requires_second_factor"}`, with `token` under the body delivery | `httpapi.WriteSignIn` |
 | A user | `{"user": {...}}`, the public columns | `AuthContext.Public.Of` |
+| The caller's session | `{"session": {...}, "user": {...}}` | `httpapi.SessionRoutes` |
 | An action with nothing to return | `{"status": "<what happened>"}` | the handler |
 | An error | `{"error": "<message>", "code": "<code>"}` | the router's error mapper |
 

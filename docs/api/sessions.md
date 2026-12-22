@@ -233,6 +233,30 @@ The extension behaves as follows:
 - The token does not change. Only the cookie's date does.
 - `FreshAge` is not affected. An extended session is no fresher than before. See [Fresh sessions](#fresh-sessions).
 
+## Read the current session
+
+`GET /session` (`httpapi.PathSession`), below the base path, answers with the session that the request carries and its user. Behemoth mounts it whichever plugins you install. A browser client can't read an `HttpOnly` cookie, so this is how it learns whether its user is signed in. A front-end server can call it with the cookie it was sent.
+
+```bash
+curl localhost:8080/api/auth/session --cookie 'session_token=r8_x6fau4053kWPOukmnuUFxoY8iz...'
+# HTTP/1.1 200 OK
+# Cache-Control: no-store
+# {"session":{"id":"52c1...","expires_at":"2026-10-16T18:16:16Z","fresh":true,"factors":["password"]},"user":{"id":"8b41...","email":"ada@example.com", ...}}
+```
+
+| Key of `session` | Meaning |
+| --- | --- |
+| `id` | The session's ID. It is not a credential. |
+| `expires_at` | When the session ends, in UTC. With [rolling expiration](#rolling-expiration), the request itself can extend the session, and this is then the new time. |
+| `fresh` | Whether a route that asks for a [fresh session](#fresh-sessions) would accept this one now. |
+| `factors` | What the sign-in checked, in order. See [What a session proved](#what-a-session-proved). Empty when the sign-in recorded nothing. |
+
+`user` has the user's public columns, as in [the sign-in response](#the-user).
+
+Without a usable session the answer is `401`, with the same codes as a route behind `httpapi.RequireSession`. `session_pending` means that the sign-in waits for its second factor. [Protect your own routes](#protect-your-own-routes) lists the codes.
+
+From Go, call `CallerSessions.Current` on the `AuthContext`. It reads the caller on the context, and needs the permission `core.PermissionSessionRead` (`session:read`).
+
 ## Sign out
 
 `POST /sign-out` of the `emailpassword` plugin revokes the session the request carries. What happens to the token on the client depends on the delivery:

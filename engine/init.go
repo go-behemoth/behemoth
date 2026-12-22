@@ -569,6 +569,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	ac.SessionManager = auth.NewSessionManager(ac.Store, kv, cryptoSuite, cfg.Session, dispatcher, tel, ac)
 	ac.Access = auth.NewAccess(app.Permissions, ac.SessionManager.IsFresh)
 	ac.Authenticator = auth.NewAuthenticator(ac.SessionManager, tel)
+	ac.CallerSessions = auth.NewCallerSessions(ac)
 
 	// JWTs: internal ones always, external ones and session tokens when an
 	// external audience is named. The external keys are derived from the
@@ -616,6 +617,12 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 			return nil, err
 		}
 		globalMiddleware = append(globalMiddleware, p.Middlewares()...)
+	}
+
+	// The caller's own session, which every client reads, however its user
+	// signs in.
+	if err := router.Mount(coreOwner, "", httpapi.SessionRoutes(ac.CallerSessions)); err != nil {
+		return nil, err
 	}
 
 	// Session tokens, when on: the exchange below the base path, and the
@@ -1240,14 +1247,20 @@ func CoreDeclareSecretVersions(ic *core.PluginInitContext) error {
 }
 
 // CoreDeclarePermissions declares the permissions core's own flows require:
-// core.PermissionSessionTokenIssue, for SessionTokens.Issue. It is declared
-// whether or not session tokens are on, so that the catalog does not depend
-// on BootConfig.
+// one for each flow of CallerSessions, and core.PermissionSessionTokenIssue
+// for SessionTokens.Issue. The last is declared whether or not session tokens
+// are on, so that the catalog does not depend on BootConfig.
 func CoreDeclarePermissions(ic *core.PluginInitContext) error {
-	return ic.Permissions.Declare(core.PermissionDef{
-		Name: core.PermissionSessionTokenIssue, Kind: core.PermissionSelf,
-		Description: "Get a short-lived token that proves your session to another service",
-	})
+	for _, def := range []core.PermissionDef{
+		{Name: core.PermissionSessionRead, Kind: core.PermissionSelf, Description: "See this session and your user"},
+		{Name: core.PermissionSessionTokenIssue, Kind: core.PermissionSelf,
+			Description: "Get a short-lived token that proves your session to another service"},
+	} {
+		if err := ic.Permissions.Declare(def); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // The names of core's limits per client address. Each is a hook rule on its
