@@ -126,6 +126,7 @@ These rules apply:
 - A variable for an option of a plugin needs the plugin's section, in the file or in another variable.
 - When one variable sets a section and another sets a key in it, the key's variable wins.
 - A key whose name has a character other than a letter, a digit, or an underscore, such as the rate-limit rule `core.signin.address`, has no variable of its own. Set the map that holds it, here `rate_limit.rules`.
+- A variable whose path names no key is refused, as an unknown key in the file is. `BEHEMOTH_CONFIG__DATABASE__ADAPTOR` is a misspelling, and `BEHEMOTH_CONFIG__DATABASE_ADAPTER`, with one underscore, names a key `database_adapter`, which doesn't exist.
 
 ## Check the file
 
@@ -462,6 +463,34 @@ A request whose `traceparent` header names a trace, as in [W3C Trace Context](ht
 The service reads the header also when it sends no traces. The log lines of the request then carry the caller's trace ID in `trace_id`, and the caller's span ID in `span_id`, so you can go from the caller's trace to the lines.
 
 The default sampler follows the caller: a request whose `traceparent` says that the caller doesn't record its trace isn't recorded either. A client can set the header itself. To have the service decide which traces are kept, set `OTEL_TRACES_SAMPLER=traceidratio`, which ignores the caller's decision, and `OTEL_TRACES_SAMPLER_ARG` to the share of traces to keep, such as `0.1`.
+
+## Upgrade the service
+
+An upgrade is a new image, a change to the file, or both. Run each step with the new image and the new file, since the tables come from the plugins of both:
+
+1. Check the file with `behemothd config validate`, for example in CI.
+2. Run `behemothd migrate` without `-confirm`, and read the SQL it prints.
+3. Run `behemothd migrate -confirm`. It plans again, so it runs other SQL if the database changed after step 2.
+4. Run `behemothd config validate -database` to make the checks of a start.
+5. Roll out the new version.
+
+[The Kubernetes example](../../examples/service/README.md#run-it-on-kubernetes) runs steps 2 and 3 as Jobs before it applies the Deployment.
+
+### Keep the previous version running
+
+During a rolling upgrade, replicas of the previous version keep serving on the migrated database, and one of them can restart. `serve` checks only that the tables and columns it needs exist, and ignores the others, so the previous version starts on a database that the new version's migration added to. Behemoth's own releases add a column as nullable or with a default, so the previous version's inserts still succeed. They remove a column only in a release after the one that stopped using it.
+
+A question of `migrate` is the exception, since its answer can shorten, rename, or drop a column that the previous version uses. Until no replica of the previous version runs, take the answer that keeps what the database has:
+
+- For a shorter column, `Leave as-is`.
+- For a renamed column, `Keep <old>, add <new>`. The new column starts empty.
+- A column that the new version no longer declares stays, with its data, unless you answer to drop it.
+
+`migration.leave` takes the first two by ID, so that a migration job doesn't stop on them. A rename with several possible pairs of columns still needs an answer. Once the previous version is gone, run `migrate -confirm` with the answer that changes the column, and take its ID out of `leave`. [Answer a question](#answer-a-question) shows both.
+
+One question has no answer that keeps both versions running: a column that the new version no longer declares, which is `NOT NULL` without a default. Every insert of the new version fails while it stays, and the previous version needs it. Stop the previous version, then migrate and start the new one.
+
+A rollback follows the same rule: the previous image starts on the migrated database as long as no column it declares was dropped, renamed, or shortened.
 
 ## Add a plugin or a database of your own
 
