@@ -59,7 +59,7 @@ The table lists the packages in the order they may import each other. A package 
 
 | Row | Packages | Imports from Behemoth |
 | --- | --- | --- |
-| 1 | `clause`, `utils`, `identity`, `storage`, `config`, `internal/secretcmd` | none |
+| 1 | `clause`, `utils`, `identity`, `storage`, `config`, `internal/secretcmd`, `internal/pathparam` | none |
 | 2 | `behemoth`, the root package | `clause` |
 | 3 | `errs` | the root package |
 | 4 | `telemetry` | the root package, `errs`, `identity` |
@@ -86,6 +86,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `config` | `Decode`, which fills an options struct from a section of a configuration file, and `Keys`, which lists the keys the struct takes. See [ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md). | new |
 | `internal/secretcmd` | the command `behemoth secret generate`, which prints a new master secret or a webhook secret. `cli`, the launcher in `cmd/behemoth`, and the standalone service run it. It imports only the standard library, so the launcher links nothing else of Behemoth. | new |
 | `internal/migratecmd` | the commands `generate` and `migrate`, for a program that says what its name is, which flags it adds, and how it prepares its application. `cli` runs it, and the standalone service will. | `cli` |
+| `internal/pathparam` | the decoding of path parameters that a router read from an undecoded path. The chi and echo adapters use it. | new |
 | `internal/routertest` | the contract suite of the router adapters: what Behemoth promises on every router, and where the routers differ. The tests of the router adapters run it. | new |
 | `errs` | the error taxonomy | `errors` |
 | `schema` | the schema contracts, the registry, the field types, and the public view | `types/schema`, `types/public_view.go` |

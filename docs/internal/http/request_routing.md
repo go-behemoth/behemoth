@@ -323,7 +323,23 @@ Passing a group (gin `RouterGroup`, chi `Group`/`Route`) puts behemoth's routes 
 
 **The response.** `ResponseRecorder` exposes its body only through `Flush(http.ResponseWriter)`. The driver passes it a `responseWriter` that puts the headers, the status and the body on fiber's response. Headers are added with fasthttp's `Add`, which keeps several `Set-Cookie` lines apart.
 
-**Path parameters.** Fiber hands out a parameter as it was sent (`a%20b`) unless `Config.UnescapePath` is set; the `net/http` routers hand out the decoded value (`a b`). The driver decodes when the app does not. chi and echo hand out the value as it was sent when the client escaped a character that Go would not (`%40`, `%2F`), and their drivers pass it on; `docs/api/routers.md` lists what each router answers.
+**Path parameters.** Fiber hands out a parameter as it was sent (`a%20b`) unless `Config.UnescapePath` is set; the `net/http` routers hand out the decoded value (`a b`). The driver decodes when the app does not. See *Path parameters are decoded once* for chi and echo.
+
+### Path parameters are decoded once
+
+`[Convention]` `rctx.Param` returns the text that the client meant, on every router. Decoding it twice is a defect of its own: the text `%40` arrives as `%2540`, and a second decoding makes it `@`.
+
+gin and `http.ServeMux` hand out decoded values, and the fiber driver knows from the app's configuration whether fiber did. chi and echo don't say. Both match `URL.RawPath` when it is set and `URL.Path` otherwise, and Go sets `RawPath` only when the client escaped something that Go would not have, such as `%40`. A setting or a middleware can change which of the two they match, also when `RawPath` is set:
+
+| Router | Reads the decoded path | Decodes the value itself |
+|---|---|---|
+| echo | with `RouterConfig.UseEscapedPathForMatching` | with `RouterConfig.UnescapePathParamValues` |
+| chi | after `StripSlashes` or `URLFormat` shortened the path | never |
+
+`internal/pathparam` therefore doesn't decode because `RawPath` is set. It puts the values into the route's pattern, and decodes them when the result is the text of `RawPath`. A value that was decoded before gives another text.
+
+- **chi** can have the driver on a subrouter, so the driver compares the last segments of `RawPath`, as many as the pattern has. It also compares them with the path that `path.Clean` returns, since `CleanPath` and `StripSlashes` can shorten the undecoded path.
+- **Not covered:** `URLFormat` in a subrouter removes the extension from the undecoded path. The result matches neither form, and the value stays as it was sent. `TestParameterStaysAsSentUnderURLFormatInASubrouter` pins this.
 
 ### The fiber driver builds its own request and copies every string
 

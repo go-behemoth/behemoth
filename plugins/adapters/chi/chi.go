@@ -9,10 +9,13 @@ package chi
 import (
 	"fmt"
 	"net/http"
+	"path"
 	"regexp"
+	"strings"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/internal/pathparam"
 	"github.com/go-chi/chi/v5"
 )
 
@@ -85,7 +88,7 @@ func (cd *ChiDriver) handle(rt httpapi.Route) (err error) {
 
 	handler := rt.Handler
 	cd.router.Method(rt.Method, rt.Path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rctx := buildRequestContext(r)
+		rctx := buildRequestContext(r, rt.Path)
 		if err := handler(rctx); err != nil {
 			// Routes arrive with errors already mapped to responses; an
 			// error here means the response itself could not be built.
@@ -97,12 +100,24 @@ func (cd *ChiDriver) handle(rt httpapi.Route) (err error) {
 	return nil
 }
 
-func buildRequestContext(r *http.Request) *httpapi.RequestContext {
+// buildRequestContext returns the context of a request to the route with
+// pattern. chi reads the parameters from URL.RawPath when it is set, unless a
+// middleware gave it another path, and leaves them as they were sent.
+//
+// The middleware CleanPath and StripSlashes can shorten the undecoded path,
+// so the parameters are also compared with its clean form. Not covered: when
+// URLFormat removes an extension from an undecoded path, which it does below
+// another router or middleware that set the path, the parameters of that
+// request stay as they were sent.
+func buildRequestContext(r *http.Request, pattern string) *httpapi.RequestContext {
 	params := map[string]string{}
 	if rc := chi.RouteContext(r.Context()); rc != nil {
 		for i, key := range rc.URLParams.Keys {
 			params[key] = rc.URLParams.Values[i]
 		}
+	}
+	if raw := r.URL.RawPath; raw != "" {
+		pathparam.Decode(pattern, params, lastSegments(raw, pattern), lastSegments(path.Clean(raw), pattern))
 	}
 
 	return &httpapi.RequestContext{
@@ -112,6 +127,20 @@ func buildRequestContext(r *http.Request) *httpapi.RequestContext {
 		Values:   make(behemoth.M),
 		Params:   params,
 	}
+}
+
+// lastSegments returns the end of path that has as many segments as pattern.
+// The driver's router can be a group or a subrouter, whose prefix is in the
+// request's path and not in the pattern. A parameter of chi is never longer
+// than its segment.
+func lastSegments(path, pattern string) string {
+	start := len(path)
+	for range strings.Count(pattern, "/") {
+		if start = strings.LastIndexByte(path[:start], '/'); start < 0 {
+			return ""
+		}
+	}
+	return path[start:]
 }
 
 var _ httpapi.FrameworkDriver = (*ChiDriver)(nil)

@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/internal/pathparam"
 	"github.com/labstack/echo/v5"
 )
 
@@ -65,7 +66,7 @@ func (ed *EchoDriver) Mount(routes ...httpapi.Route) error {
 			Method: rt.Method,
 			Path:   path,
 			Handler: func(c *echo.Context) error {
-				rctx := buildRequestContext(c)
+				rctx := buildRequestContext(c, rt.Path)
 				if err := handler(rctx); err != nil {
 					// Routes arrive with errors already mapped to responses; an
 					// error here means the response itself could not be built.
@@ -82,11 +83,16 @@ func (ed *EchoDriver) Mount(routes ...httpapi.Route) error {
 	return nil
 }
 
-func buildRequestContext(c *echo.Context) *httpapi.RequestContext {
+// buildRequestContext returns the context of a request to the route with
+// path. Echo reads the parameters from URL.RawPath when it is set, unless the
+// application configured its router otherwise, and leaves them as they were
+// sent.
+func buildRequestContext(c *echo.Context, path string) *httpapi.RequestContext {
 	params := make(map[string]string)
 	for _, p := range c.PathValues() {
 		params[p.Name] = p.Value
 	}
+	pathparam.Decode(path, params, c.Request().URL.RawPath)
 
 	return &httpapi.RequestContext{
 		Ctx:      c.Request().Context(),

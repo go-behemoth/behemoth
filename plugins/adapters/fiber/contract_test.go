@@ -33,7 +33,6 @@ func TestRouterContract(t *testing.T) {
 		}
 	}, routertest.Answers{
 		EncodedSlash:  routertest.Answer{Status: http.StatusOK, ID: "a/b"},
-		EncodedAt:     routertest.Answer{Status: http.StatusOK, ID: "ada@example.com"},
 		TrailingSlash: routertest.Answer{Status: http.StatusOK, ID: "42"},
 		ExtraSegment:  routertest.Answer{Status: http.StatusNotFound},
 		OtherCase:     routertest.Answer{Status: http.StatusOK, ID: "42"},
@@ -42,4 +41,17 @@ func TestRouterContract(t *testing.T) {
 		// Fiber tries the routes in the order they were registered.
 		FirstRouteWins: true,
 	})
+}
+
+// Fiber can decode the path before it matches it, and the adapter then leaves
+// the parameters alone.
+func TestParameterValuesWithUnescapePath(t *testing.T) {
+	app := fiber.New(fiber.Config{UnescapePath: true})
+	routertest.ParameterValues(t, routertest.App{Driver: New(app), Serve: func(req *http.Request) *http.Response {
+		resp, err := app.Test(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp
+	}})
 }
