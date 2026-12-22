@@ -612,10 +612,12 @@ func TestServeUntilFinishesTheRequestsBeforeTheStop(t *testing.T) {
 	require.NoError(t, err)
 	address := listener.Addr().String()
 	ctx, signal := context.WithCancel(t.Context())
-	result := serveUntilInBackground(ctx, listener, handler, untilSettings(5*time.Second), func() {}, recorder.stop)
+	settings := untilSettings(5 * time.Second)
+	result := serveUntilInBackground(ctx, listener, handler, settings, func() {}, recorder.stop)
 
 	status := get(address)
 	<-handler.entered
+	signaled := time.Now()
 	signal()
 	// The server takes no connection once the stop has begun.
 	require.Eventually(t, func() bool {
@@ -630,9 +632,12 @@ func TestServeUntilFinishesTheRequestsBeforeTheStop(t *testing.T) {
 	close(handler.release)
 	assert.Equal(t, http.StatusNoContent, within(t, status))
 	require.NoError(t, within(t, result))
+	returned := time.Now()
 	assert.Equal(t, []string{"request finished", "stop"}, happened.all())
 	assert.NoError(t, recorder.ctxErr)
-	assert.WithinDuration(t, time.Now().Add(5*time.Second), recorder.deadline, time.Second)
+	// The stop began between the signal and the return, and its deadline is
+	// ShutdownTimeout after that, however long the steps between took.
+	assert.WithinRange(t, recorder.deadline, signaled.Add(settings.ShutdownTimeout), returned.Add(settings.ShutdownTimeout))
 }
 
 // When the time runs out, the request's connection is closed, and the
