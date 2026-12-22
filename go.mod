@@ -12,7 +12,7 @@ require (
 
 require golang.org/x/sys v0.51.0 // indirect
 
-require go.yaml.in/yaml/v3 v3.0.5 // indirect
+require go.yaml.in/yaml/v3 v3.0.6 // indirect
 
 // These versions declare the old module path, github.com/MastewalB/behemoth, and don't build at this one.
 retract [v0.1.0, v0.1.3]

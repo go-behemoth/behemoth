@@ -343,7 +343,7 @@ func TestStartExportingLogsOpenTelemetrysProblems(t *testing.T) {
 		case line["msg"] == "opentelemetry failed":
 			handled = true
 			assert.Equal(t, "WARN", line["level"])
-			assert.Contains(t, line["error"], "sometimes")
+			assert.Contains(t, line["error"], "unsupported sampler")
 		case line["msg"] == "Invalid Meter name.":
 			warned = true
 			assert.Equal(t, "WARN", line["level"])
@@ -355,6 +355,8 @@ func TestStartExportingLogsOpenTelemetrysProblems(t *testing.T) {
 	assert.True(t, logged, "no error from the logger: %s", log)
 	assert.True(t, warned, "no warning from the logger: %s", log)
 	assert.NotContains(t, log.String(), "TracerProvider created", "a message at the verbosity 4 is at Debug")
+	// The value of a variable can be a secret set in the wrong place.
+	assert.NotContains(t, log.String(), "sometimes", "the SDK leaves the value out")
 }
 
 // The handler of OpenTelemetry's logger keeps the levels of log/slog, and
