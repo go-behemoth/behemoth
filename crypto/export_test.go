@@ -13,3 +13,6 @@ func NewKeyManagerOverSecret(secret []byte) *DefaultKeyManager {
 	}
 	return km
 }
+
+// AsymmetricAlgs is asymmetricAlgs, for the tests of golang-jwt.
+var AsymmetricAlgs = asymmetricAlgs
