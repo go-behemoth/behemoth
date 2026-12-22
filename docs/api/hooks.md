@@ -588,6 +588,8 @@ With either mode, behemoth logs a warning and counts the check in `behemoth.rate
 
 The timeout bounds how long a request waits for its count, even when the storage's client ignores the request's context, as a go-redis client does unless `ContextTimeoutEnabled` is set. An attempt that the storage writes after the timeout still counts toward the limit. When you set no timeout, it is 500 ms (`core.DefaultRateLimitTimeout`), and `Boot` logs a warning on every start. Measure the storage's latency under load and set a timeout above it: one that is too tight refuses users whenever the storage is busy.
 
+On Redis, an attempt can count more than once. When the connection breaks before the answer, the client sends the attempt again, and Redis may have counted it already.
+
 `RateLimitConfig.FailureMode` and `Timeout` apply to every rule, and an entry in `Rules` changes them for one rule:
 
 ```go
