@@ -1,16 +1,15 @@
 // Package routertest checks a router adapter against the router it mounts
-// Behemoth's routes on. Every adapter in plugins/adapters runs it, so that
-// an update of a router that changes what the adapter relies on fails a
-// test.
+// Behemoth's routes on. The tests of every adapter in plugins/adapters run
+// it. When an update of a router changes something that the adapter relies
+// on, one of them fails.
 //
-// The suite has two parts. What Behemoth promises on every router is
-// checked the same way for all of them. What the routers answer differently
-// is declared by each adapter's test, in [Answers]: the declared answers
-// aren't what the adapter should do, but what it does with the router's
-// current version.
+// The suite checks what Behemoth promises on every router the same way for
+// all of them. Some requests get another answer from each router, and each
+// adapter's test declares those in [Answers]. They record what the router's
+// current version does, and an adapter doesn't have to keep them.
 //
-// It uses the standard library alone, since the adapters' modules have no
-// test dependencies.
+// Apart from Behemoth's own packages, it uses only the standard library,
+// because the adapters' modules have no test dependencies.
 package routertest
 
 import (
@@ -130,8 +129,8 @@ func sendRequest(t *testing.T, app App, req *http.Request) (*http.Response, stri
 	return resp, string(body)
 }
 
-// parameters: a handler reads a path parameter decoded, under the name its
-// own route gives it, on whatever router.
+// parameters checks that a handler reads a path parameter decoded, under the
+// name that its own route gives it.
 func parameters(t *testing.T, newApp func() App) {
 	app := newApp()
 	mount(t, app,
@@ -169,7 +168,8 @@ var encodings = map[string]func(string) string{
 	"escaped where it must be": func(s string) string { return escape(s, mustEscape) },
 }
 
-// escape returns s with a percent escape for each byte that must says so for.
+// escape returns s with a percent escape in place of each byte for which must
+// returns true.
 func escape(s string, must func(byte) bool) string {
 	var b strings.Builder
 	for i := range len(s) {
@@ -193,9 +193,10 @@ func unreserved(c byte) bool {
 	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("-_.!~*'()", c) >= 0
 }
 
-// parameterValues are texts that a wrong decoding changes: every byte but
-// the slash, whose answer differs between routers (Answers.EncodedSlash), and
-// texts that look like an escape or like the syntax of a route.
+// parameterValues returns texts that a wrong decoding changes: every byte
+// except the slash, and texts that look like an escape or like the syntax of
+// a route. The routers answer an escaped slash differently, so
+// Answers.EncodedSlash covers it.
 func parameterValues() []string {
 	values := []string{
 		"ada@example.com", "ada+tag@example.com", "%40", "%2540", "%252540", "%", "%%", "%4", "%zz", "%2F", "100%@",
@@ -227,10 +228,11 @@ func ParameterValues(t *testing.T, app App) {
 	}
 }
 
-// FuzzParameterValues is ParameterValues for texts and escapes that the fuzz
-// engine makes up, on each of routers, by name. Two kinds of text are left
-// out: one with a slash, and "." and "..", which a router may take for a step
-// in the path.
+// FuzzParameterValues runs the checks of [ParameterValues] with texts and
+// escapes that the fuzz engine generates, on each router of routers, a map
+// from a name for the failure message to the router. It skips an empty text,
+// a text with a slash, and "." and "..", which a router may read as a step in
+// the path.
 func FuzzParameterValues(f *testing.F, routers map[string]App) {
 	for _, app := range routers {
 		mountParameterRoutes(f, app)
@@ -301,9 +303,10 @@ func checkParameters(t *testing.T, app App, value, sent string) bool {
 	return ok
 }
 
-// request: a handler gets the client's request. The router's pipeline reads
-// all of this from it: the cookies and headers for the session token, the
-// host and the origin for the origin check, and the address for rate limits.
+// request checks that a handler gets the client's request with everything
+// that Behemoth's request pipeline reads from it: the cookies and headers for
+// the session token, the host and the origin for the origin check, and the
+// address for rate limits.
 func request(t *testing.T, app App) {
 	var got *httpapi.RequestContext
 	var body string
@@ -348,8 +351,8 @@ func request(t *testing.T, app App) {
 	}
 }
 
-// response: the client gets the status, the headers, every cookie, and the
-// body that the handler wrote.
+// response checks that the client gets the status, the headers, every cookie,
+// and the body that the handler wrote.
 func response(t *testing.T, app App) {
 	mount(t, app,
 		httpapi.Route{Method: http.MethodPost, Path: "/api/sign-in", Handler: func(rctx *httpapi.RequestContext) error {
@@ -395,10 +398,10 @@ func response(t *testing.T, app App) {
 	}
 }
 
-// handlerFailure: routes arrive with their errors already mapped to
-// responses, so an error means that the response could not be built. The
-// client gets a 500 with nothing of what the handler wrote, and nothing of
-// the error.
+// handlerFailure checks a handler that returns an error. Routes arrive with
+// their errors already mapped to responses, so an error means that the
+// response could not be built. The client gets a 500 that holds neither what
+// the handler wrote nor the text of the error.
 func handlerFailure(t *testing.T, app App) {
 	mount(t, app, httpapi.Route{Method: http.MethodGet, Path: "/api/fail", Handler: func(rctx *httpapi.RequestContext) error {
 		rctx.Response.Cookie(&http.Cookie{Name: "session_token", Value: "tok"})
@@ -414,10 +417,10 @@ func handlerFailure(t *testing.T, app App) {
 	}
 }
 
-// conflicts: a route that would answer the requests of one that is there
-// already is refused, and the one that is there keeps answering. Routers
-// react to such a route in different ways: with a panic, with an error, by
-// replacing the first route, or by never reaching the second one.
+// conflicts checks that the adapter refuses a route that would answer the
+// requests of an existing one, and that the existing one keeps answering.
+// Left alone, a router may panic, return an error, replace the first route, or
+// never reach the second one.
 func conflicts(t *testing.T, newApp func() App) {
 	for _, tc := range []struct{ name, method, existing, mounted, request string }{
 		{"the same path", http.MethodPost, "/api/taken", "/api/taken", "/api/taken"},
@@ -460,8 +463,8 @@ func conflicts(t *testing.T, newApp func() App) {
 	}
 }
 
-// noConflict: a route next to one of the application's is not refused when
-// each has requests of its own, and both answer theirs.
+// noConflict checks that the adapter accepts a route next to one of the
+// application's when each has requests of its own, and that both answer them.
 func noConflict(t *testing.T, newApp func() App) {
 	for _, tc := range []struct{ name, method, existing, existingRequest, mounted, request string }{
 		{"another method", http.MethodGet, "/api/users", "/api/users", "/api/users", "/api/users"},
@@ -483,8 +486,8 @@ func noConflict(t *testing.T, newApp func() App) {
 	}
 }
 
-// invalidRoute: a route without a method is an error, not a panic and not a
-// route for every method.
+// invalidRoute checks that the adapter returns an error for a route without a
+// method. A router may panic for one, or take it as a route for every method.
 func invalidRoute(t *testing.T, newApp func() App) {
 	app := newApp()
 	if err := app.Driver.Mount(answers("", "/api/users", "mounted")); err == nil {
@@ -495,10 +498,10 @@ func invalidRoute(t *testing.T, newApp func() App) {
 	}
 }
 
-// ownAnswers: the router still answers as its adapter's test declares. When
-// this fails after an update, the router has changed: decide whether
-// Behemoth's routes may change with it, then update the declared answer and
-// the table of docs/api/routers.md.
+// ownAnswers checks that the router still answers as its adapter's test
+// declares. If this fails after an update, the router has changed. Decide
+// whether Behemoth's routes may change with it, then update the declared
+// answer and the table in docs/api/routers.md.
 func ownAnswers(t *testing.T, newApp func() App, want Answers) {
 	app := newApp()
 	mount(t, app, showParam(http.MethodGet, "/api/users/{id}", "id"))

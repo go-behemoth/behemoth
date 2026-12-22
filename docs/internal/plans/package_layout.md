@@ -87,7 +87,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `internal/secretcmd` | the command `behemoth secret generate`, which prints a new master secret or a webhook secret. `cli`, the launcher in `cmd/behemoth`, and the standalone service run it. It imports only the standard library, so the launcher links nothing else of Behemoth. | new |
 | `internal/migratecmd` | the commands `generate` and `migrate`, for a program that says what its name is, which flags it adds, and how it prepares its application. `cli` runs it, and the standalone service will. | `cli` |
 | `internal/pathparam` | the decoding of path parameters that a router read from an undecoded path. The chi and echo adapters use it. | new |
-| `internal/routertest` | the contract suite of the router adapters: what Behemoth promises on every router, and where the routers differ. The tests of the router adapters run it. | new |
+| `internal/routertest` | the contract suite that the tests of every router adapter run. It checks what Behemoth promises on every router, and records where the routers differ. | new |
 | `errs` | the error taxonomy | `errors` |
 | `schema` | the schema contracts, the registry, the field types, and the public view | `types/schema`, `types/public_view.go` |
 | `crypto` | the crypto contracts and their implementations | `types/cryptotypes`, `crypto` |

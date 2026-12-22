@@ -16,11 +16,12 @@ var param = regexp.MustCompile(`\{(\w+)\}`)
 // the request's path that pattern matched. Other entries of params are left
 // alone.
 //
-// That URL.RawPath is set doesn't say that the router matched it: a setting
-// or a middleware can make it match the decoded path. A value decoded twice
-// is wrong, since "%2540" is the text "%40" and not "@". So Decode puts the
-// values into pattern, and decodes them only when that gives one of rawPaths:
-// the values are then the text that the client sent.
+// The router may have matched the decoded path even when URL.RawPath is set,
+// because of a setting or a middleware. Its values are then decoded already,
+// and decoding them again can change them: "%2540" means the text "%40", which
+// a second decoding turns into "@". So Decode puts the values into pattern,
+// and decodes them only when the result is one of rawPaths. The values are
+// then still the text that the client sent.
 func Decode(pattern string, params map[string]string, rawPaths ...string) {
 	matched := param.ReplaceAllStringFunc(pattern, func(p string) string { return params[p[1:len(p)-1]] })
 	for _, raw := range rawPaths {
