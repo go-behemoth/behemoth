@@ -1,5 +1,5 @@
 # The configuration file of the service in this example: email and password
-# sign-in on PostgreSQL. docs/api/service.md describes every section.
+# sign-in on PostgreSQL, with Redis. docs/api/service.md describes every section.
 version: 1
 
 # The master secret: one file per version, and the file current.
@@ -12,6 +12,14 @@ database:
   adapter: postgres
   dsn:
     file: /run/secrets/database-dsn
+
+# The rate-limit counters, and a copy of each session, are in Redis. Remove
+# the section, and they are in the database. The URL holds a password, so it
+# is a secret too.
+key_value:
+  adapter: redis
+  url:
+    file: /run/secrets/redis-url
 
 # The address of this example on your machine, over plain HTTP. A browser
 # drops a Secure cookie there, so the session cookie isn't Secure. With an

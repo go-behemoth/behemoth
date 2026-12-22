@@ -1,7 +1,7 @@
-# Runs behemothd, the image of service/Dockerfile, with PostgreSQL. README.md
-# in this directory has the steps: the secrets come first.
+# Runs behemothd, the image of service/Dockerfile, with PostgreSQL and Redis.
+# README.md in this directory has the steps: the secrets come first.
 #
-#   docker compose up -d   # the database, the migration, then the service on :8080
+#   docker compose up -d   # the storages, the migration, then the service on :8080
 #   docker compose down    # stop; add -v to delete the database
 name: behemoth-service
 
@@ -41,6 +41,20 @@ services:
       timeout: 5s
       retries: 30
 
+  redis:
+    image: redis:8-alpine
+    # Redis has no port on the host. Change the password here, in the
+    # healthcheck, and in secrets/redis-url together. Redis writes nothing to
+    # disk: a restart resets the rate limits, and the sessions are in the
+    # database.
+    command: ["redis-server", "--requirepass", "behemoth", "--save", ""]
+    healthcheck:
+      # redis-cli exits with 0 on some errors, so the check reads the answer.
+      test: ["CMD-SHELL", "redis-cli -a behemoth --no-auth-warning ping | grep -q PONG"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
   # A job: it applies the migration that the file's plugins need, and exits.
   migrate:
     <<: *behemothd
@@ -49,7 +63,8 @@ services:
       db:
         condition: service_healthy
 
-  # The service starts once the migration has succeeded. Compose stops it
+  # The service refuses to start without its tables or without Redis, so it
+  # waits for both. Compose stops it
   # with SIGTERM and gives it 10 seconds, more than the 8 of the server
   # section's shutdown_timeout.
   serve:
@@ -59,6 +74,8 @@ services:
     depends_on:
       migrate:
         condition: service_completed_successfully
+      redis:
+        condition: service_healthy
 
 volumes:
   pgdata:

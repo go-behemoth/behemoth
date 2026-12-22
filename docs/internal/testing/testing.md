@@ -27,7 +27,7 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/store` | the store, and the session and token managers | Docker for the store contract on every database; SQLite for the rest |
 | `tests/plugins` | the plugins, booted by `engine.Boot` over SQLite | nothing |
 | `tests/engine` | the `Instance` that `engine.Boot` returns: what `Close` stops and waits for, and how a `Boot` that fails stops what it started | nothing |
-| `tests/service` | the standalone service's program, run as a process with a configuration file | Docker: PostgreSQL and MySQL containers |
+| `tests/service` | the standalone service's program, run as a process with a configuration file | Docker: PostgreSQL, MySQL, and Redis containers |
 | `tests/image` | the image of the standalone service, built from `service/Dockerfile`, run as a container with a mounted file and mounted secrets | Docker: the image, and PostgreSQL and MySQL containers on one network |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
 
