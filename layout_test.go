@@ -23,7 +23,7 @@ var layoutRows = [][]string{
 	{"telemetry"},
 	{"schema", "outbound", "telemetry/*"},
 	{"models", "crypto"},
-	{"store", "migration", "keysource", "secretsource", "storage/adapters", "storage/adapters/*", "storage/database", "webhook"},
+	{"store", "migration", "keysource", "secretsource", "storage/adapters", "storage/adapters/*", "storage/database", "storage/keyvalue", "internal/openbyname", "webhook"},
 	{"core"},
 	{"core/hooks"},
 	{"auth", "dispatch", "ratelimit", "messaging"},
@@ -37,8 +37,9 @@ var layoutRows = [][]string{
 // sameRow lists the imports allowed within one row, as importer pattern and
 // imported directory.
 var sameRow = map[string][]string{
-	"storage/adapters/*":  {"storage/adapters", "storage/database", "migration"},
-	"storage/database":    {"migration"},
+	"storage/adapters/*":  {"storage/adapters", "storage/database", "storage/keyvalue", "migration"},
+	"storage/database":    {"migration", "internal/openbyname"},
+	"storage/keyvalue":    {"internal/openbyname"},
 	"plugins/username":    {"plugins/emailpassword"},
 	"plugins/phonenumber": {"plugins/emailpassword"},
 	"plugins/twofactor":   {"plugins/twofactor/totp", "plugins/phonenumber"},

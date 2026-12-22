@@ -19,6 +19,7 @@ auth                            90
 crypto                          90
 httpapi                         90
 identity                        90
+internal/openbyname             90
 internal/pathparam              90
 internal/secretcmd              90
 keysource                       90
@@ -68,6 +69,7 @@ storage/adapters/redis          80
 storage/adapters/sqlite         80
 storage/adapters/sqlserver      80
 storage/database                80
+storage/keyvalue                80
 store                           80
 telemetry                       80
 telemetry/adapters/otel         80

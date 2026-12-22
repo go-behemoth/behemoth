@@ -65,7 +65,7 @@ The table lists the packages in the order they may import each other. A package 
 | 4 | `telemetry` | the root package, `errs`, `identity` |
 | 5 | `schema`, `outbound`, `telemetry/telemetrytest`, `telemetry/adapters/otel` | earlier rows |
 | 6 | `models`, `crypto` | earlier rows |
-| 7 | `store`, `migration`, `keysource`, `secretsource`, `storage/adapters`, `storage/database`, `webhook` and the storage adapter modules | earlier rows. The storage adapter modules also import `storage/adapters`, the SQL ones `migration`, and those with an opener `storage/database`. `storage/database` imports `migration` for the migration backend of `Opened`. |
+| 7 | `store`, `migration`, `keysource`, `secretsource`, `storage/adapters`, `storage/database`, `storage/keyvalue`, `internal/openbyname`, `webhook` and the storage adapter modules | earlier rows. The storage adapter modules also import `storage/adapters`, the SQL ones `migration`, and those with an opener `storage/database` or `storage/keyvalue`. `storage/database` imports `migration` for the migration backend of `Opened`. `storage/database` and `storage/keyvalue` import `internal/openbyname`. |
 | 8 | `core` | earlier rows |
 | 9 | `core/hooks` | `core` and earlier rows |
 | 10 | `auth`, `dispatch`, `ratelimit`, `messaging` | rows 1 to 9 |
@@ -94,6 +94,8 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `migration` | the migration engine | `migration/core` |
 | `secretsource` | the secret sources that read mounted files and the environment: `Dir`, `Env`, `File`, and `Variable`, and `Decode`, which builds a `File` or a `Variable` from a key of a configuration file. See [ADR-0015](../decisions/0015-reading-secrets-from-files-or-the-environment.md). | new |
 | `storage/database` | `Open`, which opens a database chosen by name, as a configuration file names it, through the `Opener` that an adapter module exports, and `Config`, the file's section | new |
+| `storage/keyvalue` | `Open`, which opens the key-value storage that a configuration file names, through the `Opener` that an adapter module exports, and `Config`, the file's section | new |
+| `internal/openbyname` | the code that `storage/database` and `storage/keyvalue` share. It finds an opener in the list, reads the connection string, and removes that string and its password from an error. | new |
 | `webhook` | the signature of the requests Behemoth posts to another service: `Poster`, which posts a signed body, and `Verify`, which checks one on the receiving side. See [ADR-0017](../decisions/0017-posting-mail-and-sms-as-signed-webhooks.md). | new |
 | `core` | the plugin contracts, and the helpers plugins call over them. Until part 2, also the HTTP types and their implementations. | `types` |
 | `core/hooks` | the hook point constants and the `HookValue` keys | `types/hooks` |
