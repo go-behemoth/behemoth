@@ -506,7 +506,7 @@ func TestServeContinuesTheCallersTraceWithoutSendingIt(t *testing.T) {
 func TestServeLogsTheProblemsOfTheVariables(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"router": ""}))
 	stdout := &logBuffer{}
-	code := serve(t.Context(), []string{"-config", path}, []string{"OTEL_TRACES_EXPORTER=console"}, noCgroup, stdout, &logBuffer{}, Factories(), Openers())
+	code := serve(failingStart(t), []string{"-config", path}, []string{"OTEL_TRACES_EXPORTER=console"}, noCgroup, stdout, &logBuffer{}, Factories(), Openers())
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the configuration can't be used")
 	require.Len(t, lines, 2, stdout.String())
@@ -520,7 +520,7 @@ func TestServeWhenTheExportersCantStart(t *testing.T) {
 	db := &testDatabase{events: &events{}}
 	stdout := &logBuffer{}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0'}"})
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	assert.Len(t, stdout.withMessage(t, "the traces and metrics can't be sent"), 1, stdout.String())
 	assert.Empty(t, db.dsn, "the database was opened")
@@ -533,7 +533,7 @@ func TestServeFlushesAfterAStartThatFails(t *testing.T) {
 	db := &testDatabase{events: &events{}, lacksTable: "sessions"}
 	stdout := &logBuffer{}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '127.0.0.1:0'}"})
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, environ, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	require.Len(t, stdout.withMessage(t, "the service can't start"), 1, stdout.String())
 	_, metrics, service := receiver.received()

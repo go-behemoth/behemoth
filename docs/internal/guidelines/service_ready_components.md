@@ -1,6 +1,6 @@
 # Components that run without application code
 
-This document explains what a component needs so that behemoth can also run as a standalone service, and what follows for anyone who adds an option, a constructor, an extension point, background work or a schema change. Behemoth is a library today: the application's code sets it up, schedules its upkeep and shuts it down. A service configured by a YAML file and run in Docker or Kubernetes, for stacks that can't import a Go library, is in progress in the `service` module. [`../service/service.md`](../service/service.md) explains how it is built.
+This document explains what a component needs so that behemoth can also run as a standalone service, and what follows for anyone who adds an option, a constructor, an extension point, background work or a schema change. Behemoth is a library first: the application's code sets it up, schedules its upkeep and shuts it down. For stacks that can't import a Go library, the `service` module runs it from a YAML file, in Docker or Kubernetes, and is experimental. [`../service/service.md`](../service/service.md) explains how it is built.
 
 The guidelines are suggestions for new code and for changes. They do not describe a finished state: *Where the code differs today* lists the places that do not follow them yet. Nearly all of them also make a library application easier to run, so none waits for the service.
 

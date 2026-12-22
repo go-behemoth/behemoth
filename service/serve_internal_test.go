@@ -223,7 +223,7 @@ func TestServeLogsAtTheLevelOfTheFile(t *testing.T) {
 func TestServeAtTheErrorLevel(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"log": "{level: error}", "router": ""}))
 	stdout := &logBuffer{}
-	assert.Equal(t, 1, serve(t.Context(), []string{"-config", path}, nil, noCgroup, stdout, &logBuffer{}, Factories(), Openers()))
+	assert.Equal(t, 1, serve(failingStart(t), []string{"-config", path}, nil, noCgroup, stdout, &logBuffer{}, Factories(), Openers()))
 	assert.Equal(t, []string{"the configuration can't be used"}, stdout.messages(t))
 
 	db := &testDatabase{events: &events{}}
@@ -239,7 +239,7 @@ func TestServeAtTheErrorLevel(t *testing.T) {
 func TestServeLogsTheProblemsOfTheFile(t *testing.T) {
 	path := writeFile(t, fileWith(map[string]string{"router": "", "server": "{idle_timeout: 0s}"}))
 	stdout, stderr := &logBuffer{}, &logBuffer{}
-	code := serve(t.Context(), []string{"-config", path}, nil, noCgroup, stdout, stderr, Factories(), Openers())
+	code := serve(failingStart(t), []string{"-config", path}, nil, noCgroup, stdout, stderr, Factories(), Openers())
 	assert.Equal(t, 1, code)
 	assert.Empty(t, stderr.String())
 	lines := stdout.lines(t)
@@ -251,6 +251,15 @@ func TestServeLogsTheProblemsOfTheFile(t *testing.T) {
 	}
 }
 
+// failingStart returns the context of a serve that the test expects to fail
+// at its start. A serve that starts anyway stops at the deadline, with code
+// 0, instead of serving until the test binary times out.
+func failingStart(t *testing.T) context.Context {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	t.Cleanup(cancel)
+	return ctx
+}
+
 // A port that is taken stops the start before the database is opened.
 func TestServeOnAPortInUse(t *testing.T) {
 	taken, err := net.Listen("tcp", "127.0.0.1:0")
@@ -260,7 +269,7 @@ func TestServeOnAPortInUse(t *testing.T) {
 	db := &testDatabase{events: &events{}}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + taken.Addr().String() + "'}"})
 	stdout := &logBuffer{}
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't listen")
 	require.Len(t, lines, 1, stdout.String())
@@ -278,7 +287,7 @@ func TestServeWhenTheStartFails(t *testing.T) {
 	db := &testDatabase{events: &events{}, lacksTable: "sessions"}
 	file := startFile(secretFiles(t), "https://m.example.com", map[string]string{"server": "{address: '" + address + "'}"})
 	stdout := &logBuffer{}
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't start")
 	require.Len(t, lines, 1, stdout.String())
@@ -466,7 +475,7 @@ func TestServeRefusesARouteAtTheProbesPath(t *testing.T) {
 		"jwt":    "{audiences: {external: [https://api.example.com]}, jwks_path: " + pathHealthz + "}",
 	})
 	stdout := &logBuffer{}
-	code := serve(t.Context(), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
+	code := serve(failingStart(t), []string{"-config", writeFile(t, file)}, nil, noCgroup, stdout, &logBuffer{}, Factories(), []database.Opener{db.opener()})
 	assert.Equal(t, 1, code)
 	lines := stdout.withMessage(t, "the service can't start")
 	require.Len(t, lines, 1, stdout.String())

@@ -26,7 +26,7 @@ The code lives in:
 - `examples/custom-service/`: a custom build, the program with a plugin of its own
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. The CI job `test-image` builds that image and checks the example's file with it.
+`[Status]` Built, and experimental: the file's keys can still change. Step 4 of the standalone service in `docs/plans.md` was done on 2026-12-22. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. The CI job `test-image` builds that image and checks the example's file with it. Not built yet: hook handlers over the network (step 5) and a key-value storage that the file chooses by name (step 3e).
 
 ## From the file to a prepared app
 
@@ -175,7 +175,7 @@ An override that isn't valid YAML is reported without its value, and without the
 
 **Context:** The module and the program need names. `behemoth` is the name of the command line of `cmd/behemoth`, which a developer runs for migrations.
 
-**Decision:** the module `github.com/go-behemoth/behemoth/service` and the program `behemothd`, chosen by the user. A developer can have both programs on one machine, and the `d` says that this one is the one that serves.
+**Decision:** the module `github.com/go-behemoth/behemoth/service` and the program `behemothd`, chosen by the user. A developer can have both programs on one machine. The `d`, for daemon, marks the one that serves.
 
 ### `-config` reads `/etc/behemoth/config.yaml` by default
 
