@@ -2,7 +2,6 @@ package emailverification
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -218,6 +217,44 @@ func (r *ChangeResult) AuditSubject() (subjectType, subjectID string) {
 		return "", ""
 	}
 	return models.UserTable, r.UserID
+}
+
+// ConfirmChangeRequest is the input of ConfirmChange.
+type ConfirmChangeRequest struct {
+	// Token is the "token" query parameter of the link the new address got.
+	// Required.
+	Token string
+}
+
+// FromMap sets the request from a request body. A missing token is left
+// empty, for ConfirmChange to refuse. One that is not a string is a
+// validation error.
+func (r *ConfirmChangeRequest) FromMap(data map[string]any) error {
+	token, err := stringField("emailverification.ConfirmChange", data, keyToken)
+	if err != nil {
+		return err
+	}
+	r.Token = token
+	return nil
+}
+
+// RevertChangeRequest is the input of RevertChange.
+type RevertChangeRequest struct {
+	// Token is the "token" query parameter of the link in the notice the old
+	// address got. Required.
+	Token string
+}
+
+// FromMap sets the request from a request body. A missing token is left
+// empty, for RevertChange to refuse. One that is not a string is a
+// validation error.
+func (r *RevertChangeRequest) FromMap(data map[string]any) error {
+	token, err := stringField("emailverification.RevertChange", data, keyToken)
+	if err != nil {
+		return err
+	}
+	r.Token = token
+	return nil
 }
 
 // changeTokenInput is the input of the wrapped confirm and revert flows.
@@ -552,26 +589,30 @@ func (p *Plugin) readChangeToken(hctx *core.HookContext, kind models.TokenKind, 
 }
 
 // ConfirmChange applies the change a link sent to the new address stands
-// for. rawToken is the "token" query parameter of that link. The user's
-// email becomes the new address, marked verified: following the link shows
-// who controls it. It fires auth.emailChange.beforeConfirm, .afterConfirm
-// and .confirmFailed.
+// for. The user's email becomes the new address, marked verified: following
+// the link shows who controls it. It fires auth.emailChange.beforeConfirm,
+// .afterConfirm and .confirmFailed.
 //
 // A link that is unknown, expired, used, or replaced by a later request
 // gets one error, with the code ErrorCodeInvalidChangeLink. So does one
 // whose user is gone or no longer has the address the request started from
 // (a revert, or another change, came first). When another account took the
 // new address in the meantime, the error is a conflict with the code
-// ErrorCodeEmailTaken.
+// ErrorCodeEmailTaken. A request without a token is a validation error, and
+// fires no hook point.
 //
 // The user's sessions are left as they are. It is the flow behind
 // POST /email/change/confirm.
-func (p *Plugin) ConfirmChange(ctx context.Context, rawToken string) (*VerifyResult, error) {
-	hctx, err := p.changeOperation(ctx, "emailverification.ConfirmChange")
+func (p *Plugin) ConfirmChange(ctx context.Context, req ConfirmChangeRequest) (*VerifyResult, error) {
+	const op = "emailverification.ConfirmChange"
+	hctx, err := p.changeOperation(ctx, op)
 	if err != nil {
 		return nil, err
 	}
-	token, in, err := p.readChangeToken(hctx, TokenKindEmailChange, rawToken, keyTo)
+	if req.Token == "" {
+		return nil, errs.NewInvalidInputError(op, keyToken, "token is required", nil)
+	}
+	token, in, err := p.readChangeToken(hctx, TokenKindEmailChange, req.Token, keyTo)
 	if err != nil {
 		return nil, err
 	}
@@ -657,9 +698,9 @@ func (p *Plugin) changeConfirmBody(hctx *core.HookContext, in changeTokenInput) 
 	return nil, err
 }
 
-// RevertChange undoes an email change. rawToken is the "token" query
-// parameter of the link in the notice the old address got. It works before
-// the new address has confirmed and after, for Options.RevertTTL:
+// RevertChange undoes an email change, with the link in the notice the old
+// address got. It works before the new address has confirmed and after, for
+// Options.RevertTTL:
 //
 //   - the user's pending change is dropped;
 //   - if the address was changed, the old one is put back, marked verified:
@@ -675,15 +716,20 @@ func (p *Plugin) changeConfirmBody(hctx *core.HookContext, in changeTokenInput) 
 // stops while it runs. The old address is reserved for the user while the
 // link works. When a write that bypassed the reservation gave it to another
 // account, it can't be put back: the sessions still end, and the error is a
-// conflict with the code ErrorCodeEmailTaken.
+// conflict with the code ErrorCodeEmailTaken. A request without a token is a
+// validation error, and fires no hook point.
 //
 // It is the flow behind POST /email/change/revert.
-func (p *Plugin) RevertChange(ctx context.Context, rawToken string) (*models.User, error) {
-	hctx, err := p.changeOperation(ctx, "emailverification.RevertChange")
+func (p *Plugin) RevertChange(ctx context.Context, req RevertChangeRequest) (*models.User, error) {
+	const op = "emailverification.RevertChange"
+	hctx, err := p.changeOperation(ctx, op)
 	if err != nil {
 		return nil, err
 	}
-	_, in, err := p.readChangeToken(hctx, TokenKindEmailChangeRevert, rawToken, keyRestore)
+	if req.Token == "" {
+		return nil, errs.NewInvalidInputError(op, keyToken, "token is required", nil)
+	}
+	_, in, err := p.readChangeToken(hctx, TokenKindEmailChangeRevert, req.Token, keyRestore)
 	if err != nil {
 		return nil, err
 	}
@@ -876,17 +922,12 @@ func (p *Plugin) restoreAddress(hctx *core.HookContext, token *models.Token, res
 }
 
 // handleChange decodes the request and calls RequestChange, which takes the
-// user from the caller and requires a fresh session. It answers a request for an address that is taken like one that was sent
-// its links, so a signed-in user can't use it to learn which addresses have
-// an account.
+// user from the caller and requires a fresh session. It answers a request
+// for an address that is taken like one that was sent its links, so a
+// signed-in user can't use it to learn which addresses have an account.
 func (p *Plugin) handleChange(rctx *httpapi.RequestContext) error {
-	const op = "emailverification.RequestChange"
-	var body behemoth.M
-	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
-		return errs.NewValidationError(op, "request", err)
-	}
 	var req ChangeRequest
-	if err := req.FromMap(body); err != nil {
+	if err := decode(rctx, "emailverification.RequestChange", &req); err != nil {
 		return err
 	}
 	if _, err := p.RequestChange(rctx.Ctx, req); err != nil && !errors.Is(err, ErrEmailTaken) {
@@ -895,25 +936,12 @@ func (p *Plugin) handleChange(rctx *httpapi.RequestContext) error {
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})
 }
 
-// changeToken reads the token from the body of a confirm or revert request.
-func changeToken(rctx *httpapi.RequestContext, op string) (string, error) {
-	var body behemoth.M
-	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
-		return "", errs.NewValidationError(op, "request", err)
-	}
-	rawToken, _ := body[keyToken].(string)
-	if rawToken == "" {
-		return "", errs.NewInvalidInputError(op, keyToken, "token is required", nil)
-	}
-	return rawToken, nil
-}
-
 func (p *Plugin) handleChangeConfirm(rctx *httpapi.RequestContext) error {
-	rawToken, err := changeToken(rctx, "emailverification.ConfirmChange")
-	if err != nil {
+	var req ConfirmChangeRequest
+	if err := decode(rctx, "emailverification.ConfirmChange", &req); err != nil {
 		return err
 	}
-	result, err := p.ConfirmChange(rctx.Ctx, rawToken)
+	result, err := p.ConfirmChange(rctx.Ctx, req)
 	if err != nil {
 		return err
 	}
@@ -927,11 +955,11 @@ func (p *Plugin) handleChangeConfirm(rctx *httpapi.RequestContext) error {
 // handleChangeRevert answers without the user: the caller holds a link from
 // a mailbox and no session, and every session has just ended.
 func (p *Plugin) handleChangeRevert(rctx *httpapi.RequestContext) error {
-	rawToken, err := changeToken(rctx, "emailverification.RevertChange")
-	if err != nil {
+	var req RevertChangeRequest
+	if err := decode(rctx, "emailverification.RevertChange", &req); err != nil {
 		return err
 	}
-	if _, err := p.RevertChange(rctx.Ctx, rawToken); err != nil {
+	if _, err := p.RevertChange(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "reverted"})

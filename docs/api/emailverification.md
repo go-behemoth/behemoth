@@ -100,7 +100,7 @@ Verifying does not sign the user in. No session is created.
 | both | the body is not valid JSON | `400` | `request_validation_error` |
 | send | `email` is missing or not an email address | `400` | `email_invalid_input` |
 | send | `redirect_url` is not allowed | `400` | `redirect_url_invalid_input` |
-| verify | `token` is missing | `400` | `token_invalid_input` |
+| verify | `token` is missing or not a string | `400` | `token_invalid_input` |
 | verify | the link is unknown, expired, already used, or replaced by a newer one | `401` | `invalid_verification_link` |
 | both | too many requests | `429` with `Retry-After` | `rate_limited` |
 | both | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
@@ -227,12 +227,14 @@ ctx = identity.WithCaller(ctx, identity.System("support-tool").For(user.ID))
 result, err := verification.RequestChange(ctx, emailverification.ChangeRequest{
 	NewEmail: "ada@new.example.com",
 })
-confirmed, err := verification.ConfirmChange(ctx, rawToken) // confirmed.User, confirmed.RedirectURL
-user, err := verification.RevertChange(ctx, rawToken)
+confirmed, err := verification.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirmToken})
+// confirmed.User, confirmed.RedirectURL
+user, err := verification.RevertChange(ctx, emailverification.RevertChangeRequest{Token: revertToken})
 ```
 
 - `RequestChange` changes the address of the user the caller on `ctx` acts for. A signed-in user needs a fresh session. Code in the process names the user with `identity.System(name).For(userID)`, which passes without a session; a system caller that names no user is a configuration error.
 - It returns `emailverification.ErrEmailTaken` when the address belongs to another account, or is kept for one that changed away from it, which the route hides. It returns `emailverification.ErrNoAccount` for an unknown user.
+- `ConfirmChange` and `RevertChange` refuse a request without a token with the code `token_invalid_input`, before any hook runs.
 - With the flow off, all three return a configuration error.
 
 ## What a link does
@@ -252,7 +254,7 @@ result, err := verification.SendVerification(ctx, emailverification.SendRequest{
 	Metadata:    behemoth.M{"locale": "fr"},
 })
 
-verified, err := verification.Verify(ctx, rawToken)
+verified, err := verification.Verify(ctx, emailverification.VerifyRequest{Token: rawToken})
 // verified.User, verified.RedirectURL
 ```
 
