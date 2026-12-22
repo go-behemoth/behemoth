@@ -146,6 +146,37 @@ func TestVerifyJWTAcceptsEveryKeyType(t *testing.T) {
 	}
 }
 
+// The dates of an accepted token are zero for a claim the token lacks, and
+// 1970 for a claim of 0, from VerifyJWT and from the provider alike.
+func TestVerifiedDatesTellNoClaimFromTheEpoch(t *testing.T) {
+	ctx := context.Background()
+	epoch := time.Unix(0, 0)
+	f := newVerifyFixture(t)
+	fx := defaultFixture(t)
+	for _, tc := range []struct {
+		name   string
+		change func(jwt.MapClaims)
+		want   func(time.Time) bool
+	}{
+		{"without iat and nbf", func(c jwt.MapClaims) { delete(c, "iat"); delete(c, "nbf") }, time.Time.IsZero},
+		{"with an iat and an nbf of 0", func(c jwt.MapClaims) { c["iat"], c["nbf"] = 0, 0 }, epoch.Equal},
+	} {
+		verified, err := crypto.VerifyJWT(ctx, tokenWith(t, jwt.SigningMethodEdDSA, f.ed, "ed", validClaims(tc.change)), f.keys, f.options)
+		require.NoError(t, err, tc.name)
+		assert.True(t, tc.want(verified.IssuedAt), "VerifyJWT, %s: IssuedAt is %s", tc.name, verified.IssuedAt)
+		assert.True(t, tc.want(verified.NotBefore), "VerifyJWT, %s: NotBefore is %s", tc.name, verified.NotBefore)
+
+		for _, kind := range []crypto.JWTKind{crypto.JWTInternal, crypto.JWTExternal} {
+			c := claims(kind)
+			tc.change(c)
+			got, err := fx.provider.Verify(ctx, kind, fx.standardToken(t, kind, c))
+			require.NoError(t, err, "%v, %s", kind, tc.name)
+			assert.True(t, tc.want(got.IssuedAt), "%v, %s: IssuedAt is %s", kind, tc.name, got.IssuedAt)
+			assert.True(t, tc.want(got.NotBefore), "%v, %s: NotBefore is %s", kind, tc.name, got.NotBefore)
+		}
+	}
+}
+
 // The algorithm comes from the caller's list and the key, never from the
 // header alone.
 func TestVerifyJWTPinsTheAlgorithm(t *testing.T) {
