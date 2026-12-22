@@ -73,8 +73,8 @@ const (
 	// sender, with a *SendResult.
 	HookSendAfter core.HookPoint = "auth.phoneNumber.afterSend"
 	// HookSendFailed fires for a request that sent no code: codes
-	// "no_account", "number_taken", "already_set", "send_failed" and
-	// "rejected_by_hook".
+	// "no_account", "number_taken", "already_set", "issue_failed",
+	// "send_failed" and "rejected_by_hook".
 	HookSendFailed core.HookPoint = "auth.phoneNumber.sendFailed"
 
 	// HookVerifyBefore runs before a number is added to a user, on
@@ -205,6 +205,7 @@ const (
 	ReasonNoAccount   = "no_account"   // nobody holds the number
 	ReasonNumberTaken = "number_taken" // another user holds the number
 	ReasonAlreadySet  = "already_set"  // the user holds the number already
+	ReasonIssueFailed = "issue_failed" // the code could not be issued
 	ReasonSendFailed  = "send_failed"  // the SMS sender refused the message
 )
 
@@ -661,8 +662,9 @@ func (r *SendResult) AuditSubject() (subjectType, subjectID string) {
 // codes for one number a rate-limit error. Every other outcome is a result
 // and no error: Sent says whether a code went out, and Reason why not (no
 // user holds the number, another user does, the user has it already, the
-// sender failed). A caller in code can act on the reason. A client is not
-// told, which is why the route answers the same either way.
+// code could not be issued, the sender failed). The cause of a failure is
+// logged. A caller in code can act on the reason. A client is not told,
+// which is why the route answers the same either way.
 //
 // A new code replaces the user's earlier one for the same purpose. It fires
 // auth.phoneNumber.beforeSend, and .afterSend or .sendFailed. It is the flow
@@ -757,7 +759,10 @@ func (p *Plugin) send(ctx context.Context, op string, purpose Purpose, req SendR
 		Metadata: behemoth.M{HookValuePhoneNumber: number},
 	})
 	if err != nil {
-		return nil, err
+		// A code is only issued when one is to be sent, which depends on who
+		// holds the number. An error here would tell a client about it.
+		p.log.Error(hctx.Ctx, "the code could not be issued", telemetry.ErrorFields(err, behemoth.M{keyPurpose: string(purpose)}))
+		return notSent(ReasonIssueFailed, ReasonIssueFailed, err, user.ID)
 	}
 
 	sms := core.SMSMessage{Kind: message, To: number, Code: code, ExpiresAt: issued.ExpiresAt, User: user, Metadata: req.Metadata}
