@@ -15,6 +15,12 @@ import (
 // reaches it.
 const closeLimit = 10 * time.Second
 
+// countLimit is the RateLimitConfig.Timeout of a Boot that sets none. The
+// tests count in a database file, and a count waits for the disk. A CI
+// runner's disk can stall for longer than core.DefaultRateLimitTimeout, and
+// the rule then refuses a request that the test expects to pass.
+const countLimit = time.Minute
+
 // Boot calls engine.Boot and closes the instance when the test ends, so
 // that no test leaves a secret watch or a send queue running. A Boot that
 // fails has already stopped what it started, and nothing is registered.
@@ -23,6 +29,9 @@ const closeLimit = 10 * time.Second
 // warnings to standard error, and a failing package's output would repeat
 // them for every Boot in it.
 //
+// A zero cfg.RateLimit.Timeout becomes countLimit. A test of the timeout sets
+// its own.
+//
 // The Close gets a context of its own, because the test's context is done
 // by the time cleanups run. The test fails if the instance has not stopped
 // within closeLimit.
@@ -30,6 +39,9 @@ func Boot(t testing.TB, ctx context.Context, app *engine.PreparedApp, db behemot
 	t.Helper()
 	if cfg.Telemetry == nil {
 		cfg.Telemetry = Quiet()
+	}
+	if cfg.RateLimit.Timeout == 0 {
+		cfg.RateLimit.Timeout = countLimit
 	}
 	inst, err := engine.Boot(ctx, app, db, cfg)
 	if err != nil {

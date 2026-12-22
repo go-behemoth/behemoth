@@ -28,7 +28,7 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/image` | the image of the standalone service, built from `service/Dockerfile`, run as a container with a mounted file and mounted secrets | Docker: the image, and PostgreSQL and MySQL containers on one network |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
 
-Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
+Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. It also gives a rate-limit count a minute instead of the default 500 milliseconds, because a CI runner's disk can stall for longer than that. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
 
 The container suites start the oldest release of each database that Behemoth supports ([`docs/api/supported-databases.md`](../../api/supported-databases.md)). A `BEHEMOTH_TEST_*_IMAGE` variable names another image. `tests/image` builds the image of the service with the `docker` command, unless `BEHEMOTH_TEST_SERVICE_IMAGE` names one that is built already.
 
