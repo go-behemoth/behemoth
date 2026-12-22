@@ -150,6 +150,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Changed
 
+- `magiclink.Plugin.RequestLink` returns a `nil` error when no link went out, and says so in its result. `LinkResult.Sent` is then false, and `LinkResult.Reason` is `magiclink.ReasonNoAccount`, `ReasonIssueFailed`, or `ReasonSendFailed`. These were errors before, so a route of your own that returned them showed which emails have an account. `magiclink.ErrNoAccount` is removed: check `result.Sent` instead. The cause of a failure is logged, and handlers on `auth.magicLink.requestFailed` receive it. The plugin's route answers as before.
 - Several flows take a request type instead of loose arguments, so a later version can add a field without breaking your calls. Change your calls to these methods:
   - `magiclink.Plugin.Verify` takes a `magiclink.VerifyRequest`.
   - `emailverification.Plugin.Verify` takes an `emailverification.VerifyRequest`.

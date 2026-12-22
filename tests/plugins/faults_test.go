@@ -398,7 +398,7 @@ func TestFlowsReportADatabaseFailureAsTheServers(t *testing.T) {
 // A hook handler that fails stops the flow, and the caller hears the
 // handler's error and not one of the flow's own: a sign-in that a handler
 // refuses must not read as a wrong password. A flow may also carry on past
-// a failing handler of an after point.
+// a failing handler of an after point, or report what failed in its result.
 func TestFlowsPassOnAFailingHookHandler(t *testing.T) {
 	const maxRuns = 200
 	for name, prepare := range faultFlows() {

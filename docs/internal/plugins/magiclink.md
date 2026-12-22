@@ -38,11 +38,11 @@ The token kind is database-backed on purpose. `RevokeAllForSubject` is not suppo
 | --- | --- | --- |
 | 1 | normalize the email and check its shape (`utils.IsValidEmail`) | a validation error |
 | 2 | check `RedirectURL` with `core.TrustedRedirect(ac.Origins, url)`, if one was given | a validation error |
-| 3 | `Store.FindUserByEmail` | not found: `Fail` with `user_not_found`, return `ErrNoAccount` |
-| 4 | `TokenManager.RevokeAllForSubject(magic_link, user.ID)` | `Fail` with `issue_failed` |
-| 5 | `TokenManager.Issue(magic_link, user.ID, {email, redirect_url})` | `Fail` with `issue_failed` |
+| 3 | `Store.FindUserByEmail` | not found: `Fail` with `user_not_found`, return a `notSentError` with `ReasonNoAccount` |
+| 4 | `TokenManager.RevokeAllForSubject(magic_link, user.ID)` | `Fail` with `issue_failed`, return a `notSentError` with `ReasonIssueFailed` |
+| 5 | `TokenManager.Issue(magic_link, user.ID, {email, redirect_url})` | as step 4 |
 | 6 | build the URL: `LinkURL` plus `token=<raw>` | |
-| 7 | `ac.Mailer.SendAsync(ctx, MailMessage{Kind: MailMagicLink, ...})`, or `Send` with `Options.WaitForSend` | revoke the token, `Fail` with `send_failed` |
+| 7 | `ac.Mailer.SendAsync(ctx, MailMessage{Kind: MailMagicLink, ...})`, or `Send` with `Options.WaitForSend` | revoke the token, `Fail` with `send_failed`, return a `notSentError` with `ReasonSendFailed` |
 | 8 | return a `*LinkResult`; `WithLifecycle` fires `auth.magicLink.afterRequest` | |
 
 Steps 1 and 2 come before the lookup, so a validation error does not depend on whether the email has an account.
@@ -54,19 +54,19 @@ The request flow follows these rules:
 - **By default, step 7 only fails when the message could not be queued.** A send that fails later is logged by the mailer; the link is not revoked and no failed point fires. See [`../mail/mailer.md`](../mail/mailer.md).
 - **The raw token exists in three places:** the `MailMessage` handed to the mailer, its `URL`, and the token manager's return value. `LinkResult`, which the after handlers and the audit event see, has the token's id and not the token.
 
-### What the route hides
+### What a client may not learn
 
-The route has to answer the same for an email with an account and one without. Three failures can only happen for an email that has an account, and each would give the account away if it were reported:
+A client has to get the same answer for an email with an account and one without. Three outcomes depend on whether it has one, and each would give that away if it were reported:
 
-| Failure | Why it is account-dependent |
+| Outcome | Why it is account-dependent |
 | --- | --- |
 | no user (step 3) | by definition |
 | the token could not be issued (steps 4 and 5) | a veto or a rate limit on `token.beforeIssue` is only reached for a known user |
 | the send failed (step 7) | the sender is only called for a known user |
 
-`requestBody` returns `ErrNoAccount` for the first and wraps the other two in `afterLookupError`. `handleRequest` turns all three into the `200` it gives a sent link, and logs the wrapped error at Error, since nothing else reports it. `RequestLink` returns them to a caller from code, which is not a stranger asking about an address.
+`requestBody` returns a `notSentError` for each. `RequestLink` turns it into a `LinkResult` with `Sent` false and a `Reason`, and logs the cause at Error when there is one. `requestBody` has to return an error, because `WithLifecycle` fires `auth.magicLink.afterRequest` when it returns none, and that point is for a link that went out.
 
-Everything else is reported, because it does not depend on the account: a validation error, a rejection by a handler on `auth.magicLink.beforeRequest`, the plugin's own rate limits (they count unknown emails too), and a failure of the lookup itself.
+Everything else is an error of `RequestLink`, because it does not depend on the account: a validation error, a rejection by a handler on `auth.magicLink.beforeRequest`, the plugin's own rate limits (they count unknown emails too), and a failure of the lookup itself.
 
 The response time still differs: a known email pays for the token writes, and with `WaitForSend` for the mail sender. `docs/ongoing.md` has the entry.
 
@@ -137,6 +137,19 @@ Verification follows these rules:
 **Decision:** Core's points, which is what they were declared in core for. `SignInResult` moved from `emailpassword` to `core` so that `auth.signIn.after` hands every handler one type, and it gained `Method`. The request for a link is not a sign-in and has the plugin's own points.
 
 **Revisit if:** the differing `auth.signIn.before` payloads cause handler bugs. A `method` key on the email/password payload would let a handler tell them apart there too; today it is set only by this plugin.
+
+### A link that was not sent is a result
+
+**Context:** `RequestLink` returned `ErrNoAccount` for an unknown email, and an error for a failed send, which only a known email can have. `handleRequest` hid both. Another wrapper that returned the flow's error told a client which emails have an account.
+
+**Options considered:**
+
+- *A second method for wrappers that hides these outcomes.* `RequestLink` keeps its behavior. A wrapper is safe only when its author picks the right method.
+- *A result that says whether a link went out and why not, as the phone number plugin's `SendCode` returns.* A wrapper that passes the error on is safe. A caller in code that checks only the error takes an unsent link for a sent one.
+
+**Decision:** The second. A caller who forgets to check `Sent` misses that no message went out, which is less harmful than telling strangers who has an account. The phone number plugin already works this way.
+
+**Revisit if:** callers in code need the cause of a failed send. `LinkResult` could then carry it.
 
 ### The link is sent through the shared mailer
 

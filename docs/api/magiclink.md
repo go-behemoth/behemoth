@@ -137,6 +137,7 @@ result, err := plugin.RequestLink(ctx, magiclink.LinkRequest{
 	RedirectURL: "/dashboard",
 	Metadata:    behemoth.M{"locale": "fr"},
 })
+// result.Sent, result.Reason, result.ExpiresAt
 
 signIn, err := plugin.Verify(ctx, magiclink.VerifyRequest{Token: rawToken})
 // signIn.User, signIn.Session, signIn.RawToken, signIn.RedirectURL
@@ -144,7 +145,10 @@ signIn, err := plugin.Verify(ctx, magiclink.VerifyRequest{Token: rawToken})
 
 The flows behave as follows:
 
-- `RequestLink` reports what the route hides. It returns `magiclink.ErrNoAccount` for an unknown email (check with `errors.Is`), and the error of a failed issue or send.
+- `RequestLink` tells you in its result what the route hides. `result.Sent` is false when no link went out, and `result.Reason` says why: `magiclink.ReasonNoAccount`, `ReasonIssueFailed`, or `ReasonSendFailed`. Check `Sent`, because the error is `nil` in these cases.
+- `result.Sent` and `result.Reason` show whether an email has an account, so don't pass them to a client. From a route of your own, return the flow's errors and answer the same for every result.
+- The errors of `RequestLink` are the same for every email: a refused email or redirect URL, a rate limit, a hook's rejection, and a failed lookup of the user. The cause of a failed issue or send is logged, and handlers on `auth.magicLink.requestFailed` receive it.
+- By default `Sent` means that the message was queued. With `WaitForSend` it means that your sender accepted it.
 - `Verify` returns a validation error with the code `token_invalid_input` when the token is missing, before any hook runs.
 - `Verify` returns the raw session token and delivers nothing. From a route of your own, hand `signIn.SignInResult` to `httpapi.WriteSignIn`, which is what the plugin's route does.
 - Pass the context of the request being handled when there is one, so sessions record the client's address and handlers get the request.

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -148,8 +149,9 @@ func TestMagicLinkRequestAndVerify(t *testing.T) {
 	})
 	p := app.plugin
 
-	_, err := p.RequestLink(ctx, magiclink.LinkRequest{Email: "nobody@example.com"})
-	assert.ErrorIs(t, err, magiclink.ErrNoAccount, "the plugin does not sign users up")
+	none, err := p.RequestLink(ctx, magiclink.LinkRequest{Email: "nobody@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, &magiclink.LinkResult{Reason: magiclink.ReasonNoAccount}, none, "the plugin does not sign users up")
 	_, err = p.RequestLink(ctx, magiclink.LinkRequest{Email: "not an email"})
 	assert.True(t, errs.IsValidationError(err), "%v", err)
 	for _, redirect := range []string{"https://evil.example.com/", "//evil.example.com", "http://app.example.com/"} {
@@ -168,7 +170,7 @@ func TestMagicLinkRequestAndVerify(t *testing.T) {
 	assert.Equal(t, behemoth.M{"locale": "fr"}, first.Metadata, "passed to the sender as given")
 	assert.Equal(t, user.ID, first.User.ID)
 	assert.WithinDuration(t, time.Now().Add(magiclink.DefaultTTL), first.ExpiresAt, time.Minute)
-	assert.Equal(t, &magiclink.LinkResult{UserID: user.ID, Email: "ada@example.com", TokenID: sent.TokenID, ExpiresAt: first.ExpiresAt}, sent)
+	assert.Equal(t, &magiclink.LinkResult{Sent: true, UserID: user.ID, Email: "ada@example.com", TokenID: sent.TokenID, ExpiresAt: first.ExpiresAt}, sent)
 	link, err := url.Parse(first.URL)
 	require.NoError(t, err)
 	assert.Equal(t, "https://app.example.com/auth/magic", link.Scheme+"://"+link.Host+link.Path)
@@ -284,6 +286,106 @@ func TestMagicLinkRoutes(t *testing.T) {
 	w = call(t, app.ac, verify, `{"token":"`+link.Token+`"}`)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	assert.Contains(t, w.Body.String(), magiclink.ErrorCodeInvalidLink)
+}
+
+// RequestLink returns no error when a link did not go out, and gives the
+// reason in its result. The after point fires only for a link that went out.
+// The cause of a failure is logged once, and handlers on the failed point
+// receive it.
+func TestMagicLinkRequestReportsAnUnsentLinkInItsResult(t *testing.T) {
+	smtpDown, vetoed := errors.New("smtp down"), errs.NewForbidden("test handler", "vetoed", "no tokens today")
+	for name, tc := range map[string]struct {
+		email   string
+		sendErr error
+		veto    bool
+		reason  string
+		code    string
+		cause   error
+	}{
+		"no account":    {email: "nobody@example.com", reason: magiclink.ReasonNoAccount, code: "user_not_found"},
+		"no token":      {email: "ada@example.com", veto: true, reason: magiclink.ReasonIssueFailed, code: "issue_failed", cause: vetoed},
+		"a failed send": {email: "ada@example.com", sendErr: smtpDown, reason: magiclink.ReasonSendFailed, code: "send_failed", cause: smtpDown},
+		"a sent link":   {email: "ada@example.com"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var after int
+			var failed []core.FailureReason
+			app, _ := bootMagicLink(t, magiclink.Options{WaitForSend: true}, func(reg core.HookRegistry) error {
+				return errors.Join(
+					reg.OnBefore(hooks.HookTokenBeforeIssue, func(*core.HookContext, behemoth.M) (behemoth.M, error) {
+						if tc.veto {
+							return nil, vetoed
+						}
+						return nil, nil
+					}, nil),
+					reg.OnAfter(magiclink.HookRequestAfter, func(*core.HookContext, any) error { after++; return nil }, nil),
+					reg.OnFailed(magiclink.HookRequestFailed, func(_ *core.HookContext, reason core.FailureReason) error {
+						failed = append(failed, reason)
+						return nil
+					}, nil),
+				)
+			})
+			app.outbox.err = tc.sendErr
+
+			result, err := app.plugin.RequestLink(context.Background(), magiclink.LinkRequest{Email: tc.email})
+			require.NoError(t, err)
+			if tc.reason == "" {
+				assert.True(t, result.Sent)
+				assert.Empty(t, result.Reason)
+				assert.Equal(t, 1, after)
+				assert.Empty(t, failed)
+				return
+			}
+			assert.Equal(t, &magiclink.LinkResult{Reason: tc.reason}, result)
+			assert.Zero(t, after, "no link went out")
+			require.Len(t, failed, 1)
+			assert.Equal(t, tc.code, failed[0].Code)
+
+			logged := app.rec.Logger.At(slog.LevelError)
+			if tc.cause == nil {
+				assert.Empty(t, logged, "an unknown email is not a failure")
+				return
+			}
+			assert.ErrorIs(t, failed[0].Cause, tc.cause)
+			require.Len(t, logged, 1)
+			assert.Contains(t, fmt.Sprint(logged[0]), tc.cause.Error())
+		})
+	}
+}
+
+// A database failure during a link request does not show whether the email
+// has an account. Whichever call fails, the request returns an error for an
+// email with an account only if it also does for one without.
+func TestMagicLinkRequestHidesTheAccountDuringAnOutage(t *testing.T) {
+	ctx := context.Background()
+	app := bootFaultApp(t)
+	request := func(email string, n int) (failed bool, reason string, calls int) {
+		app.faults.failCall(n)
+		result, err := app.links.RequestLink(ctx, magiclink.LinkRequest{Email: email})
+		calls = app.faults.stop()
+		if err == nil {
+			require.NotNil(t, result)
+			assert.NotEqual(t, result.Sent, result.Reason != "", "a link went out, or a reason says why not")
+			reason = result.Reason
+		}
+		return err != nil, reason, calls
+	}
+	errored := 0
+	for n := 1; n <= 200; n++ {
+		known, reason, calls := request(app.signUp(t).Email, n)
+		unknown, _, _ := request(app.email(), n)
+		assert.NotEqual(t, magiclink.ReasonNoAccount, reason, "call %d fails: a failed lookup is not an unknown email", n)
+		assert.Equal(t, unknown, known, "call %d fails", n)
+		if known {
+			errored++
+		}
+		if calls < n {
+			require.Greater(t, n, 2, "the request reads the user and writes a token")
+			assert.NotZero(t, errored, "a failed lookup is an error")
+			return
+		}
+	}
+	t.Fatal("the request makes more than 200 database calls")
 }
 
 // Link requests are limited per email from any caller, and the limit

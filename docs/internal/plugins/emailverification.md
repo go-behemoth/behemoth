@@ -68,7 +68,7 @@ Both sends run in after-commit handlers. An error there is logged by the dispatc
 
 - **Step 5 does not wait.** `afterSend` means the message was queued, not delivered. A send that fails later is logged by the mailer.
 - **A handler can't change who the link goes to.** `SendRequest.FromMap` reads the redirect URL and the metadata back from the payload and ignores `email` once the request is in the flow.
-- **The route hides steps 2 to 5**, as the magic link route does: `ErrNoAccount`, `ErrAlreadyVerified`, and an `afterLookupError` all become the `200` of a sent link.
+- **The route hides steps 2 to 5**: `ErrNoAccount`, `ErrAlreadyVerified`, and an `afterLookupError` all become the `200` of a sent link.
 
 ## Verifying a link
 
