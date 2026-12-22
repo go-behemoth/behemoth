@@ -146,11 +146,9 @@ const ErrorCodeEmailTaken = "email_taken"
 // that end when an email change is undone.
 const SessionRevokedEmailChangeReverted = "email_change_reverted"
 
-// ErrEmailTaken is returned by RequestChange when another account has the
-// address asked for. The current address has been sent its notice by then,
-// and nothing goes to the new one. The route does not report it: it answers
-// the same whether or not the address is registered.
-var ErrEmailTaken = errors.New("emailverification: the new email belongs to another account")
+// ErrNoAccount is returned by RequestChange when the user the caller acts
+// for does not exist.
+var ErrNoAccount = errors.New("emailverification: no account matches")
 
 // ChangeRequest is the input of RequestChange.
 //
@@ -204,6 +202,14 @@ func (r *ChangeRequest) FromMap(data map[string]any) error {
 // ChangeResult is what RequestChange returns and what handlers on
 // auth.emailChange.afterRequest receive. It does not hold a token.
 type ChangeResult struct {
+	// Sent says whether the confirmation link was handed to the mail sender.
+	// When it is false, Reason says why (ReasonEmailTaken, ReasonIssueFailed
+	// or ReasonSendFailed) and the other fields are empty. The current
+	// address has been sent its notice either way. Don't pass Sent or Reason
+	// on to a client: they tell whether another account has the new address.
+	Sent   bool
+	Reason string
+
 	UserID    string
 	OldEmail  string
 	NewEmail  string
@@ -213,7 +219,7 @@ type ChangeResult struct {
 
 // AuditSubject implements [core.AuditSubject]: a change is about its user.
 func (r *ChangeResult) AuditSubject() (subjectType, subjectID string) {
-	if r == nil {
+	if r == nil || r.UserID == "" {
 		return "", ""
 	}
 	return models.UserTable, r.UserID
@@ -411,10 +417,23 @@ func (p *Plugin) changeOperation(ctx context.Context, op string) (*core.HookCont
 // A new request replaces the user's pending one. It fires
 // auth.emailChange.beforeRequest, .afterRequest and .requestFailed.
 //
-// It returns ErrNoAccount for an unknown user and ErrEmailTaken when the
-// address belongs to another account. An address of the wrong shape, the
-// address the account already has, and a redirect URL outside the trusted
-// origins are validation errors.
+// A nil error means that the notice went out, and not that the confirmation
+// did: check Sent in the result. When it is false, Reason is one of these:
+//
+//   - ReasonEmailTaken: the address belongs to another account, or is
+//     reserved for one.
+//   - ReasonIssueFailed: the confirmation token could not be issued.
+//   - ReasonSendFailed: the confirmation could not be queued.
+//
+// The cause of a failure is logged, and handlers on
+// auth.emailChange.requestFailed receive it.
+//
+// The errors do not depend on whether another account has the address, so a
+// route can return them to a client. They include ErrNoAccount for an
+// unknown user, and a notice that could not be sent. An address of the wrong
+// shape, the address the account already has, and a redirect URL outside the
+// trusted origins are validation errors. The result does depend on it, so a
+// route must answer the same for every result.
 //
 // The caller needs PermissionEmailChange, with a fresh session
 // (Access.RequireFreshUser): a stolen long-lived session is not enough to
@@ -439,9 +458,19 @@ func (p *Plugin) RequestChange(ctx context.Context, req ChangeRequest) (*ChangeR
 	hctx.Values[hooks.HookValueUserID] = userID
 	req.NewEmail = store.NormalizeEmail(req.NewEmail)
 	req.inFlow = true
-	return p.changeRequest(hctx, req)
+	result, err := p.changeRequest(hctx, req)
+	if notSent, ok := errors.AsType[*notSentError](err); ok {
+		if notSent.cause != nil {
+			// The result does not carry the cause, so this line reports it.
+			p.log.Error(ctx, "the confirmation of an email change was not sent", telemetry.ErrorFields(notSent.cause))
+		}
+		return &ChangeResult{Reason: notSent.reason}, nil
+	}
+	return result, err
 }
 
+// changeRequestBody returns a *notSentError for every outcome that depends
+// on whether another account has the new address.
 func (p *Plugin) changeRequestBody(hctx *core.HookContext, req ChangeRequest) (*ChangeResult, error) {
 	const op = "emailverification.RequestChange"
 	ac := hctx.Auth
@@ -465,13 +494,26 @@ func (p *Plugin) changeRequestBody(hctx *core.HookContext, req ChangeRequest) (*
 		return nil, errs.NewInvalidInputError(op, keyEmail, "this is already the account's email", nil)
 	}
 
-	failed := func(code string, cause error) error {
-		if failErr := ac.Dispatcher.Fail(hctx, HookChangeRequestFailed, core.FailureReason{
+	fail := func(code string, cause error) error {
+		return ac.Dispatcher.Fail(hctx, HookChangeRequestFailed, core.FailureReason{
 			Code: code, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
-		}); failErr != nil {
-			return failErr
+		})
+	}
+	// failed is for what goes wrong before the new address is looked up. It
+	// can go wrong for any address, so it is an error of the flow.
+	failed := func(code string, cause error) error {
+		if err := fail(code, cause); err != nil {
+			return err
 		}
 		return cause
+	}
+	// notSent is for an address that is taken, and for what can only go
+	// wrong for one that is free.
+	notSent := func(reason string, cause error) error {
+		if err := fail(reason, cause); err != nil {
+			return err
+		}
+		return &notSentError{reason: reason, cause: cause}
 	}
 	revoke := func(token *models.Token) {
 		if err := ac.TokenManager.Revoke(hctx.Ctx, token.ID); err != nil {
@@ -518,16 +560,19 @@ func (p *Plugin) changeRequestBody(hctx *core.HookContext, req ChangeRequest) (*
 	// taken does the same work as one for a free address up to here. The
 	// new address is not reserved: the confirm checks again, by writing it.
 	// An address reserved for another account, which changed away from it
-	// and can still take it back, is taken too.
-	if _, err := ac.Store.FindUserByEmail(hctx.Ctx, newEmail); err == nil {
-		return nil, failed("email_taken", ErrEmailTaken)
-	} else if !errs.IsNotFound(err) {
-		return nil, err
+	// and can still take it back, is taken too. Both lookups run for every
+	// address: if the second ran only for one that no user has, an error
+	// from it would tell that the address is free.
+	_, holderErr := ac.Store.FindUserByEmail(hctx.Ctx, newEmail)
+	if holderErr != nil && !errs.IsNotFound(holderErr) {
+		return nil, holderErr
 	}
-	if err := ac.Store.CheckReservedValue(hctx.Ctx, models.UserEmail, newEmail, user.ID); errs.IsDuplicateKey(err) {
-		return nil, failed("email_taken", ErrEmailTaken)
-	} else if err != nil {
-		return nil, err
+	reservedErr := ac.Store.CheckReservedValue(hctx.Ctx, models.UserEmail, newEmail, user.ID)
+	if reservedErr != nil && !errs.IsDuplicateKey(reservedErr) {
+		return nil, reservedErr
+	}
+	if holderErr == nil || reservedErr != nil {
+		return nil, notSent(ReasonEmailTaken, nil)
 	}
 
 	meta := behemoth.M{keyFrom: current, keyTo: newEmail}
@@ -536,7 +581,7 @@ func (p *Plugin) changeRequestBody(hctx *core.HookContext, req ChangeRequest) (*
 	}
 	token, rawToken, err := ac.TokenManager.Issue(hctx.Ctx, TokenKindEmailChange, user.ID, meta)
 	if err != nil {
-		return nil, failed("issue_failed", err)
+		return nil, notSent(ReasonIssueFailed, err)
 	}
 	// In the background, like a verification link: if it is lost, the user
 	// asks again. An error here means the message was not queued.
@@ -546,10 +591,10 @@ func (p *Plugin) changeRequestBody(hctx *core.HookContext, req ChangeRequest) (*
 	})
 	if err != nil {
 		revoke(token)
-		return nil, failed("send_failed", fmt.Errorf("emailverification: queue change link: %w", err))
+		return nil, notSent(ReasonSendFailed, fmt.Errorf("emailverification: queue change link: %w", err))
 	}
 
-	return &ChangeResult{UserID: user.ID, OldEmail: current, NewEmail: newEmail, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
+	return &ChangeResult{Sent: true, UserID: user.ID, OldEmail: current, NewEmail: newEmail, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
 }
 
 // errInvalidChangeLink is the one answer to every confirm or revert link
@@ -922,15 +967,15 @@ func (p *Plugin) restoreAddress(hctx *core.HookContext, token *models.Token, res
 }
 
 // handleChange decodes the request and calls RequestChange, which takes the
-// user from the caller and requires a fresh session. It answers a request
-// for an address that is taken like one that was sent its links, so a
-// signed-in user can't use it to learn which addresses have an account.
+// user from the caller and requires a fresh session. It answers every result
+// of the flow with the same 200, so a signed-in user can't use it to learn
+// which addresses have an account.
 func (p *Plugin) handleChange(rctx *httpapi.RequestContext) error {
 	var req ChangeRequest
 	if err := decode(rctx, "emailverification.RequestChange", &req); err != nil {
 		return err
 	}
-	if _, err := p.RequestChange(rctx.Ctx, req); err != nil && !errors.Is(err, ErrEmailTaken) {
+	if _, err := p.RequestChange(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})

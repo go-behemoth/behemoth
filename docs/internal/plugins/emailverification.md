@@ -51,7 +51,7 @@ The trigger follows these rules:
 
 ### After-commit sends are best effort
 
-Both sends run in after-commit handlers. An error there is logged by the dispatcher and the write stands. That is the wanted behaviour: a user should not fail to sign up because a link could not be issued. The send route is the user's way to ask again.
+Both sends run in after-commit handlers. A link that could not be issued or queued is logged by `sendVerification`, an error by the dispatcher, and the write stands. That is the wanted behaviour: a user should not fail to sign up because a link could not be issued. The send route is the user's way to ask again.
 
 ## Sending a link
 
@@ -60,15 +60,15 @@ Both sends run in after-commit handlers. An error there is logged by the dispatc
 | Step | What | On failure |
 | --- | --- | --- |
 | 1 | check the email's shape and the redirect URL (`core.TrustedRedirect`) | a validation error |
-| 2 | find the user by email, unless the request came with one | not found: `Fail` with `user_not_found`, return `ErrNoAccount` |
-| 3 | the user is verified already | return `ErrAlreadyVerified`; no point fires |
-| 4 | `RevokeAllForSubject(email_verification, user.ID)`, then `Issue` with `{email, redirect_url}` | `Fail` with `issue_failed` |
-| 5 | `ac.Mailer.SendAsync(ctx, MailMessage{Kind: MailEmailVerification, ...})` | the message was not queued: revoke the token, `Fail` with `send_failed` |
+| 2 | find the user by email, unless the request came with one | not found: `Fail` with `user_not_found`, return a `notSentError` with `ReasonNoAccount` |
+| 3 | the user is verified already | return a `notSentError` with `ReasonAlreadyVerified`; no point fires |
+| 4 | `RevokeAllForSubject(email_verification, user.ID)`, then `Issue` with `{email, redirect_url}` | `Fail` with `issue_failed`, return a `notSentError` with `ReasonIssueFailed` |
+| 5 | `ac.Mailer.SendAsync(ctx, MailMessage{Kind: MailEmailVerification, ...})` | the message was not queued: revoke the token, `Fail` with `send_failed`, return a `notSentError` with `ReasonSendFailed` |
 | 6 | return a `*SendResult`; `WithLifecycle` fires `.afterSend` | |
 
 - **Step 5 does not wait.** `afterSend` means the message was queued, not delivered. A send that fails later is logged by the mailer.
 - **A handler can't change who the link goes to.** `SendRequest.FromMap` reads the redirect URL and the metadata back from the payload and ignores `email` once the request is in the flow.
-- **The route hides steps 2 to 5**: `ErrNoAccount`, `ErrAlreadyVerified`, and an `afterLookupError` all become the `200` of a sent link.
+- **What depends on the account is in the result, not in an error.** `sendVerification` turns a `notSentError` into a `SendResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleSend` ignores the result, so it answers `200` either way. The reasoning is in [`magiclink.md`](magiclink.md), under *A link that was not sent is a result*.
 
 ## Verifying a link
 
@@ -159,12 +159,14 @@ No table or column holds the pending change. The two addresses travel in the tok
 | 2 | `RevokeAllForSubject(email_change, user)`: a new request replaces the pending one | `Fail` with `issue_failed` |
 | 3 | issue the revert token, and reserve the current address until the token expires (`Store.ReserveValue`) | revoke the token, `Fail` with `issue_failed` |
 | 4 | `Mailer.Send` the notice to the current address | revoke the token, `Fail` with `notice_failed` |
-| 5 | look for another user with the new address, and for a reservation of it for another user | found: `Fail` with `email_taken`, return `ErrEmailTaken` |
-| 6 | issue the change token and `Mailer.SendAsync` the confirmation to the new address | revoke the token, `Fail` with `send_failed` |
+| 5 | look for another user with the new address, and for a reservation of it for another user | found: `Fail` with `email_taken`, return a `notSentError` with `ReasonEmailTaken` |
+| 6 | issue the change token and `Mailer.SendAsync` the confirmation to the new address | `Fail` with `issue_failed`, or revoke the token and `Fail` with `send_failed`; return a `notSentError` with that reason |
 
 - **Nothing in `users` changes.**
 - **Revert tokens are never revoked when a new one is issued.** Each belongs to its request. Why is under *The older revert link wins*.
-- **Step 5 comes after the notice.** A request for a taken address then does the same work as one for a free address up to the last step, and the route answers both with the same `200`.
+- **Step 5 comes after the notice.** A request for a taken address then does the same work as one for a free address up to the last step.
+- **A failure before step 5 is an error, and one from step 5 on is a result.** The steps up to the notice fail the same for every address, so the caller hears that the change did not start. Step 6 only runs for a free address, so an error from it would tell a signed-in user that no account has the address. The user is not told about it either, and asks again when the message does not arrive.
+- **Step 5 makes both lookups for every address.** If the reservation were only looked up for an address no user has, a database error there would show that the address is free.
 - **The current address is reserved at the request, not at the confirm.** The account holds the address until the confirm, so there is no moment in which it is free and not reserved, and no transaction is needed around the confirm's write. A request that fails after step 3 leaves the reservation to expire: an earlier request's link may need the same address reserved. Why the address is reserved at all is under *The old address is reserved while its link works*.
 - **The new address is not reserved.** Step 5 is a courtesy check. The confirm finds out for real, from the unique constraint and the data handlers.
 

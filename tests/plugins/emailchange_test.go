@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,6 +16,7 @@ import (
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
@@ -63,8 +66,9 @@ func (app *verificationApp) mails(t *testing.T, n int) []core.MailMessage {
 // confirmation it sent, which are messages n-1 and n.
 func (app *verificationApp) requestChange(t *testing.T, userID, newEmail string, n int) (notice, confirm core.MailMessage) {
 	t.Helper()
-	_, err := app.plugin.RequestChange(actingFor(context.Background(), userID), emailverification.ChangeRequest{NewEmail: newEmail})
+	result, err := app.plugin.RequestChange(actingFor(context.Background(), userID), emailverification.ChangeRequest{NewEmail: newEmail})
 	require.NoError(t, err)
+	require.True(t, result.Sent, result.Reason)
 	msgs := app.mails(t, n)
 	return msgs[n-2], msgs[n-1]
 }
@@ -106,6 +110,7 @@ func TestEmailChangeConfirmAndRevert(t *testing.T) {
 		NewEmail: " Ada@New.example.com ", RedirectURL: "/settings", Metadata: behemoth.M{"locale": "fr"},
 	})
 	require.NoError(t, err)
+	assert.True(t, result.Sent)
 	assert.Equal(t, "ada@example.com", result.OldEmail)
 	assert.Equal(t, "ada@new.example.com", result.NewEmail)
 
@@ -309,8 +314,9 @@ func TestEmailChangeKeepsTheOldAddress(t *testing.T) {
 
 	_, err = app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "Ada@example.com", Password: "correct horse"})
 	assert.True(t, changeError(err, errs.CategoryConflict, emailpassword.ErrorCodeEmailTaken), "a sign-up with the old address: %v", err)
-	_, err = app.plugin.RequestChange(actingFor(ctx, other.ID), emailverification.ChangeRequest{NewEmail: "ada@example.com"})
-	assert.ErrorIs(t, err, emailverification.ErrEmailTaken, "another account's change to it")
+	taken, err := app.plugin.RequestChange(actingFor(ctx, other.ID), emailverification.ChangeRequest{NewEmail: "ada@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, &emailverification.ChangeResult{Reason: emailverification.ReasonEmailTaken}, taken, "another account's change to it")
 	_, err = app.ac.Store.UpdateUser(ctx, other.ID, behemoth.M{models.UserEmail: "ada@example.com"})
 	assert.True(t, changeError(err, errs.CategoryConflict, "email_taken"), "a direct write of it: %v", err)
 	assert.Equal(t, "grace@example.com", app.emailOf(t, other.ID))
@@ -382,8 +388,11 @@ func TestEmailChangeToAnAddressThatIsTaken(t *testing.T) {
 	user, _ := app.verifiedUser(t, "ada@example.com")
 	app.verifiedUser(t, "grace@example.com")
 
-	_, err := app.plugin.RequestChange(actingFor(ctx, user.ID), emailverification.ChangeRequest{NewEmail: "Grace@example.com"})
-	assert.ErrorIs(t, err, emailverification.ErrEmailTaken)
+	taken, err := app.plugin.RequestChange(actingFor(ctx, user.ID), emailverification.ChangeRequest{NewEmail: "Grace@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, &emailverification.ChangeResult{Reason: emailverification.ReasonEmailTaken}, taken)
+	assert.Empty(t, app.rec.Audit.OfType(string(emailverification.HookChangeRequestAfter)), "no confirmation went out")
+	assert.Empty(t, app.rec.Logger.At(slog.LevelError), "a taken address is not a failure")
 	msgs := app.mails(t, 1)
 	assert.Equal(t, core.MailEmailChangeNotice, msgs[0].Kind, "the account's own address is still told")
 	failed := app.rec.Audit.OfType(string(emailverification.HookChangeRequestFailed))
@@ -438,6 +447,52 @@ func TestEmailChangeNeedsItsNotice(t *testing.T) {
 	failed := app.rec.Audit.OfType(string(emailverification.HookChangeRequestFailed))
 	require.Len(t, failed, 1)
 	assert.Equal(t, "notice_failed", failed[0].Metadata["code"])
+}
+
+// Once the notice is out, a confirmation that can't be issued is a result
+// and not an error: it can only happen for an address that is free. Its
+// cause is logged, and the route answers as it does for a taken address.
+func TestEmailChangeReportsAnUnsentConfirmationInItsResult(t *testing.T) {
+	ctx := context.Background()
+	vetoed := errs.NewForbidden("test handler", "vetoed", "no changes today")
+	var failed []core.FailureReason
+	app := bootVerification(t, changeOptions(), func(cfg *engine.BootConfig) {
+		cfg.Hooks = func(reg core.HookRegistry) error {
+			return errors.Join(
+				reg.OnBefore(hooks.HookTokenBeforeIssue, func(_ *core.HookContext, payload behemoth.M) (behemoth.M, error) {
+					if fmt.Sprint(payload["kind"]) == string(emailverification.TokenKindEmailChange) {
+						return nil, vetoed
+					}
+					return nil, nil
+				}, nil),
+				reg.OnFailed(emailverification.HookChangeRequestFailed, func(_ *core.HookContext, reason core.FailureReason) error {
+					failed = append(failed, reason)
+					return nil
+				}, nil),
+			)
+		}
+	})
+	user, rawSession := app.verifiedUser(t, "ada@example.com")
+	app.verifiedUser(t, "grace@example.com")
+
+	result, err := app.plugin.RequestChange(actingFor(ctx, user.ID), emailverification.ChangeRequest{NewEmail: "ada@new.example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, &emailverification.ChangeResult{Reason: emailverification.ReasonIssueFailed}, result)
+	assert.Equal(t, core.MailEmailChangeNotice, app.mails(t, 1)[0].Kind)
+	require.Len(t, failed, 1)
+	assert.Equal(t, "issue_failed", failed[0].Code)
+	assert.ErrorIs(t, failed[0].Cause, vetoed)
+	logged := app.rec.Logger.At(slog.LevelError)
+	require.Len(t, logged, 1)
+	assert.Contains(t, fmt.Sprint(logged[0]), vetoed.Error())
+	assert.Empty(t, app.rec.Audit.OfType(string(emailverification.HookChangeRequestAfter)), "no confirmation went out")
+
+	change := app.mounted["/api/auth"+emailverification.PathChange]
+	free := callAs(t, app.ac, change, `{"email":"ada@new.example.com"}`, rawSession)
+	taken := callAs(t, app.ac, change, `{"email":"grace@example.com"}`, rawSession)
+	assert.Equal(t, http.StatusOK, free.Code)
+	assert.Equal(t, taken.Code, free.Code)
+	assert.Equal(t, taken.Body.String(), free.Body.String())
 }
 
 // callAs invokes a mounted route the way call does, with a session token.

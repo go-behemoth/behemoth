@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -13,6 +15,7 @@ import (
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
@@ -141,12 +144,17 @@ func TestEmailVerificationAfterSignUp(t *testing.T) {
 	assert.True(t, invalidVerificationLink(err), "an unknown token gets the same answer: %v", err)
 
 	// Asking again for a verified user sends nothing.
-	_, err = app.plugin.SendVerification(ctx, emailverification.SendRequest{UserID: user.ID})
-	assert.ErrorIs(t, err, emailverification.ErrAlreadyVerified)
-	_, err = app.plugin.SendVerification(ctx, emailverification.SendRequest{UserID: "no-such-user"})
-	assert.ErrorIs(t, err, emailverification.ErrNoAccount)
-	_, err = app.plugin.SendVerification(ctx, emailverification.SendRequest{Email: "nobody@example.com"})
-	assert.ErrorIs(t, err, emailverification.ErrNoAccount)
+	for reason, req := range map[string]emailverification.SendRequest{
+		emailverification.ReasonAlreadyVerified: {UserID: user.ID},
+		emailverification.ReasonNoAccount:       {UserID: "no-such-user"},
+	} {
+		sent, err := app.plugin.SendVerification(ctx, req)
+		require.NoError(t, err)
+		assert.Equal(t, &emailverification.SendResult{Reason: reason}, sent)
+	}
+	none, err := app.plugin.SendVerification(ctx, emailverification.SendRequest{Email: "nobody@example.com"})
+	require.NoError(t, err)
+	assert.Equal(t, &emailverification.SendResult{Reason: emailverification.ReasonNoAccount}, none)
 	assert.Equal(t, 1, app.outbox.count())
 
 	sent := app.rec.Audit.OfType(string(emailverification.HookSendAfter))
@@ -286,6 +294,47 @@ func TestEmailVerificationRequiredToSignIn(t *testing.T) {
 	assert.NotEmpty(t, result.RawToken)
 }
 
+// SendVerification returns no error when a token can't be issued, and gives
+// the reason in its result. The cause is logged once, also for the link of a
+// sign-up, which goes through. The after point does not fire.
+func TestEmailVerificationReportsAnUnsentLinkInItsResult(t *testing.T) {
+	ctx := context.Background()
+	vetoed := errs.NewForbidden("test handler", "vetoed", "no tokens today")
+	var failed []core.FailureReason
+	after := 0
+	app := bootVerification(t, emailverification.Options{}, func(cfg *engine.BootConfig) {
+		cfg.Hooks = func(reg core.HookRegistry) error {
+			return errors.Join(
+				reg.OnBefore(hooks.HookTokenBeforeIssue, func(*core.HookContext, behemoth.M) (behemoth.M, error) { return nil, vetoed }, nil),
+				reg.OnAfter(emailverification.HookSendAfter, func(*core.HookContext, any) error { after++; return nil }, nil),
+				reg.OnFailed(emailverification.HookSendFailed, func(_ *core.HookContext, reason core.FailureReason) error {
+					failed = append(failed, reason)
+					return nil
+				}, nil),
+			)
+		}
+	})
+
+	user, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse"})
+	require.NoError(t, err, "the sign-up does not depend on its link")
+	require.Len(t, app.rec.Logger.At(slog.LevelError), 1, "the link of the sign-up")
+
+	sent, err := app.plugin.SendVerification(ctx, emailverification.SendRequest{Email: user.Email})
+	require.NoError(t, err)
+	assert.Equal(t, &emailverification.SendResult{Reason: emailverification.ReasonIssueFailed}, sent)
+
+	logged := app.rec.Logger.At(slog.LevelError)
+	require.Len(t, logged, 2)
+	require.Len(t, failed, 2)
+	for i := range failed {
+		assert.Contains(t, fmt.Sprint(logged[i]), vetoed.Error())
+		assert.Equal(t, "issue_failed", failed[i].Code)
+		assert.ErrorIs(t, failed[i].Cause, vetoed)
+	}
+	assert.Zero(t, after, "no link went out")
+	assert.Zero(t, app.outbox.count())
+}
+
 // Links are limited per email from any caller, the automatic send included,
 // and the limit answers the same for an email without an account.
 func TestEmailVerificationSendsAreLimitedPerEmail(t *testing.T) {
@@ -293,15 +342,17 @@ func TestEmailVerificationSendsAreLimitedPerEmail(t *testing.T) {
 	app := bootVerification(t, emailverification.Options{SendLimit: core.Limit{Max: 2, Window: time.Minute}})
 	user, _ := app.signUp(t, "ada@example.com", 1) // the first of the two
 
-	_, err := app.plugin.SendVerification(ctx, emailverification.SendRequest{UserID: user.ID})
+	sent, err := app.plugin.SendVerification(ctx, emailverification.SendRequest{UserID: user.ID})
 	require.NoError(t, err)
+	assert.True(t, sent.Sent)
 	app.mail(t, 2)
 	_, err = app.plugin.SendVerification(ctx, emailverification.SendRequest{Email: "ADA@example.com"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryRateLimited), "the third link for the address: %v", err)
 
 	for i := 1; i <= 2; i++ {
-		_, err = app.plugin.SendVerification(ctx, emailverification.SendRequest{Email: "nobody@example.com"})
-		assert.ErrorIs(t, err, emailverification.ErrNoAccount, "request %d", i)
+		none, err := app.plugin.SendVerification(ctx, emailverification.SendRequest{Email: "nobody@example.com"})
+		require.NoError(t, err, "request %d", i)
+		assert.Equal(t, emailverification.ReasonNoAccount, none.Reason, "request %d", i)
 	}
 	_, err = app.plugin.SendVerification(ctx, emailverification.SendRequest{Email: "nobody@example.com"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryRateLimited), "an unknown email is counted too: %v", err)

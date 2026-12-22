@@ -120,13 +120,26 @@ const ErrorCodeInvalidLink = "invalid_verification_link"
 // Options.RequireVerified is set and the user's email is not verified.
 const ErrorCodeEmailNotVerified = "email_not_verified"
 
-// ErrNoAccount is returned by SendVerification when no user matches. The
-// route does not report it: it answers the same for every email.
-var ErrNoAccount = errors.New("emailverification: no account matches")
+// Reasons a SendResult or a ChangeResult gives for a link that was not sent.
+const (
+	ReasonNoAccount       = "no_account"       // SendVerification: no user matches
+	ReasonAlreadyVerified = "already_verified" // SendVerification: there is nothing to verify
+	ReasonEmailTaken      = "email_taken"      // RequestChange: another account has the new address
+	ReasonIssueFailed     = "issue_failed"     // the token could not be issued
+	ReasonSendFailed      = "send_failed"      // the message could not be queued
+)
 
-// ErrAlreadyVerified is returned by SendVerification for a user whose email
-// is verified. Nothing is sent, and the route does not report it either.
-var ErrAlreadyVerified = errors.New("emailverification: the email is already verified")
+// notSentError says that sendBody or changeRequestBody sent no link, and
+// why. SendVerification and RequestChange turn it into a result. It has to
+// be an error inside the flow: WithLifecycle fires the after point when the
+// body returns no error, and that point is for a link that went out.
+type notSentError struct {
+	reason string // one of the Reason constants
+	cause  error  // what failed; nil when nothing did
+}
+
+func (e *notSentError) Error() string { return "emailverification: link not sent: " + e.reason }
+func (e *notSentError) Unwrap() error { return e.cause }
 
 // SendRequest is the input of SendVerification. Set UserID or Email.
 //
@@ -219,6 +232,13 @@ func stringField(op string, data map[string]any, key string) (string, error) {
 // SendResult is what SendVerification returns and what handlers on
 // auth.emailVerification.afterSend receive. It does not hold the token.
 type SendResult struct {
+	// Sent says whether a link was handed to the mail sender. When it is
+	// false, Reason says why (the Reason constants) and the other fields are
+	// empty. Don't pass Sent or Reason on to a client that named the user by
+	// email: they tell whether the email has an account.
+	Sent   bool
+	Reason string
+
 	UserID    string
 	Email     string
 	TokenID   string
@@ -228,7 +248,7 @@ type SendResult struct {
 // AuditSubject implements [core.AuditSubject]: a verification is about the
 // user whose address it confirms.
 func (r *SendResult) AuditSubject() (subjectType, subjectID string) {
-	if r == nil {
+	if r == nil || r.UserID == "" {
 		return "", ""
 	}
 	return models.UserTable, r.UserID
@@ -577,15 +597,13 @@ func (p *Plugin) Register(reg core.HookRegistry) error {
 }
 
 // sendTo sends a link to user from one of the plugin's data hook handlers.
-// A user who needs none (no user, verified already) is not an error.
+// A user who needs none (no user, verified already) is not an error, and a
+// link that could not be sent is logged by sendVerification.
 func (p *Plugin) sendTo(ctx context.Context, user *models.User) error {
 	if user == nil || user.EmailVerified || user.Email == "" {
 		return nil
 	}
 	_, err := p.sendVerification(ctx, SendRequest{user: user}, false)
-	if errors.Is(err, ErrAlreadyVerified) {
-		return nil
-	}
 	return err
 }
 
@@ -653,16 +671,6 @@ func (p *Plugin) Routes() []httpapi.Route {
 	return routes
 }
 
-// afterLookupError marks a failure of a send that happened after the user
-// was found: the token could not be issued, or the message could not be
-// queued. It can only happen for an email that has an account, so the route
-// hides it like ErrNoAccount. A caller from code gets it, and the error it
-// wraps.
-type afterLookupError struct{ err error }
-
-func (e *afterLookupError) Error() string { return e.err.Error() }
-func (e *afterLookupError) Unwrap() error { return e.err }
-
 // SendVerification sends a verification link to the user req names, by
 // UserID or by Email. It replaces the user's earlier links. The message is
 // handed to the mail sender in the background (Mailer.SendAsync), so the
@@ -670,14 +678,27 @@ func (e *afterLookupError) Unwrap() error { return e.err }
 // mailer, and the user asks again. It fires
 // auth.emailVerification.beforeSend, .afterSend and .sendFailed.
 //
-// It returns ErrNoAccount when no user matches and ErrAlreadyVerified when
-// there is nothing to verify; neither sends anything. A redirect URL
-// outside the trusted origins is a validation error.
+// A nil error does not mean that a link went out: check Sent in the result.
+// When it is false, Reason is one of these:
 //
-// The plugin calls it itself for a new user and after a change of address.
-// It is also the flow behind POST /email/send-verification, which unlike
-// this method reports neither sentinel. The plugin must have been
-// initialized by Boot.
+//   - ReasonNoAccount: no user matches.
+//   - ReasonAlreadyVerified: there is nothing to verify.
+//   - ReasonIssueFailed: the token could not be issued.
+//   - ReasonSendFailed: the message could not be queued.
+//
+// The cause of a failure is logged, and handlers on
+// auth.emailVerification.sendFailed receive it.
+//
+// The errors do not depend on whether the email has an account, so a route
+// can return them to a client. They are a validation error for an email of
+// the wrong shape or a redirect URL outside the trusted origins, a
+// rate-limit error, a hook's rejection, and a failed lookup of the user. The
+// result does depend on it, so a route must answer the same for every
+// result.
+//
+// The plugin runs the same flow itself for a new user and after a change of
+// address. It is also the flow behind POST /email/send-verification. The
+// plugin must have been initialized by Boot.
 func (p *Plugin) SendVerification(ctx context.Context, req SendRequest) (*SendResult, error) {
 	return p.sendVerification(ctx, req, true)
 }
@@ -700,7 +721,7 @@ func (p *Plugin) sendVerification(ctx context.Context, req SendRequest, requeste
 		req.user, err = p.authContext.Store.FindUserByID(ctx, req.UserID)
 		if err != nil {
 			if errs.IsNotFound(err) {
-				return nil, ErrNoAccount
+				return &SendResult{Reason: ReasonNoAccount}, nil
 			}
 			return nil, err
 		}
@@ -711,9 +732,19 @@ func (p *Plugin) sendVerification(ctx context.Context, req SendRequest, requeste
 	req.Email = store.NormalizeEmail(req.Email)
 	publishEmail(hctx, req.Email)
 	req.inFlow = true
-	return p.send(hctx, req)
+	result, err := p.send(hctx, req)
+	if notSent, ok := errors.AsType[*notSentError](err); ok {
+		if notSent.cause != nil {
+			// The result does not carry the cause, so this line reports it.
+			p.log.Error(ctx, "verification link was not sent", telemetry.ErrorFields(notSent.cause))
+		}
+		return &SendResult{Reason: notSent.reason}, nil
+	}
+	return result, err
 }
 
+// sendBody returns a *notSentError for every outcome that depends on
+// whether the email has an account.
 func (p *Plugin) sendBody(hctx *core.HookContext, req SendRequest) (*SendResult, error) {
 	const op = "emailverification.SendVerification"
 	ac := hctx.Auth
@@ -740,30 +771,30 @@ func (p *Plugin) sendBody(hctx *core.HookContext, req SendRequest) (*SendResult,
 			}); failErr != nil {
 				return nil, failErr
 			}
-			return nil, ErrNoAccount
+			return nil, &notSentError{reason: ReasonNoAccount}
 		}
 		user = found
 	}
 	// Sending to a verified user does nothing, which is what makes a
 	// repeated request harmless.
 	if user.EmailVerified {
-		return nil, ErrAlreadyVerified
+		return nil, &notSentError{reason: ReasonAlreadyVerified}
 	}
 
-	failed := func(code string, cause error) error {
+	failed := func(reason string, cause error) error {
 		if failErr := ac.Dispatcher.Fail(hctx, HookSendFailed, core.FailureReason{
-			Code: code, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
+			Code: reason, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
 		}); failErr != nil {
 			return failErr
 		}
-		return &afterLookupError{err: cause}
+		return &notSentError{reason: reason, cause: cause}
 	}
 
 	// One live link per user. The subject is the user's id, so
 	// Store.DeleteUser removes the links with the user. The address the
 	// link was sent to is kept next to it and checked at verify.
 	if err := ac.TokenManager.RevokeAllForSubject(hctx.Ctx, core.TokenKindEmailVerification, user.ID); err != nil {
-		return nil, failed("issue_failed", err)
+		return nil, failed(ReasonIssueFailed, err)
 	}
 	meta := behemoth.M{keyEmail: email}
 	if req.RedirectURL != "" {
@@ -771,7 +802,7 @@ func (p *Plugin) sendBody(hctx *core.HookContext, req SendRequest) (*SendResult,
 	}
 	token, rawToken, err := ac.TokenManager.Issue(hctx.Ctx, core.TokenKindEmailVerification, user.ID, meta)
 	if err != nil {
-		return nil, failed("issue_failed", err)
+		return nil, failed(ReasonIssueFailed, err)
 	}
 
 	// In the background: the request, often a sign-up, does not wait for
@@ -784,10 +815,10 @@ func (p *Plugin) sendBody(hctx *core.HookContext, req SendRequest) (*SendResult,
 		if revokeErr := ac.TokenManager.Revoke(hctx.Ctx, token.ID); revokeErr != nil {
 			p.log.Warn(hctx.Ctx, "the link that could not be queued was not revoked", telemetry.ErrorFields(revokeErr))
 		}
-		return nil, failed("send_failed", fmt.Errorf("emailverification: queue link: %w", err))
+		return nil, failed(ReasonSendFailed, fmt.Errorf("emailverification: queue link: %w", err))
 	}
 
-	return &SendResult{UserID: user.ID, Email: email, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
+	return &SendResult{Sent: true, UserID: user.ID, Email: email, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
 }
 
 // errInvalidLink is Verify's one answer to every link it refuses. It is
@@ -928,24 +959,15 @@ func decode(rctx *httpapi.RequestContext, op string, in interface{ FromMap(map[s
 	return in.FromMap(body)
 }
 
-// handleSend answers every well-formed request the same: an unknown email,
-// an email that is verified already, and a link that could not be issued or
-// queued are all a 200, so the response does not tell which addresses have
-// an account. A validation error and a rate limit are reported, since they
-// do not depend on the account.
+// handleSend answers every result of the flow with the same 200, so a client
+// can't tell whether a link went out. The flow's errors do not depend on
+// whether the email has an account, so they are returned.
 func (p *Plugin) handleSend(rctx *httpapi.RequestContext) error {
 	var req SendRequest
 	if err := decode(rctx, "emailverification.SendVerification", &req); err != nil {
 		return err
 	}
-
-	_, err := p.SendVerification(rctx.Ctx, req)
-	if hidden, ok := errors.AsType[*afterLookupError](err); ok {
-		// Nothing tells the client, so this line is the only report.
-		p.log.Error(rctx.Ctx, "verification link was not sent", telemetry.ErrorFields(hidden.err))
-		err = nil
-	}
-	if err != nil && !errors.Is(err, ErrNoAccount) && !errors.Is(err, ErrAlreadyVerified) {
+	if _, err := p.SendVerification(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})
