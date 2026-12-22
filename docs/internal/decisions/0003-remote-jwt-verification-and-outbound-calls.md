@@ -128,7 +128,7 @@ One constructor meets driver 4, without a wrapper type. The client is a plain `*
 ## Revisit when
 
 - Keys have to come over another protocol, such as gRPC. Write a source for it in a module of its own.
-- URLs come from a configuration file, as in the standalone service. Build the address guard.
+- URLs come from a configuration file, as in the standalone service. Build the address guard. The standalone service came without one on 2026-12-22: [`../http/outbound.md`](../http/outbound.md) (*No address guard for the URLs of a configuration file*) has the reasoning.
 - A caller needs retries. Give that caller a policy of its own, rather than the shared client.
 
 ## References

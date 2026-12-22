@@ -157,6 +157,50 @@ An override that isn't valid YAML is reported without its value, and without the
 
 ## Design decisions
 
+### The file is YAML, in one document
+
+**Context:** The file needs a format that people write by hand and that a platform's own files can hold.
+
+**Options considered:**
+
+- *YAML alone.* Kubernetes and Compose files are YAML, it has comments, and YAML reads JSON as well.
+- *YAML and TOML.* TOML would decode into the same map, and then into the same structs, so both formats would have the same keys. It costs a dependency, and a second version of each example and test file.
+- *JSON alone.* No comments, and every key in quotes.
+
+**Decision:** YAML alone, chosen by the user in step 4 of the standalone service. A JSON file works as it is. TOML can be added later without breaking a file. The loader refuses a second document, which the YAML library would skip without an error: a file that holds two would otherwise run on the first alone. A key repeated in one map is an error of the library already.
+
+**Revisit if:** somebody asks for TOML.
+
+### The names are `service` and `behemothd`
+
+**Context:** The module and the program need names. `behemoth` is the name of the command line of `cmd/behemoth`, which a developer runs for migrations.
+
+**Decision:** the module `github.com/go-behemoth/behemoth/service` and the program `behemothd`, chosen by the user. A developer can have both programs on one machine, and the `d` says that this one is the one that serves.
+
+### `-config` reads `/etc/behemoth/config.yaml` by default
+
+**Context:** Every command but `secret generate` reads the file. A container runs a command without a flag unless its spec adds one.
+
+**Options considered:**
+
+- *No default.* A Job or a Deployment that leaves the flag out would fail with an error about the flag.
+- *`config.yaml` in the working directory.* The path would depend on the base image in a container, and on where the command runs in a terminal.
+- *A path under `/etc`, as other daemons use.* The examples mount the file there, and a command needs no flag.
+
+**Decision:** `/etc/behemoth/config.yaml`. The Compose and Kubernetes examples and `tests/image` mount the file at that path.
+
+### The image has PostgreSQL and MySQL
+
+**Context:** `behemothd` can open the databases that have an opener (`storage/database`). Step 3d built two.
+
+**Decision:** PostgreSQL through pgx, and MySQL through go-sql-driver, chosen by the user. Both drivers are pure Go, so the image stays a static binary built with `CGO_ENABLED=0`. pgx masks the password in its errors, while lib/pq quotes a URL that it can't parse, password included, as step 3d found. There is no key-value storage until step 3e of the standalone service in `docs/plans.md`, so sessions and rate-limit counters are in the database. A database without an opener, such as SQLite or SQL Server, needs an opener and a custom build: see *The openers are an argument of `Main`*.
+
+### No address guard on the file's URLs
+
+**Context:** ADR-0003 named URLs from a configuration file as the time to build a guard that refuses private addresses, and the service reads its `mail`, `sms`, OAuth, and key set URLs from its file.
+
+**Decision:** no guard. The person who writes the file runs the service, and a receiver of the `mail` posts is often at a private address in the same cluster. [`../http/outbound.md`](../http/outbound.md) has the options and the reasoning, under *No address guard for the URLs of a configuration file*.
+
 ### The sections are the library's own structs
 
 **Context:** The library's settings structs have `config` tags, so they decode from a file as they are.

@@ -48,7 +48,7 @@ Non-goals:
 
 `CheckURL` refuses a URL that is not absolute, carries credentials or a fragment, or is not `https`, except `http` on a loopback address for development. The OAuth plugin applies it to an issuer and to the endpoints of a discovery document, `keysource.NewJWKSet` to a key set's URL, and `webhook.NewPoster` to the URL it posts to. Over plain `http`, an attacker on the path could read a client secret, or serve keys of their own and sign tokens with them.
 
-The client does not apply it to every call. A call to a service on the same network, such as a hook callout, may be plain `http`. The address guard, when it is built, is the rule for every call to a URL from a configuration file.
+The client does not apply it to every call. A call to a service on the same network, such as a hook callout, may be plain `http`. No rule refuses an address because it is private: see *No address guard for the URLs of a configuration file*.
 
 ### The span
 
@@ -114,10 +114,23 @@ These invariants hold:
 
 **Revisit if:** a caller treats a `3xx` as success by mistake.
 
+### No address guard for the URLs of a configuration file
+
+**Context:** An address guard would refuse private, loopback, and link-local addresses, against server-side request forgery: a request that Behemoth sends, inside the network, to an address that somebody else chose. ADR-0003 names URLs from a configuration file as the time to build one, and the standalone service reads them from its file: the `mail` and `sms` URLs, an OAuth issuer, and the URL of a key set.
+
+**Options considered:**
+
+- *A guard on every URL of the file.* The receiver of the `mail` posts is often a service in the same cluster, at a private address. Each such deployment would need a key to turn the guard off.
+- *A guard that the file turns on.* A key that protects against the file's own author.
+- *No guard.* The person who writes the file runs the service, and can already point it anywhere: the database's address is in the same file.
+
+**Decision:** no guard, in the library or in the service. `CheckURL` still asks for `https` where a credential or a key travels. The endpoints of an OpenID Connect discovery document come from the issuer and not from the file, but an issuer that the file trusts can already sign in any user with its ID tokens, so an endpoint that it points inside the network adds little.
+
+**Revisit if:** a URL comes from somebody other than the operator, such as a user's own webhook, or a tenant's issuer in a service that hosts several tenants.
+
 ## Deferred
 
 These parts are deferred:
 
-- **An address guard.** It would refuse private, loopback, and link-local addresses, for URLs that come from a configuration file. It comes with the standalone service (ADR-0003). Today the URLs come from the application's code, and `CheckURL` asks for `https`, or `http` on a loopback address for development, where a credential or a key is involved.
-- **A proxy URL and a CA bundle as plain values next to `Transport`.** Today they need a `Transport`. Tracked in `docs/ongoing.md` under "Outside the plugins, an application configures behemoth with Go values only".
+- **A proxy URL and a CA bundle as plain values next to `Transport`.** Today they need a `Transport`. Tracked in `docs/ongoing.md` under "A proxy and certificate authorities of their own need a Go transport".
 - **Metrics for outbound calls.** The span carries the timing and the status. No counter or histogram counts the calls yet.

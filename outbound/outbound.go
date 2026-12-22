@@ -70,9 +70,10 @@ type Options struct {
 	// Go's own client does. Only code can set it.
 	Transport http.RoundTripper `config:"-"`
 
-	// Not built: an address guard that refuses private, loopback, and
-	// link-local addresses, for URLs that come from a configuration file;
-	// and a proxy URL and a CA bundle as plain values next to Transport.
+	// Not built: a proxy URL and a CA bundle as plain values next to
+	// Transport. No option refuses private addresses either: the URLs come
+	// from the application or from the file of the person who runs the
+	// service. docs/internal/http/outbound.md has the reasoning.
 }
 
 // Validate reports an option that can't work: a negative timeout.

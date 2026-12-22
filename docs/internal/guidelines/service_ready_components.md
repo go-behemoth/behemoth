@@ -173,7 +173,8 @@ The framework and storage adapters are modules of their own, and the root `go.mo
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
 - `emailpassword.Options.ValidatePassword` and `ValidateEmail` are functions, and their common uses have no data form yet. "A configuration file can't turn on a breached-password check" and "A configuration file can't limit sign-up to some email domains".
-- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions. `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "Outside the plugins, an application configures behemoth with Go values only".
+- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions, so a file can't carry them. The service has no tables but the plugins', and hook handlers over the network are step 5 of the standalone service in `docs/plans.md` (noted here, with no entry).
+- `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "A proxy and certificate authorities of their own need a Go transport".
 - The mail and SMS queues are in memory and do not retry. `Instance.Close` sends what is queued at shutdown, but the messages queued in a replica that is killed are lost. "The background mail queue is in memory and does not retry".
 
 ## Design decisions
