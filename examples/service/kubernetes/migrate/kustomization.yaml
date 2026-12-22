@@ -1,0 +1,11 @@
+# The migration Job: it applies what the file's plugins need, and exits.
+# Apply it before the service, and wait until it has completed. A Job can't
+# be changed once it exists, so delete the one of the last rollout first.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - job.yaml
+
+components:
+  - ../shared

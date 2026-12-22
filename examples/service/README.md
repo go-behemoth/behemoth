@@ -1,6 +1,6 @@
 # Service example
 
-This example runs `behemothd`, Behemoth's standalone service, from its image, with PostgreSQL under Docker Compose. It has no Go code: `config.yaml` sets the service up, and the secrets are files in `secrets/`. [The service](../../docs/api/service.md) describes the file and the commands.
+This example runs `behemothd`, Behemoth's standalone service, from its image: with PostgreSQL under Docker Compose, and on Kubernetes. It has no Go code: a configuration file sets the service up, and the secrets are files. [The service](../../docs/api/service.md) describes the file and the commands.
 
 ## What is in the example
 
@@ -8,6 +8,7 @@ This example runs `behemothd`, Behemoth's standalone service, from its image, wi
 | --- | --- |
 | `config.yaml` | The configuration file: email and password sign-in on PostgreSQL. |
 | `compose.yaml` | PostgreSQL, the migration, and the service. The image is built from `service/Dockerfile`. |
+| `kubernetes/` | The manifests for Kubernetes, for `kubectl apply -k`. |
 
 ## Run it with Docker Compose
 
@@ -80,3 +81,58 @@ docker compose up -d --force-recreate migrate serve
 `migrate` applies what the new plugins need, and Compose then replaces the service. Without `--force-recreate`, Compose runs the job again and leaves the service running with the old file, since the file's content isn't part of the service's definition. A change that could lose data, such as a column that a removed plugin leaves behind, stops the migration with a question: [Answer a question](../../docs/api/service.md#answer-a-question) says how to answer it.
 
 `config.yaml` sets `router.carrier.cookie_insecure`, since a browser drops a `Secure` cookie on `http://localhost`. Behind TLS, set `base_url` to the https address and remove the key.
+
+## Run it on Kubernetes
+
+The manifests in `kubernetes/` have no database. They read the connection string of yours from a Secret.
+
+| Folder | Holds |
+| --- | --- |
+| `kubernetes/` | The Deployment, with two replicas and the probes, and its Service on port 80. |
+| `kubernetes/migrate/` | The migration Job, which runs `behemothd migrate -confirm`. |
+| `kubernetes/migrate-review/` | The same Job without `-confirm`. It prints the next migration and its SQL, and changes nothing. |
+| `kubernetes/shared/` | The configuration file, `config.yaml`, which becomes a ConfigMap, and the name of the image. |
+
+1. Push the image to your registry, and name it under `images` in `kubernetes/shared/kustomization.yaml`. A local cluster can take the local build instead, such as with `kind load docker-image behemothd:local`.
+
+2. Set `router.base_url` in `kubernetes/shared/config.yaml` to the address that your Ingress or Gateway serves. Behind one, also set `router.trusted_proxies` to the addresses of its pods, so that the rate limits count each client apart and not every request as the proxy's.
+
+3. Create the two Secrets, the master secret and the connection string:
+
+   ```bash
+   (umask 077
+    docker run --rm behemothd secret generate > 1
+    echo 'postgres://user:password@your-database:5432/behemoth' > dsn)
+   kubectl create secret generic behemothd-secrets --from-file=1 --from-literal=current=1
+   kubectl create secret generic behemothd-database --from-file=dsn
+   rm 1 dsn
+   ```
+
+   The pods mount them with `defaultMode: 0440` and `fsGroup: 65532`, so the service can read them and other users can't. [Mount a Secret on Kubernetes](../../docs/api/secrets.md#mount-a-secret-on-kubernetes) explains both, and how to rotate the master secret.
+
+4. Read the migration before you apply it:
+
+   ```bash
+   kubectl apply -k kubernetes/migrate-review
+   kubectl wait --for=condition=complete job/behemothd-migrate-review --timeout=5m
+   kubectl logs job/behemothd-migrate-review
+   kubectl delete -k kubernetes/migrate-review
+   ```
+
+5. Apply the migration, then the service:
+
+   ```bash
+   kubectl delete job behemothd-migrate --ignore-not-found
+   kubectl apply -k kubernetes/migrate
+   kubectl wait --for=condition=complete job/behemothd-migrate --timeout=5m
+   kubectl apply -k kubernetes
+   kubectl rollout status deployment/behemothd
+   ```
+
+   The service refuses to start on a database that lacks a table it needs, so the Job runs first. Kubernetes can't change a Job that exists, so the first command deletes the one of the last rollout.
+
+Run steps 4 and 5 again for each rollout: a new image, or an edit of `kubernetes/shared/config.yaml`. The ConfigMap's name ends in a hash of the file, so an edit gives the Deployment a new name to mount, and `kubectl apply` rolls the pods. The service reads its file only when it starts.
+
+On `SIGTERM`, a pod keeps serving for the `shutdown_delay` of its file, five seconds, while Kubernetes stops sending it requests, and then stops within `shutdown_timeout`. `terminationGracePeriodSeconds` is 20, above the two together.
+
+`scripts/kubernetes_example.sh`, at the root of the repository, runs these steps in a kind cluster with PostgreSQL, and checks that the service serves. CI runs it.

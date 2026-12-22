@@ -1,0 +1,19 @@
+# The migration Job of migrate/ without -confirm, as behemothd-migrate-review:
+# it prints the next migration and its SQL, and changes nothing. Read its log
+# before the Job of migrate/ applies the migration, then delete it with
+# "kubectl delete -k".
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - ../migrate
+
+nameSuffix: -review
+
+patches:
+  - target:
+      kind: Job
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/args
+        value: ["migrate"]

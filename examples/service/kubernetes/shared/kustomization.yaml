@@ -1,0 +1,22 @@
+# What the service and the migration Job share: the configuration file and
+# the image. Both kustomizations include this component, so both name the same
+# ConfigMap.
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# The ConfigMap's name ends in a hash of config.yaml, such as
+# behemothd-config-7h2m9k4b5t. An edit of the file gives a new name, which
+# changes the Deployment's pod template, so kubectl apply rolls the pods: the
+# service reads its file only when it starts.
+configMapGenerator:
+  - name: behemothd-config
+    files:
+      - config.yaml
+
+# The image that service/Dockerfile builds. It isn't published: build it, push
+# it to your registry, and name it here with newName and newTag. A local
+# cluster can take the local build instead, such as with
+# "kind load docker-image behemothd:local".
+images:
+  - name: behemothd
+    newTag: local

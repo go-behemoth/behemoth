@@ -25,7 +25,7 @@ The code lives in:
 - `service/Dockerfile`: the image, built from the repository root, with `Dockerfile.dockerignore` next to it
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose. The example for Kubernetes and the example of a custom build are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. The example and the example of a custom build are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -422,6 +422,31 @@ An override that isn't valid YAML is reported without its value, and without the
 **Decision:** `user:`. The names aren't `UID` and `GID`: bash holds `UID` as a read-only variable, so a CI step couldn't set it. A missing `.env` stops Compose with a message that points to the README.
 
 The service reads its file at the start, and Compose recreates a container only when its definition changes. The README restarts the service after an edit of `config.yaml` with `up -d --force-recreate migrate serve`, which runs the migration first. A plain `up -d` runs the job again and leaves the service on the old file.
+
+### The Kubernetes example runs the migration as a Job before the rollout
+
+**Context:** `serve` refuses to start on a database that lacks a declared table. The migration has to run once for each rollout, before the new pods start, and its SQL is worth reading first.
+
+**Options considered:**
+
+- *A Job, applied and waited for before the Deployment.* A dry run of the same Job prints the SQL. A pod that starts before the Job is done exits, and restarts until it is.
+- *An init container that runs `migrate -confirm` in each pod.* Each rollout migrates by itself, and the lock of the migration makes the other pods wait. Nobody reads the SQL first, and an open question blocks every new pod.
+
+**Decision:** the Job, chosen by the user on 2026-12-22.
+
+- The layout is three kustomizations and a component. `kubernetes/` holds the Deployment and the Service, `migrate/` the Job, and `migrate-review/` the Job without `-confirm`, under the suffix `-review`. `shared/` is the component that they include: the ConfigMap and the image. Both kustomizations then name the same ConfigMap. The review can't be a folder inside `migrate/`, since kustomize refuses a kustomization that includes its own parent.
+- A Job can't change once it exists, and applying the same Job again runs nothing. The README deletes the one of the last rollout before it applies the next.
+- `configMapGenerator` ends the ConfigMap's name in a hash of the file, chosen by the user on 2026-12-22. An edit changes the pod template, so `kubectl apply` rolls the pods. With a plain ConfigMap, the pods would keep the old file until a `kubectl rollout restart`.
+- The pods run as 65532 with `fsGroup: 65532`, and mount the Secrets with `defaultMode: 0440`, whole and without `subPath`, so that a new version of the master secret reaches them. The root filesystem is read-only, the capabilities are dropped, and the service account's token isn't mounted.
+- The file sets `shutdown_delay: 5s`, for the time Kubernetes takes to stop sending requests to a stopping pod. `terminationGracePeriodSeconds` is 20, above the delay and `shutdown_timeout` together.
+- The memory limit, 512 MiB, sizes the password hashes and `GOMEMLIMIT` through `fitMemory`. There is no CPU limit.
+- The example has no database and no Ingress. `scripts/kubernetes_example.sh` starts PostgreSQL in its kind cluster.
+
+### kind runs the Kubernetes example in the job that builds the image
+
+**Context:** The manifests' usual mistakes show only when they run: a Secret's mode, `fsGroup`, a probe's path, a read-only filesystem. A schema check wouldn't see them.
+
+**Decision:** `scripts/kubernetes_example.sh` runs the README's steps in a kind cluster, chosen by the user on 2026-12-22, and checks the result: the review prints SQL, no pod of the service restarts, the probes, a sign-up and a sign-in through a port-forward, and a deleted pod whose log ends with `stopped`. CI runs it in the job `test-image`, after the image is built, and not in a job of its own that would build the image again. The script reads a kubeconfig of its own, so a local run never changes the current context or touches another cluster. GitHub's Ubuntu images have kind and kubectl.
 
 ### The openers are an argument of `Main`
 

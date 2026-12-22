@@ -1,0 +1,92 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: behemothd
+  labels:
+    app.kubernetes.io/name: behemothd
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: behemothd
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: behemothd
+    spec:
+      # Longer than the server section's shutdown_delay and shutdown_timeout
+      # together, 5 and 8 seconds. Kubernetes kills the pod after it.
+      terminationGracePeriodSeconds: 20
+      # The service doesn't call the Kubernetes API.
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        # The files of the Secrets belong to root. fsGroup gives them this
+        # group, so that the service can read them with defaultMode 0440.
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: behemothd
+          image: behemothd
+          args: ["serve"]
+          ports:
+            - name: http
+              containerPort: 8080
+          # /readyz answers 503 while the service can't read its database, and
+          # from the start of a stop. It gives up after 800 ms, within the
+          # probe's timeout of one second.
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            periodSeconds: 5
+          # /healthz answers whenever the process serves.
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            periodSeconds: 10
+          # The service sizes the password hashes and Go's memory limit to the
+          # memory limit: at most half of it for the hashes that run at once.
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: config
+              mountPath: /etc/behemoth
+              readOnly: true
+            - name: secrets
+              mountPath: /run/secrets/behemoth
+              readOnly: true
+            - name: database
+              mountPath: /run/secrets/database
+              readOnly: true
+      # Each volume is mounted whole, without subPath: Kubernetes updates the
+      # files of a mounted Secret, such as after a new version of the master
+      # secret, and not those of a subPath.
+      volumes:
+        - name: config
+          configMap:
+            name: behemothd-config
+        - name: secrets
+          secret:
+            secretName: behemothd-secrets
+            # Kubernetes gives a Secret's files 0644 by default, which the
+            # service refuses: other users could read them. YAML reads 0440 as
+            # octal.
+            defaultMode: 0440
+        - name: database
+          secret:
+            secretName: behemothd-database
+            defaultMode: 0440

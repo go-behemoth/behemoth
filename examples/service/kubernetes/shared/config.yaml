@@ -1,0 +1,25 @@
+# The configuration file of the service on Kubernetes: email and password
+# sign-in on PostgreSQL. docs/api/service.md describes every section.
+version: 1
+
+# The master secret, from the Secret behemothd-secrets: one key for each
+# version, and the key current.
+secrets:
+  dir: /run/secrets/behemoth
+
+# The connection string, from the key dsn of the Secret behemothd-database.
+database:
+  adapter: postgres
+  dsn:
+    file: /run/secrets/database/dsn
+
+router:
+  base_url: https://auth.example.com
+
+server:
+  # After SIGTERM, Kubernetes takes a few seconds to stop sending requests to
+  # the pod. The service keeps serving for that long, and only then stops.
+  shutdown_delay: 5s
+
+plugins:
+  emailpassword:

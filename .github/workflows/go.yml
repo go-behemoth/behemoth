@@ -18,7 +18,8 @@
 #   test-image        builds the image of behemothd from service/Dockerfile,
 #                     and runs tests/image, which starts it next to
 #                     PostgreSQL and MySQL as a platform would. It also
-#                     checks the Compose file of examples/service.
+#                     checks the Compose file of examples/service, and runs
+#                     its Kubernetes example in a kind cluster.
 #   coverage          merges the coverage profiles of the test jobs that ran
 #                     on the newest Go release, and checks each published
 #                     package against its target in
@@ -211,7 +212,7 @@ jobs:
   test-image:
     name: Image
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
     env:
       # The image that the build below loads into Docker. tests/image runs it
       # in place of building one of its own.
@@ -257,6 +258,12 @@ jobs:
         HOST_UID: "1000"
         HOST_GID: "1000"
       run: docker compose config -q
+
+    # The steps of the README of examples/service, in a kind cluster with
+    # PostgreSQL: the review Job, the migration Job, the rollout, requests, and
+    # a pod that stops. kind and kubectl come with GitHub's Ubuntu images.
+    - name: Run the Kubernetes example in kind
+      run: scripts/kubernetes_example.sh behemothd:test
 
   coverage:
     name: Coverage

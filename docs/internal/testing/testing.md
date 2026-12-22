@@ -42,7 +42,7 @@ The container suites start the oldest release of each database that Behemoth sup
 |---|---|---|
 | `test-modules` | every module except `tests/` | the two supported Go releases |
 | `test-integration` | `tests/`, in three groups: `store`, `storage`, and every other package but `tests/image` | two pairings of releases, below |
-| `test-image` | builds the image with the layers of the last run from GitHub's cache, then runs `tests/image` on it | the newest Go release, and the oldest supported databases |
+| `test-image` | builds the image with the layers of the last run from GitHub's cache, then runs `tests/image` on it, checks the Compose file of `examples/service`, and runs its Kubernetes example in kind with `scripts/kubernetes_example.sh` | the newest Go release, and the oldest supported databases |
 | `coverage` | merges the profiles and checks the targets | after `test-modules` and `test-integration` |
 | `test-suite` | succeeds when every job above did | the check a branch ruleset requires |
 

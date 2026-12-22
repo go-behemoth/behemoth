@@ -23,6 +23,8 @@ The build compiles for the platform it is asked for, so `docker buildx build --p
 
 [`examples/service`](../../examples/service) runs the image with PostgreSQL under Docker Compose: a job runs `migrate -confirm`, and the service starts once it has succeeded. Its README makes the secrets, and runs the service as your user, so that it can read them.
 
+The same example has manifests for Kubernetes, in `kubernetes/`: a Deployment with its probes and a Service, the migration as a Job, and the file as a ConfigMap whose name ends in a hash of the file, so that an edit rolls the pods. Run the Job, and wait for it, before you apply the Deployment: the service refuses to start on a database that lacks a table. [Its README](../../examples/service/README.md#run-it-on-kubernetes) has the commands.
+
 ## Write the file
 
 The file is one YAML document. JSON works too. This one runs email and password sign-in with magic links, on PostgreSQL:

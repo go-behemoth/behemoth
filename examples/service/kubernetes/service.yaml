@@ -1,0 +1,15 @@
+# The service inside the cluster, on port 80. An Ingress or a Gateway in front
+# of it serves it under router.base_url.
+apiVersion: v1
+kind: Service
+metadata:
+  name: behemothd
+  labels:
+    app.kubernetes.io/name: behemothd
+spec:
+  selector:
+    app.kubernetes.io/name: behemothd
+  ports:
+    - name: http
+      port: 80
+      targetPort: http

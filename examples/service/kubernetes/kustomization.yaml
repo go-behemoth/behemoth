@@ -1,0 +1,11 @@
+# The service: a Deployment and its Service. Apply it once the migration Job
+# in migrate/ has completed. README.md in the folder above has the steps.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - deployment.yaml
+  - service.yaml
+
+components:
+  - shared
