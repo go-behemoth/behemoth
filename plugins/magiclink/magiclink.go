@@ -118,21 +118,11 @@ func (r *LinkRequest) ToMap() (map[string]any, error) {
 // validation error.
 func (r *LinkRequest) FromMap(data map[string]any) error {
 	const op = "magiclink.RequestLink"
-	field := func(key string) (string, error) {
-		switch v := data[key].(type) {
-		case nil:
-			return "", nil
-		case string:
-			return v, nil
-		default:
-			return "", errs.NewInvalidInputError(op, key, key+" must be a string", nil)
-		}
-	}
-	email, err := field(keyEmail)
+	email, err := stringField(op, data, keyEmail)
 	if err != nil {
 		return err
 	}
-	redirect, err := field(keyRedirectURL)
+	redirect, err := stringField(op, data, keyRedirectURL)
 	if err != nil {
 		return err
 	}
@@ -148,6 +138,20 @@ func (r *LinkRequest) FromMap(data map[string]any) error {
 	}
 	r.Email, r.RedirectURL, r.Metadata = email, redirect, metadata
 	return nil
+}
+
+// stringField reads a string from a request body or a payload. A missing or
+// null key is empty; a value of another type is a validation error named
+// after the key.
+func stringField(op string, data map[string]any, key string) (string, error) {
+	switch v := data[key].(type) {
+	case nil:
+		return "", nil
+	case string:
+		return v, nil
+	default:
+		return "", errs.NewInvalidInputError(op, key, key+" must be a string", nil)
+	}
 }
 
 // LinkResult is what RequestLink returns and what handlers on
@@ -166,6 +170,24 @@ func (r *LinkResult) AuditSubject() (subjectType, subjectID string) {
 		return "", ""
 	}
 	return models.UserTable, r.UserID
+}
+
+// VerifyRequest is the input of Verify.
+type VerifyRequest struct {
+	// Token is the "token" query parameter of the link. Required.
+	Token string
+}
+
+// FromMap sets the request from a request body. A missing token is left
+// empty, for Verify to refuse. One that is not a string is a validation
+// error.
+func (r *VerifyRequest) FromMap(data map[string]any) error {
+	token, err := stringField("magiclink.Verify", data, keyToken)
+	if err != nil {
+		return err
+	}
+	r.Token = token
+	return nil
 }
 
 // VerifyResult is what Verify returns: the sign-in, and where the request
@@ -516,9 +538,8 @@ func isTokenRejection(err error) bool {
 	return errs.IsCategory(err, errs.CategoryToken) || errs.IsNotFound(err)
 }
 
-// Verify signs in the user a link was sent to. rawToken is the "token"
-// query parameter of the link. A link works once: the token is consumed
-// here, also when a later step refuses the sign-in.
+// Verify signs in the user a link was sent to. A link works once: the token
+// is consumed here, also when a later step refuses the sign-in.
 //
 // The sign-in fires core's auth.signIn.before, .credentialsVerified, .after
 // and .failed, like the email/password plugin's, with Method "magiclink".
@@ -529,23 +550,28 @@ func isTokenRejection(err error) bool {
 //
 // A link that is unknown, expired, used or replaced by a newer one gets one
 // error, with the code ErrorCodeInvalidLink. So does a link of a user who
-// was deleted or whose email changed after it was sent.
+// was deleted or whose email changed after it was sent. A request without a
+// token is a validation error, and fires no hook point.
 //
 // It is the flow behind POST /magic-link/verify. The raw session token is
 // in the result and is the caller's to deliver.
-func (p *Plugin) Verify(ctx context.Context, rawToken string) (*VerifyResult, error) {
-	hctx, err := p.operation(ctx, "magiclink.Verify")
+func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*VerifyResult, error) {
+	const op = "magiclink.Verify"
+	hctx, err := p.operation(ctx, op)
 	if err != nil {
 		return nil, err
+	}
+	if req.Token == "" {
+		return nil, errs.NewInvalidInputError(op, keyToken, "token is required", nil)
 	}
 
 	// Read the token without consuming it, for what the before point needs:
 	// the email, in the payload and published for rate-limit rules. A token
 	// that does not check out still goes through the flow, which refuses it
 	// and fires auth.signIn.failed.
-	in := verifyInput{token: rawToken}
+	in := verifyInput{token: req.Token}
 	var redirect string
-	token, err := p.authContext.TokenManager.Verify(ctx, core.TokenKindMagicLink, rawToken)
+	token, err := p.authContext.TokenManager.Verify(ctx, core.TokenKindMagicLink, req.Token)
 	switch {
 	case err == nil:
 		in.email, _ = token.MetadataJSON[keyEmail].(string)
@@ -692,12 +718,12 @@ func (p *Plugin) handleVerify(rctx *httpapi.RequestContext) error {
 	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
 		return errs.NewValidationError("magiclink.Verify", "request", err)
 	}
-	rawToken, _ := body[keyToken].(string)
-	if rawToken == "" {
-		return errs.NewInvalidInputError("magiclink.Verify", keyToken, "token is required", nil)
+	var req VerifyRequest
+	if err := req.FromMap(body); err != nil {
+		return err
 	}
 
-	result, err := p.Verify(rctx.Ctx, rawToken)
+	result, err := p.Verify(rctx.Ctx, req)
 	if err != nil {
 		return err
 	}
