@@ -1,0 +1,67 @@
+# Scans every Go module for known vulnerabilities, with scripts/vulncheck.sh.
+#
+# It runs every week, since a vulnerability can be published for a dependency
+# that hasn't changed, and when a change touches the dependencies of a module.
+# GitHub runs a schedule on the default branch only.
+#
+# Dependabot's alerts compare the versions in go.mod with GitHub's advisories.
+# govulncheck reads the Go vulnerability database, which has entries without
+# an advisory, covers the standard library, and fails only for a vulnerability
+# that the code can reach.
+#
+# The job is not one that "Behemoth Test Suite" of go.yml needs, so it doesn't
+# block a merge: a new entry in the database would fail pull requests that
+# have nothing to do with it.
+
+name: Vulnerability scan
+
+on:
+  schedule:
+  # Mondays at 05:17 UTC. GitHub delays the schedules at the start of an hour.
+  - cron: "17 5 * * 1"
+  push:
+    branches: [ "main", "dev" ]
+    paths:
+    - "**/go.mod"
+    - "**/go.sum"
+    - "scripts/vulncheck.sh"
+    - ".github/workflows/vulncheck.yml"
+  pull_request:
+    branches: [ "main", "dev" ]
+    paths:
+    - "**/go.mod"
+    - "**/go.sum"
+    - "scripts/vulncheck.sh"
+    - ".github/workflows/vulncheck.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+
+  govulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    # The release that the Dockerfiles build the images with. The scan covers
+    # its standard library, so move it together with them.
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: 1.26.x
+        check-latest: true
+        cache-dependency-path: "**/go.sum"
+
+    # Dependabot doesn't raise this version, since no go.mod names it.
+    - name: Install govulncheck
+      run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+
+    - name: Scan every module
+      run: scripts/vulncheck.sh
