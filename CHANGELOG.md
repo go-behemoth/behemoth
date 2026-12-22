@@ -150,15 +150,20 @@ Tags are never moved or deleted after they are pushed.
 
 ### Changed
 
-- Flows that took loose arguments take a request type, so a call names its fields and a field can be added without changing the call. Your calls to them change. The routes keep their paths, bodies, status codes and error codes:
+- Several flows take a request type instead of loose arguments, so a later version can add a field without breaking your calls. Change your calls to these methods:
   - `magiclink.Plugin.Verify` takes a `magiclink.VerifyRequest`.
-  - `emailverification.Plugin.Verify`, `ConfirmChange` and `RevertChange` take a `VerifyRequest`, a `ConfirmChangeRequest` and a `RevertChangeRequest` of that package.
-  - `phonenumber.Plugin.SignInWithCode` takes a `phonenumber.SignInWithCodeRequest`, and `ResetPassword` a `phonenumber.ResetPasswordRequest`.
+  - `emailverification.Plugin.Verify` takes an `emailverification.VerifyRequest`.
+  - `emailverification.Plugin.ConfirmChange` takes an `emailverification.ConfirmChangeRequest`.
+  - `emailverification.Plugin.RevertChange` takes an `emailverification.RevertChangeRequest`.
+  - `phonenumber.Plugin.SignInWithCode` takes a `phonenumber.SignInWithCodeRequest`.
+  - `phonenumber.Plugin.ResetPassword` takes a `phonenumber.ResetPasswordRequest`.
   - `emailpassword.Plugin.ResetPassword` takes an `emailpassword.ResetPasswordRequest`.
-  - `emailpassword.Plugin.SignUp` takes an `emailpassword.SignUpRequest` instead of a `behemoth.M`. Fields it does not name, such as the username plugin's `username`, go in `Extra`. Handlers on `auth.signUp.before` get the same flat payload. Values you pass from code now reach them as they are, where they went through JSON before and an `int` arrived as a `float64`.
-- `POST /sign-up/email` refuses an `email` or `password` that is not a string before the hooks run, as sign-in does. The status and the codes are the same. A `firstname`, `lastname` or `image_url` that is not a string is still ignored, and handlers no longer see it.
-- `emailpassword.Plugin.SignUp` refuses an empty email also when your `ValidateEmail` accepts one.
-- A flow that takes the token of a link refuses a request without one as a validation error with the code `token_invalid_input`, and runs no hook. The routes did this before, and a call from code was answered as an invalid link and ran the failed hook. It applies to `magiclink.Plugin.Verify`, to the three `emailverification` flows above, and to `emailpassword.Plugin.ResetPassword`, which refuses an empty password the same way with `password_invalid_input`.
+  - `emailpassword.Plugin.SignUp` takes an `emailpassword.SignUpRequest`, and took a `behemoth.M`. Put fields it does not name, such as the username plugin's `username`, in `Extra`.
+- Handlers on `auth.signUp.before` get the values of `SignUpRequest.Extra` with the types you gave them. The input used to go through JSON, so an `int` arrived as a `float64`.
+- A flow that takes a link's token returns a validation error with the code `token_invalid_input` when the token is missing, and runs no hook. Only the routes checked this before. A call from code got the error of an invalid link, and the failed hook ran. This applies to `Verify` of `magiclink`, to `Verify`, `ConfirmChange`, and `RevertChange` of `emailverification`, and to `ResetPassword` of `emailpassword`. The last one treats an empty password the same way, with the code `password_invalid_input`.
+- `POST /sign-up/email` refuses an `email` or `password` that is not a string before the hooks run, as sign-in does. The status and the codes are the same. The route still ignores a `firstname`, `lastname`, or `image_url` that is not a string, and handlers no longer see such a value.
+- `emailpassword.Plugin.SignUp` refuses an empty email even if your `ValidateEmail` accepts it.
+- `POST /password-reset/confirm` and `POST /sign-up/email` may name the other field when two are wrong at once. A reset without a token and with a password that is not a string gets `password_invalid_input`, and got `token_invalid_input` before.
 - The tracer of the OpenTelemetry adapter (`behemothotel.NewTracer`) starts `behemoth.request` as a server span when no span of your process encloses it, such as without tracing middleware, or under a caller's trace that middleware only read from the headers. It was internal, as every other span of Behemoth still is, and stays so under your middleware's span.
 - `Boot` returns a configuration error for a token kind in `TokenConfig.TTLOverrides` that no plugin in use declares, and for a negative lifetime. An unknown kind used to be ignored, and a negative lifetime gave tokens that never expired. It also refuses a kind other than `internal` and `external` in `JWTConfig.Audiences` and `JWTConfig.TTL`, which used to be ignored.
 - A plugin's `Init` calls its `Options.Validate` first, so it reports a wrong option before a missing service, such as a mail sender. The message of such an error now starts with the plugin's name and `Options.Validate`, as in `magiclink.Options.Validate`. The rest of its text is the same.

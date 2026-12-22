@@ -168,7 +168,7 @@ result, err := plugin.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{
 })
 ```
 
-A handler on `auth.signIn.before` reads it as `payload["captchaToken"]`, next to `payload["email"]`. `Extra` of a sign-up reaches `auth.signUp.before` the same way. The route fills `Extra` from the request body, so the same handler works for a request and for a call from code:
+A handler on `auth.signIn.before` reads it as `payload["captchaToken"]`, next to `payload["email"]`. Handlers on `auth.signUp.before` read the `Extra` of a sign-up the same way. The route fills `Extra` from the request body, so the same handler works for a request and for a call from code:
 
 ```go
 reg.OnBefore(hooks.HookSignInBefore, func(hctx *core.HookContext, payload behemoth.M) (behemoth.M, error) {
@@ -183,8 +183,8 @@ reg.OnBefore(hooks.HookSignInBefore, func(hctx *core.HookContext, payload behemo
 Both flows follow these rules:
 
 - They fire the same hook points as the routes, with the same payloads.
-- `SignUp` stores the email, the password's hash, and the profile fields `Firstname`, `Lastname`, and `ImageURL`. In the payload the profile fields are `firstname`, `lastname`, and `image_url`, and one that is empty is left out.
-- `Extra` is not stored. A plugin accepts a field of its own through it, such as the username plugin's `username`: `Extra: behemoth.M{"username": "ada"}`. A key in it with the name of one of the struct's fields is ignored.
+- `SignUp` stores the email, the password's hash, and the profile fields `Firstname`, `Lastname`, and `ImageURL`. Handlers read the profile fields as `firstname`, `lastname`, and `image_url`. The payload leaves out an empty one.
+- `Extra` is not stored. It carries the fields other plugins read. With the username plugin, for example, pass `Extra: behemoth.M{"username": "ada"}` to `SignUp`. A key named like one of the struct's own fields, such as `email`, is ignored.
 - Pass the context of the request you are handling when there is one. Hook handlers get the request from it, and the session records its IP address and user agent. With any other context, `httpapi.RequestFrom(hctx.Ctx)` is nil and the session has neither.
 - `SignIn` returns a `*emailpassword.SignInResult`, which is `core.SignInResult`: the user, the session, the raw token, and `Method` (`"emailpassword"`). Handlers on `auth.signIn.after` receive the same value.
 - `SignIn` returns the raw session token and delivers nothing. From a route of your own, hand the result to `httpapi.WriteSignIn`, which is what the plugin's route does. See [Write a sign-in route](sessions.md#write-a-sign-in-route).
@@ -378,7 +378,7 @@ user, err := plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token:
 The flows behave as follows:
 
 - Unlike the route, `RequestPasswordReset` reports an unknown email (`emailpassword.ErrNoAccount`) and a failed send.
-- `ResetPassword` returns a typed error with the code `emailpassword.ErrorCodeInvalidResetToken` for a link it refuses, and a validation error for a refused password. A request without a token or a password is a validation error too, and runs no hook.
+- `ResetPassword` returns a typed error with the code `emailpassword.ErrorCodeInvalidResetToken` for a link it refuses, and a validation error for a refused password. It also returns a validation error when the token or the password is missing, before any hook runs.
 - With reset off, both return a configuration error.
 
 ### Hooks

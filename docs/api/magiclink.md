@@ -145,7 +145,7 @@ signIn, err := plugin.Verify(ctx, magiclink.VerifyRequest{Token: rawToken})
 The flows behave as follows:
 
 - `RequestLink` reports what the route hides. It returns `magiclink.ErrNoAccount` for an unknown email (check with `errors.Is`), and the error of a failed issue or send.
-- `Verify` refuses a request without a token with the code `token_invalid_input`, before any hook runs.
+- `Verify` returns a validation error with the code `token_invalid_input` when the token is missing, before any hook runs.
 - `Verify` returns the raw session token and delivers nothing. From a route of your own, hand `signIn.SignInResult` to `httpapi.WriteSignIn`, which is what the plugin's route does.
 - Pass the context of the request being handled when there is one, so sessions record the client's address and handlers get the request.
 - Called before `Boot`, both return a configuration error.

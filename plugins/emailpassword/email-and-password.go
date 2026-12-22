@@ -298,7 +298,7 @@ type SignUpRequest struct {
 // ToMap returns the request as a hook payload: a copy of Extra with the keys
 // of the other fields set from those fields. "email" and "password" are
 // always there, and a profile field only when it is not empty. A key of
-// Extra with the name of a field is left out.
+// Extra that has the name of another field is ignored.
 func (r *SignUpRequest) ToMap() (map[string]any, error) {
 	m := make(map[string]any, len(r.Extra)+5)
 	maps.Copy(m, r.Extra)
@@ -318,8 +318,7 @@ func (r *SignUpRequest) ToMap() (map[string]any, error) {
 // keys of the request's fields fill them and every other key goes to Extra,
 // which is replaced. A missing or null email or password is left empty, for
 // sign-up to refuse. One that is not a string is a validation error. A
-// profile field that is not a string is ignored: it is optional, and a
-// client that sends one can still sign up.
+// profile field that is not a string is ignored, since it is optional.
 func (r *SignUpRequest) FromMap(data map[string]any) error {
 	email, ok := data[credentialEmailKey].(string)
 	if !ok && data[credentialEmailKey] != nil {
@@ -523,8 +522,8 @@ func (p *Plugin) signUpBody(hctx *core.HookContext, req SignUpRequest) (*models.
 	ac := hctx.Auth
 	dispatcher := ac.Dispatcher
 
-	// An empty email is refused whatever Options.ValidateEmail accepts. It
-	// is refused here and not in SignUp, so a before handler can fill it in.
+	// An empty email is refused even if Options.ValidateEmail accepts it.
+	// This check runs after the before chain, so a handler can fill it in.
 	email := strings.ToLower(strings.TrimSpace(req.Email))
 	if email == "" {
 		return nil, errInvalidEmail(errors.New("email is required"))
@@ -771,8 +770,8 @@ func (p *Plugin) rehash(hctx *core.HookContext, credential *models.Account, pass
 type SignInResult = core.SignInResult
 
 // SignUp creates a user and their email/password credential account, and
-// returns the user. req.Extra is not stored but is available to
-// auth.signUp.before handlers. The flow fires auth.signUp.before,
+// returns the user. Handlers on auth.signUp.before can read req.Extra, which
+// is not stored. The flow fires auth.signUp.before,
 // auth.signUp.after, and auth.signUp.failed.
 //
 // This is the programmatic equivalent of POST /sign-up/email,

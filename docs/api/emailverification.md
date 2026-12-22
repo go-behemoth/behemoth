@@ -234,7 +234,7 @@ user, err := verification.RevertChange(ctx, emailverification.RevertChangeReques
 
 - `RequestChange` changes the address of the user the caller on `ctx` acts for. A signed-in user needs a fresh session. Code in the process names the user with `identity.System(name).For(userID)`, which passes without a session; a system caller that names no user is a configuration error.
 - It returns `emailverification.ErrEmailTaken` when the address belongs to another account, or is kept for one that changed away from it, which the route hides. It returns `emailverification.ErrNoAccount` for an unknown user.
-- `ConfirmChange` and `RevertChange` refuse a request without a token with the code `token_invalid_input`, before any hook runs.
+- `ConfirmChange` and `RevertChange` return a validation error with the code `token_invalid_input` when the token is missing, before any hook runs.
 - With the flow off, all three return a configuration error.
 
 ## What a link does

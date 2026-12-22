@@ -213,20 +213,20 @@ These limits apply:
 
 ### Sign-up takes a struct with an `Extra` map
 
-**Context:** `SignUp(ctx, behemoth.M{"emial": ...})` compiled, and an email of another type than a string was refused only after the before chain had run and the attempt was counted. The flow reads five fields and no others: the email, the password, and three profile fields.
+**Context:** `SignUp(ctx, behemoth.M{"emial": ...})` compiled, and failed at run time. An `email` that was not a string was refused only after the before chain had run and the attempt was counted. The flow reads the email, the password, and three profile fields, so its input has a fixed shape too.
 
 **Options considered:**
 
-- *Keep the `behemoth.M`.* No caller changes. Sign-up and sign-in stay two conventions, and a misspelled key is found at run time.
-- *A `SignUpRequest` with the five fields and `Extra`.* Same shape as sign-in's credentials. Every call from code changes.
+- *Keep the `behemoth.M`.* No caller changes. Sign-up and sign-in keep two conventions, and the compiler can't find a misspelled key.
+- *A `SignUpRequest` with those five fields and `Extra`.* It has the shape of sign-in's credentials. Every call from code changes.
 
-**Decision:** The second, before v1 makes the change more expensive. The payload stays flat, so a handler's lookups are the same. Three details follow from keeping the route's behavior:
+**Decision:** The second. The change costs callers less before v1 than after it. The payload stays flat, and these rules keep existing clients and handlers working:
 
-- A profile field that is not a string is ignored and not refused. It is optional, and the route signed such a client up before.
+- A profile field that is not a string is ignored, because the route always signed such a client up.
 - `ToMap` leaves out an empty profile field, so a handler can still test for the key.
-- A missing email is refused in `signUpBody`, after the before chain, so a handler can fill it in.
+- `signUpBody` refuses a missing email after the before chain, so a handler can fill it in.
 
-**Revisit if:** a plugin needs the email to be optional.
+**Revisit if:** a plugin signs up users who have no email.
 
 ### Sign-in's refusals are typed
 
