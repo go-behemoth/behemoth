@@ -350,8 +350,7 @@ func TestVerifyEnforcesTheTimeClaims(t *testing.T) {
 		{"exp now", 0, false, func(c jwt.MapClaims) { c["exp"] = at(0) }, errs.CodeTokenExpired},
 		{"exp past, within the leeway", time.Minute, false, func(c jwt.MapClaims) { c["exp"] = at(-59 * time.Second) }, ""},
 		{"exp a leeway ago", time.Minute, false, func(c jwt.MapClaims) { c["exp"] = at(-time.Minute) }, errs.CodeTokenExpired},
-		// golang-jwt reads a NumericDate of 0 as absent.
-		{"exp at the epoch", 0, false, func(c jwt.MapClaims) { c["exp"] = 0 }, errs.CodeJWTMissingClaim},
+		{"exp at the epoch", 0, false, func(c jwt.MapClaims) { c["exp"] = 0 }, errs.CodeTokenExpired},
 		{"a negative exp", 0, false, func(c jwt.MapClaims) { c["exp"] = -1 }, errs.CodeTokenExpired},
 		{"no exp", 0, false, func(c jwt.MapClaims) { delete(c, "exp") }, errs.CodeJWTMissingClaim},
 		{"nbf now", 0, false, func(c jwt.MapClaims) { c["nbf"] = at(0) }, ""},
@@ -406,11 +405,10 @@ func TestVerifyRefusesAnotherIssuerOrAudience(t *testing.T) {
 		{"an audience with a trailing slash", "aud", verifyAudience + "/", errs.CodeJWTAudienceMismatch},
 		{"an audience in capitals", "aud", strings.ToUpper(verifyAudience), errs.CodeJWTAudienceMismatch},
 		{"audiences without the verifier", "aud", []string{"https://billing.example.com", "https://reports.example.com"}, errs.CodeJWTAudienceMismatch},
-		// golang-jwt reads an empty aud, and one that is neither text nor a
-		// list, as absent.
+		// golang-jwt reads an empty aud as absent.
 		{"an empty audience", "aud", "", errs.CodeJWTMissingClaim},
 		{"no audiences", "aud", []string{}, errs.CodeJWTMissingClaim},
-		{"an audience that is a number", "aud", 42, errs.CodeJWTMissingClaim},
+		{"an audience that is a number", "aud", 42, errs.CodeJWTInvalidClaims},
 	} {
 		c := validClaims(func(c jwt.MapClaims) { c[tc.claim] = tc.value })
 		_, err := crypto.VerifyJWT(ctx, tokenWith(t, jwt.SigningMethodEdDSA, f.ed, "ed", c), f.keys, f.options)
