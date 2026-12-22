@@ -105,7 +105,7 @@ For driver 3, the decoy hash of an unknown email returns the hasher's error, as 
 ## Revisit when
 
 - Sign-in rehashes with `NeedsRehash`, and stored params converge. A plain count would then be enough.
-- The standalone service exists. Its `main` should derive `MaxConcurrent` from the container's memory limit when the file leaves it out. `behemothd serve` has done so since 2026-12-21 (`service/memory.go`). The library's default is unchanged.
+- The standalone service exists. Its `main` should derive `MaxConcurrent` from the container's memory limit when the file leaves it out. `behemothd serve` has done so since 2026-12-21 (`service/memory.go`). Since 2026-12-22, the library's default follows Go's memory limit when one is set: see [ADR-0019](0019-sizing-the-password-hash-bound-to-gos-memory-limit.md).
 - A second algorithm (bcrypt, scrypt) is added, whose cost is not mostly memory.
 - Measurements show that `503`s under real load hit users before memory is at risk. The default would then be too low.
 

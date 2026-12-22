@@ -63,7 +63,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 	Crypto: crypto.Config{
 		Secrets: SECRET_SOURCE,
 		PasswordLimit: crypto.PasswordLimit{
-			MaxConcurrent: 4,               // zero means GOMAXPROCS
+			MaxConcurrent: 4,               // zero means a default, from GOMAXPROCS and Go's memory limit
 			MaxWait:       2 * time.Second, // zero means two seconds
 		},
 	},
@@ -81,7 +81,8 @@ The bound works as follows:
 - The memory the running hashes hold stays within `MaxConcurrent` times `Params.Memory`. With Go's default garbage collector settings, the process holds up to about twice that for hashing. Checking a password that was stored with more memory than `Params.Memory` counts for more than one hash.
 - More hashes at once add memory and waiting time, and few hashes a second once every CPU is busy.
 - The bound holds per process. Each replica of a deployment has its own, so more replicas take more sign-ins at once.
-- In a container, `GOMAXPROCS` follows the container's CPU limit. A container without a CPU limit sees every CPU of its host, and the default bound can then need more memory than the container has. Set `MaxConcurrent` from the container's memory limit in that case. For example, with `DefaultParams` and 1 GiB, a bound of 4 holds about 512 MiB (4 × 64 MiB × 2). The standalone service sets the bound itself, along with Go's memory limit: see [Fit the container's memory limit](service.md#fit-the-containers-memory-limit).
+- Without `MaxConcurrent`, the bound is `GOMAXPROCS`. When Go has a memory limit, set by `GOMEMLIMIT` or by `debug.SetMemoryLimit` before `Boot`, the bound is the number of hashes that fit in half of it instead, at least 1 and at most `GOMAXPROCS`. With `DefaultParams` and a limit of 1 GiB, that is 8 (1 GiB / (2 × 64 MiB)).
+- In a container, `GOMAXPROCS` follows the container's CPU limit, and Go doesn't set its memory limit from the container's. A container without a CPU limit sees every CPU of its host, and without a memory limit for Go the default bound can then need more memory than the container has. Set `GOMEMLIMIT` from the container's limit, as Kubernetes can do with `resourceFieldRef: {resource: limits.memory}`, or set `MaxConcurrent`. The standalone service reads the container's limit and sets both itself: see [Fit the container's memory limit](service.md#fit-the-containers-memory-limit).
 - A negative field is a configuration error from `Boot`.
 
 `behemoth.password.wait` and `behemoth.password.busy` show how long requests wait and how many are refused. See [Telemetry](telemetry.md).

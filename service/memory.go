@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"math"
 	"path"
 	"runtime/debug"
 	"strconv"
@@ -45,14 +46,18 @@ type memoryFit struct {
 
 // fitMemory sizes the service to the memory limit of its container, which it
 // reads under root, the file system at "/" (memoryLimit). procs is
-// GOMAXPROCS.
+// GOMAXPROCS, and goLimit is the Go runtime's memory limit as the process
+// started with it, math.MaxInt64 when it has none.
 //
 // When the file leaves password_limit.max_concurrent out, the password hashes
 // that run at once hold at most half of the limit: max_concurrent is the
 // limit divided by twice the memory of one hash, at least 1 and at most
 // procs. The other half is for the rest of the process, and for the memory of
 // finished hashes that the garbage collector hasn't freed yet. Without a
-// limit, max_concurrent is procs, the library's default.
+// container limit, max_concurrent comes from goLimit the same way, as the
+// library's default does, and is procs when there is none. The container's
+// limit counts first because the process is killed there, while Go's limit
+// only makes the collector run sooner.
 //
 // When environ doesn't set GOMEMLIMIT, the Go runtime's limit is 90% of the
 // container's. At the default GOGC, the collector lets the heap grow to twice
@@ -60,22 +65,32 @@ type memoryFit struct {
 // container's limit. The runtime's limit makes it run sooner as the heap
 // nears that limit. With GOMEMLIMIT=off, the runtime has no limit, and
 // fitMemory sets none.
-func fitMemory(root fs.FS, environ []string, cfg *Config, procs int) memoryFit {
+func fitMemory(root fs.FS, environ []string, cfg *Config, procs int, goLimit int64) memoryFit {
 	fit := memoryFit{hashMemory: int64(crypto.DefaultParams.Memory) * 1024}
 	if cfg.Password != nil && cfg.Password.Memory != 0 {
 		fit.hashMemory = int64(cfg.Password.Memory) * 1024
 	}
 	fit.limit, fit.noLimit = memoryLimit(root)
 	if cfg.PasswordLimit.MaxConcurrent == 0 {
-		fit.maxConcurrent = procs
-		if fit.noLimit == nil {
-			fit.maxConcurrent = int(min(int64(procs), max(1, fit.limit/2/fit.hashMemory)))
+		switch {
+		case fit.noLimit == nil:
+			fit.maxConcurrent = fit.hashesWithin(fit.limit, procs)
+		case goLimit != math.MaxInt64:
+			fit.maxConcurrent = fit.hashesWithin(goLimit, procs)
+		default:
+			fit.maxConcurrent = procs
 		}
 	}
 	if fit.noLimit == nil && !setsVariable(environ, "GOMEMLIMIT") {
 		fit.goLimit = fit.limit - fit.limit/10
 	}
 	return fit
+}
+
+// hashesWithin returns how many hashes fit in half of limit, at least 1 and
+// at most procs.
+func (fit memoryFit) hashesWithin(limit int64, procs int) int {
+	return int(min(int64(procs), max(1, limit/2/fit.hashMemory)))
 }
 
 // apply sets the values of fit: max_concurrent in cfg, and the Go runtime's

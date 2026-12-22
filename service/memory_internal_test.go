@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"runtime"
 	"runtime/debug"
 	"testing"
@@ -17,6 +18,8 @@ import (
 const (
 	mib = 1 << 20
 	gib = 1 << 30
+	// none is the Go runtime's memory limit when it has none.
+	none = math.MaxInt64
 )
 
 // cgroupAt returns a file system at "/" where the process is in the cgroup
@@ -139,30 +142,36 @@ func TestFitMemory(t *testing.T) {
 		environ       []string
 		cfg           Config
 		procs         int
+		runtimeLimit  int64
 		maxConcurrent int
 		goLimit       int64
 	}{
-		{"half of the limit for the hashes", inContainer("1073741824"), nil, Config{}, 16, 8, gib - gib/10},
-		{"no more hashes than CPUs", inContainer("1073741824"), nil, Config{}, 2, 2, gib - gib/10},
-		{"one hash in a small container", inContainer("100000000"), nil, Config{}, 16, 1, 90000000},
+		{"half of the limit for the hashes", inContainer("1073741824"), nil, Config{}, 16, none, 8, gib - gib/10},
+		{"no more hashes than CPUs", inContainer("1073741824"), nil, Config{}, 2, none, 2, gib - gib/10},
+		{"one hash in a small container", inContainer("100000000"), nil, Config{}, 16, none, 1, 90000000},
 		{"the memory of the file's hashes", inContainer("1073741824"), nil,
-			Config{Password: &crypto.Params{Memory: 19 * 1024}}, 64, 26, gib - gib/10},
+			Config{Password: &crypto.Params{Memory: 19 * 1024}}, 64, none, 26, gib - gib/10},
 		{"params without memory", inContainer("1073741824"), nil,
-			Config{Password: &crypto.Params{Iterations: 4}}, 64, 8, gib - gib/10},
+			Config{Password: &crypto.Params{Iterations: 4}}, 64, none, 8, gib - gib/10},
 		{"max_concurrent of the file", inContainer("1073741824"), nil,
-			Config{PasswordLimit: crypto.PasswordLimit{MaxConcurrent: 3}}, 16, 0, gib - gib/10},
-		{"GOMEMLIMIT", inContainer("1073741824"), []string{"GOMEMLIMIT=700MiB"}, Config{}, 16, 8, 0},
-		{"GOMEMLIMIT=off", inContainer("1073741824"), []string{"PATH=/bin", "GOMEMLIMIT=off"}, Config{}, 16, 8, 0},
-		{"GOMEMLIMIT without a value", inContainer("1073741824"), []string{"GOMEMLIMIT="}, Config{}, 16, 8, gib - gib/10},
-		{"the first GOMEMLIMIT counts", inContainer("1073741824"), []string{"GOMEMLIMIT=", "GOMEMLIMIT=700MiB"}, Config{}, 16, 8, gib - gib/10},
-		{"a variable that starts with GOMEMLIMIT", inContainer("1073741824"), []string{"GOMEMLIMITS=1"}, Config{}, 16, 8, gib - gib/10},
-		{"no limit", inContainer("max"), nil, Config{}, 16, 16, 0},
+			Config{PasswordLimit: crypto.PasswordLimit{MaxConcurrent: 3}}, 16, none, 0, gib - gib/10},
+		{"GOMEMLIMIT", inContainer("1073741824"), []string{"GOMEMLIMIT=700MiB"}, Config{}, 16, 700 * mib, 8, 0},
+		{"GOMEMLIMIT=off", inContainer("1073741824"), []string{"PATH=/bin", "GOMEMLIMIT=off"}, Config{}, 16, none, 8, 0},
+		{"GOMEMLIMIT without a value", inContainer("1073741824"), []string{"GOMEMLIMIT="}, Config{}, 16, none, 8, gib - gib/10},
+		{"the first GOMEMLIMIT counts", inContainer("1073741824"), []string{"GOMEMLIMIT=", "GOMEMLIMIT=700MiB"}, Config{}, 16, none, 8, gib - gib/10},
+		{"a variable that starts with GOMEMLIMIT", inContainer("1073741824"), []string{"GOMEMLIMITS=1"}, Config{}, 16, none, 8, gib - gib/10},
+		{"no limit", inContainer("max"), nil, Config{}, 16, none, 16, 0},
 		{"no limit, and max_concurrent of the file", fstest.MapFS{}, nil,
-			Config{PasswordLimit: crypto.PasswordLimit{MaxConcurrent: 3}}, 16, 0, 0},
+			Config{PasswordLimit: crypto.PasswordLimit{MaxConcurrent: 3}}, 16, none, 0, 0},
+		{"no container limit, and Go's limit", inContainer("max"), []string{"GOMEMLIMIT=512MiB"}, Config{}, 16, 512 * mib, 4, 0},
+		{"no container limit, and a small Go limit", fstest.MapFS{}, []string{"GOMEMLIMIT=100MiB"}, Config{}, 16, 100 * mib, 1, 0},
+		{"no container limit, and Go's limit over the CPUs", inContainer("max"), []string{"GOMEMLIMIT=64GiB"}, Config{}, 16, 64 * gib, 16, 0},
+		{"no container limit, Go's limit, and max_concurrent of the file", inContainer("max"), []string{"GOMEMLIMIT=512MiB"},
+			Config{PasswordLimit: crypto.PasswordLimit{MaxConcurrent: 3}}, 16, 512 * mib, 0, 0},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			fit := fitMemory(tc.root, tc.environ, &tc.cfg, tc.procs)
+			fit := fitMemory(tc.root, tc.environ, &tc.cfg, tc.procs, tc.runtimeLimit)
 			assert.Equal(t, tc.maxConcurrent, fit.maxConcurrent, "max_concurrent")
 			assert.Equal(t, tc.goLimit, fit.goLimit, "the Go runtime's limit")
 		})
@@ -269,7 +278,7 @@ func TestServeKeepsGOMEMLIMIT(t *testing.T) {
 	assert.Equal(t, exitOK, cmd.wait(t))
 }
 
-// Without a limit, the line says why, and gives the library's default.
+// Without a limit, the line says why, and gives the bound that serve set.
 func TestServeWithoutAMemoryLimit(t *testing.T) {
 	db := &testDatabase{events: &events{}}
 	cmd := serveInBackground(t, startFile(secretFiles(t), "https://m.example.com", map[string]string{
@@ -280,7 +289,11 @@ func TestServeWithoutAMemoryLimit(t *testing.T) {
 	lines := cmd.stdout.withMessage(t, logNoMemoryLimit)
 	require.Len(t, lines, 1)
 	assert.Equal(t, "there is no /proc/self/cgroup", lines[0]["reason"])
-	assert.Equal(t, float64(runtime.GOMAXPROCS(0)), lines[0]["password_max_concurrent"])
+	want := runtime.GOMAXPROCS(0)
+	if goLimit := debug.SetMemoryLimit(-1); goLimit != none {
+		want = int(min(int64(want), max(1, goLimit/2/(64*mib)))) // the tests run with GOMEMLIMIT
+	}
+	assert.Equal(t, float64(want), lines[0]["password_max_concurrent"])
 
 	cmd.signal()
 	assert.Equal(t, exitOK, cmd.wait(t))

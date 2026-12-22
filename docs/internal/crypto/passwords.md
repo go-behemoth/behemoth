@@ -73,11 +73,13 @@ The semaphore serves waiters in order, so a verify of a large stored hash is not
 
 ### Defaults
 
-`MaxConcurrent` is `runtime.GOMAXPROCS(0)` when the hasher is built. Throughput gains little past the CPUs: on a 24-thread machine, 41 hashes a second with 4 in flight and 68 with 24. Since Go 1.25, `GOMAXPROCS` follows a container's CPU limit.
+`MaxConcurrent` is set when the hasher is built. Without a memory limit in the Go runtime, it is `runtime.GOMAXPROCS(0)`. Throughput gains little past the CPUs: on a 24-thread machine, 41 hashes a second with 4 in flight and 68 with 24. Since Go 1.25, `GOMAXPROCS` follows a container's CPU limit.
+
+With a memory limit, which `GOMEMLIMIT` or `debug.SetMemoryLimit` sets, the running hashes hold at most half of it: the default is the limit divided by twice `Params.Memory`, at least 1 and at most `GOMAXPROCS`. `defaultMaxConcurrent` computes it, and `currentProcessLimits` reads `GOMAXPROCS` and the limit, with `debug.SetMemoryLimit(-1)`. The tests give `newArgon2idHasher` limits of their own, so they don't change the process's. [ADR-0019](../decisions/0019-sizing-the-password-hash-bound-to-gos-memory-limit.md) has the reasoning.
 
 `MaxWait` is two seconds. Nothing in behemoth sets a request deadline, and net/http cancels a request's context only when the client goes away, so the context alone would let requests queue for as long as clients wait.
 
-`[Limit]` A container without a CPU limit sees every CPU of its host, and the default can then need more memory than the container has. See "The default password hash bound ignores a container's memory" in `docs/ongoing.md`.
+`[Limit]` Go doesn't set its memory limit from a container's. A container without a CPU limit sees every CPU of its host, and when its process has no memory limit either, the default can need more memory than the container has. `behemothd` reads the container's limit itself (`service/memory.go`).
 
 A negative field is a configuration error. `New` checks it before the key manager starts its watch, which would otherwise outlive a failed `New` until its context ends.
 

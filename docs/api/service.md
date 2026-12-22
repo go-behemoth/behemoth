@@ -335,7 +335,7 @@ A password hash holds `password.memory_kib` while it runs, 64 MiB by default, an
 - When the file leaves `password_limit.max_concurrent` out, the running hashes hold at most half of the limit. The bound is the limit divided by twice the memory of one hash, at least 1 and at most `GOMAXPROCS`. With a 1 GiB limit and the default 64 MiB, the bound is 8, or `GOMAXPROCS` when that is lower.
 - When the variable `GOMEMLIMIT` isn't set, Go's memory limit is 90% of the container's, so that the garbage collector frees the memory of finished hashes before the container runs out. `GOMEMLIMIT=off` leaves Go without a limit.
 
-The limit comes from cgroup v2: the smallest `memory.max` of the process's cgroup and of those above it, under `/sys/fs/cgroup`. In Kubernetes it is the container's `resources.limits.memory`, and a memory request alone sets none. `GOMAXPROCS` follows the container's CPU limit, and without one it is the number of CPUs on the node. Without a memory limit, or without cgroup v2, the bound is `GOMAXPROCS`, the library's default, and Go has no memory limit.
+The limit comes from cgroup v2: the smallest `memory.max` of the process's cgroup and of those above it, under `/sys/fs/cgroup`. In Kubernetes it is the container's `resources.limits.memory`, and a memory request alone sets none. `GOMAXPROCS` follows the container's CPU limit, and without one it is the number of CPUs on the node. Without a memory limit, or without cgroup v2, the service sets no memory limit for Go. The bound then comes from `GOMEMLIMIT` the same way, half of it for the hashes, and is `GOMAXPROCS` without the variable. The library does the same for an application that embeds Behemoth.
 
 When the limit is under twice the memory of one hash, a line at the `WARN` level says so, since a single hash can then take memory that the rest of the process needs. Raise the limit, or lower `password.memory_kib`. The log also names the limit and the values that the service set: see [Read the log](#read-the-log).
 
@@ -400,7 +400,7 @@ At the `INFO` level, these lines report the start, the stop, the certificate, an
 | `msg` | When |
 | --- | --- |
 | `sized to the memory limit` | The service found its container's memory limit, in bytes, in the `memory_limit` field. `password_max_concurrent` and `go_memory_limit` are the bound on password hashes and Go's memory limit that it set. Each is left out when the file or `GOMEMLIMIT` sets it. See [Fit the container's memory limit](#fit-the-containers-memory-limit). |
-| `no memory limit found` | The service found no memory limit, and the `reason` field says why, such as `memory.max is max: the cgroup has no memory limit`. `password_max_concurrent` is `GOMAXPROCS`, and is left out when the file sets it. |
+| `no memory limit found` | The service found no memory limit, and the `reason` field says why, such as `memory.max is max: the cgroup has no memory limit`. `password_max_concurrent` is the bound that the service set: from `GOMEMLIMIT` when the variable is set, `GOMAXPROCS` otherwise. It is left out when the file sets the bound. |
 | `a password hash needs more than half of the memory limit` | At the `WARN` level, with `memory_limit` and `password_memory_kib`. |
 | `serving` | The service takes requests. Its `address` field is the address it listens on. |
 | `not ready` | At the `WARN` level, `/readyz` answered 503 after it had answered 200. The `error` field says why, such as `database: context deadline exceeded`. |

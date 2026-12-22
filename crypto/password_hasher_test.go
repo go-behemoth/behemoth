@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"math"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"testing"
 	"time"
@@ -155,12 +157,14 @@ func TestArgon2idHasher_TracesUnderTheCallersContext(t *testing.T) {
 	}
 }
 
-// A zero limit means GOMAXPROCS hashes and a two-second wait. A negative
-// field is a configuration error, from the constructor and from New.
+// A zero limit means the default bound, from the process's limits when the
+// hasher is built, and a two-second wait. A negative field is a
+// configuration error, from the constructor and from New.
 func TestPasswordLimit_DefaultsAndValidation(t *testing.T) {
 	km := newPasswordKeys(t)
 	h := newHasher(t, km, cheapParams, PasswordLimit{}, nil)
-	assert.Equal(t, int64(runtime.GOMAXPROCS(0))*int64(cheapParams.Memory), h.roomSize)
+	process := currentProcessLimits()
+	assert.Equal(t, int64(defaultMaxConcurrent(cheapParams.Memory, process))*int64(cheapParams.Memory), h.roomSize)
 	assert.Equal(t, 2*time.Second, h.maxWait)
 
 	h = newHasher(t, km, cheapParams, PasswordLimit{MaxConcurrent: 3, MaxWait: time.Second}, nil)
@@ -174,6 +178,51 @@ func TestPasswordLimit_DefaultsAndValidation(t *testing.T) {
 		_, err = New(t.Context(), Config{Secrets: NewSecretSource(nil), PasswordLimit: limit}, nil)
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%+v: %v", limit, err)
 	}
+}
+
+// The default bound is GOMAXPROCS without a memory limit, and otherwise as
+// many hashes as fit in half of the limit, between 1 and GOMAXPROCS. It uses
+// the memory of the hasher's own Params, with their defaults filled in.
+func TestPasswordLimit_DefaultFollowsTheMemoryLimit(t *testing.T) {
+	const mib = 1024 * 1024
+	cases := []struct {
+		name    string
+		params  *Params
+		process processLimits
+		want    int
+	}{
+		{"no memory limit", nil, processLimits{procs: 64, memory: math.MaxInt64}, 64},
+		{"half of the limit", nil, processLimits{procs: 64, memory: 1024 * mib}, 8},
+		{"a limit just under eight hashes", nil, processLimits{procs: 64, memory: 1024*mib - 1}, 7},
+		{"no more hashes than GOMAXPROCS", nil, processLimits{procs: 4, memory: 1024 * mib}, 4},
+		{"one hash under a small limit", nil, processLimits{procs: 64, memory: 100 * mib}, 1},
+		{"one hash under a limit of zero", nil, processLimits{procs: 64, memory: 0}, 1},
+		{"the memory of the params", &Params{Memory: 19 * 1024}, processLimits{procs: 64, memory: 1024 * mib}, 26},
+		{"params without memory take the default's", &Params{Iterations: 4}, processLimits{procs: 64, memory: 1024 * mib}, 8},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h, err := newArgon2idHasher(tc.params, PasswordLimit{}, newPasswordKeys(t), nil, tc.process)
+			require.NoError(t, err)
+			assert.Equal(t, int64(tc.want)*int64(h.params.Memory), h.roomSize)
+		})
+	}
+
+	h, err := newArgon2idHasher(nil, PasswordLimit{MaxConcurrent: 3}, newPasswordKeys(t), nil, processLimits{procs: 64, memory: 100 * mib})
+	require.NoError(t, err)
+	assert.Equal(t, 3*int64(h.params.Memory), h.roomSize, "a bound that is set stays, whatever the limit")
+}
+
+// NewArgon2idHasher reads the Go runtime's memory limit when it is built.
+// The test sets one and puts the previous limit back.
+func TestNewArgon2idHasher_ReadsTheMemoryLimit(t *testing.T) {
+	previous := debug.SetMemoryLimit(-1)
+	t.Cleanup(func() { debug.SetMemoryLimit(previous) })
+
+	params := &Params{Memory: 1024}
+	debug.SetMemoryLimit(4 * 1024 * 1024) // two hashes of 1 MiB fit in half of it
+	h := newHasher(t, newPasswordKeys(t), params, PasswordLimit{}, nil)
+	assert.Equal(t, int64(min(runtime.GOMAXPROCS(0), 2))*1024, h.roomSize)
 }
 
 // A call that finds no room waits MaxWait, then is refused with a busy

@@ -39,7 +39,7 @@ func New(ctx context.Context, cfg Config, tel *telemetry.Telemetry) (Services, e
 	if _, err := cfg.Password.withDefaults(); err != nil {
 		return Services{}, err
 	}
-	if _, err := cfg.PasswordLimit.withDefaults(); err != nil {
+	if err := cfg.PasswordLimit.check(); err != nil {
 		return Services{}, err
 	}
 	tel = telemetry.OrDefault(tel)

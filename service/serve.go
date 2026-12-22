@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"runtime"
+	"runtime/debug"
 	"time"
 
 	"github.com/go-behemoth/behemoth"
@@ -107,7 +108,7 @@ func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stde
 	}
 	fileLevel, _ := cfg.Log.level() // prepare has checked it
 	level.Set(fileLevel)
-	fit := fitMemory(root, environ, cfg, runtime.GOMAXPROCS(0))
+	fit := fitMemory(root, environ, cfg, runtime.GOMAXPROCS(0), debug.SetMemoryLimit(-1))
 	fit.apply(cfg)
 	fit.log(ctx, logger)
 	var certs *certificates

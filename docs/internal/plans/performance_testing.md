@@ -122,7 +122,7 @@ The table shows these points:
 - With one P, a hash takes 80 ms. `DefaultParams` asks for four lanes (`Parallelism: 4`), and one P runs them one after another. The 33 ms of the previous table spread the lanes over 24 Ps.
 - Throughput grows much less than the number of Ps: 24 hashes in flight give 68 hashes a second, against 41 with 4. The machine's 24 threads include hyper-threads and efficient cores, and Argon2id is designed to be bound by memory bandwidth. Which of these limits it here was not measured.
 - Peak RSS is about 2.2 times the live hash memory at every level. That matches Go's default `GOGC=100`, which lets the heap grow to twice the live data before a collection. Each hash's 64 MiB becomes garbage when the hash returns, and stays in the heap until the next collection.
-- Nothing bounded the hashes in flight when this was measured. Core's limits count per client address, so requests from many addresses started as many hashes as there were requests. 200 sign-ins in flight would hold 12.5 GiB of live hash memory, and about twice that in RSS at the default `GOGC`. Since 2026-10-24, `crypto.PasswordLimit` bounds them per process, at `GOMAXPROCS` hashes by default ([ADR-0010](../decisions/0010-bounding-concurrent-password-hashes.md)).
+- Nothing bounded the hashes in flight when this was measured. Core's limits count per client address, so requests from many addresses started as many hashes as there were requests. 200 sign-ins in flight would hold 12.5 GiB of live hash memory, and about twice that in RSS at the default `GOGC`. Since 2026-10-24, `crypto.PasswordLimit` bounds them per process, at `GOMAXPROCS` hashes by default ([ADR-0010](../decisions/0010-bounding-concurrent-password-hashes.md)), or fewer when Go has a memory limit ([ADR-0019](../decisions/0019-sizing-the-password-hash-bound-to-gos-memory-limit.md)).
 - `GOMEMLIMIT` makes the collector run sooner as the heap nears the limit. It trades CPU for memory, and it does not bound the live memory.
 
 ### Sign-in timing parity
@@ -518,7 +518,7 @@ The API docs can give applications this advice, in [step 7](#implementation-step
 
 - Build with `-trimpath -ldflags="-s -w"`, which removes about 30% of the program.
 - Size the database pool for the queries that run at once: `SetMaxIdleConns` at least as high as the expected concurrency.
-- Plan memory for the password flows: `PasswordLimit.MaxConcurrent`, times `Params.Memory`, times about two at the default `GOGC`. In a container without a CPU limit, set `MaxConcurrent` (M32).
+- Plan memory for the password flows: `PasswordLimit.MaxConcurrent`, times `Params.Memory`, times about two at the default `GOGC`. In a container without a CPU limit, set `GOMEMLIMIT` or `MaxConcurrent`: the default follows Go's memory limit and ignores the container's ([ADR-0019](../decisions/0019-sizing-the-password-hash-bound-to-gos-memory-limit.md)).
 - Profile-guided optimization (a `default.pgo` in the main package) is the application's choice. It gains little here: Argon2id is assembly on amd64, and the rest is database calls.
 
 ## CI
@@ -598,7 +598,7 @@ Steps 1 to 3 need no new infrastructure, and they bring the checks that can fail
 
 These entries in `docs/ongoing.md` affect the plan:
 
-- **M32, "The default password hash bound ignores a container's memory".** Scenario 2 run in a container without a CPU limit shows it. Scenario 2 is also the regression test of the bound that closed M28.
+- Scenario 2 is the regression test of the bound that closed M28. Run in a container without a CPU limit and without `GOMEMLIMIT`, it shows the default of `GOMAXPROCS` hashes that ADR-0019 leaves in place.
 - **L55, "The key manager benchmarks time its construction".** Step 1 resolves it and removes the entry.
 - **L56, "Key lookups contend on the key manager's read lock".** The parallel key manager benchmark measures it. Today it is under 1% of a session check.
 - **L23, "`UpdateAge` has no default, and a large value writes on every request".** The session check benchmark with `UpdateAge` set measures the write.

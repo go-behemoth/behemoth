@@ -9,7 +9,9 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"math"
 	"runtime"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -117,7 +119,11 @@ func (p *Params) withDefaults() (*Params, error) {
 // configuration file can hold it as a section.
 type PasswordLimit struct {
 	// MaxConcurrent is how many hashes made with the hasher's Params may run
-	// at once. Zero means runtime.GOMAXPROCS(0) when the hasher is built.
+	// at once. Zero means a default, set when the hasher is built. It is
+	// runtime.GOMAXPROCS(0) when the Go runtime has no memory limit. With one,
+	// set by GOMEMLIMIT or debug.SetMemoryLimit, the running hashes hold at
+	// most half of it: the default is the limit divided by twice
+	// Params.Memory, at least 1 and at most runtime.GOMAXPROCS(0).
 	// Verifying a stored hash that was made with more memory than
 	// Params.Memory counts for more than one hash, so the memory the running
 	// hashes hold stays within MaxConcurrent × Params.Memory.
@@ -129,21 +135,56 @@ type PasswordLimit struct {
 
 const defaultPasswordMaxWait = 2 * time.Second
 
-// withDefaults returns l with its zero fields filled in. A negative field is
-// a configuration error, reported when the hasher is built and not at the
-// first sign-in.
-func (l PasswordLimit) withDefaults() (PasswordLimit, error) {
+// check reports a negative field as a configuration error, so that it fails
+// when the hasher is built and not at the first sign-in.
+func (l PasswordLimit) check() error {
 	if l.MaxConcurrent < 0 || l.MaxWait < 0 {
-		return l, errs.NewConfigurationError("crypto.PasswordLimit",
+		return errs.NewConfigurationError("crypto.PasswordLimit",
 			fmt.Sprintf("the password limit is invalid: MaxConcurrent %d, MaxWait %s", l.MaxConcurrent, l.MaxWait), nil)
 	}
+	return nil
+}
+
+// withDefaults returns l with its zero fields filled in. hashKiB is the
+// memory of one hash made with the hasher's Params. l has passed check.
+func (l PasswordLimit) withDefaults(hashKiB uint32, process processLimits) PasswordLimit {
 	if l.MaxConcurrent == 0 {
-		l.MaxConcurrent = runtime.GOMAXPROCS(0)
+		l.MaxConcurrent = defaultMaxConcurrent(hashKiB, process)
 	}
 	if l.MaxWait == 0 {
 		l.MaxWait = defaultPasswordMaxWait
 	}
-	return l, nil
+	return l
+}
+
+// processLimits is what the default of PasswordLimit.MaxConcurrent depends
+// on. A test passes its own, so that none changes the process's settings.
+type processLimits struct {
+	// procs is runtime.GOMAXPROCS(0).
+	procs int
+	// memory is the Go runtime's memory limit in bytes, math.MaxInt64 when
+	// it has none.
+	memory int64
+}
+
+// currentProcessLimits reads the limits of this process. Go doesn't set its
+// memory limit from a container's: GOMEMLIMIT or debug.SetMemoryLimit does.
+// See ADR-0019.
+func currentProcessLimits() processLimits {
+	return processLimits{procs: runtime.GOMAXPROCS(0), memory: debug.SetMemoryLimit(-1)}
+}
+
+// defaultMaxConcurrent returns the default bound for hashes of hashKiB each:
+// procs without a memory limit, and otherwise as many as fit in half of the
+// limit, at least 1 and at most procs. The other half is for the rest of the
+// process, and for the memory of finished hashes that the garbage collector
+// hasn't freed yet.
+func defaultMaxConcurrent(hashKiB uint32, process processLimits) int {
+	if process.memory == math.MaxInt64 {
+		return process.procs
+	}
+	hash := max(int64(hashKiB), 1) * 1024
+	return int(min(int64(process.procs), max(1, process.memory/2/hash)))
 }
 
 // Argon2idHasher implements PasswordHasher using Argon2id + PHC string format.
@@ -171,14 +212,20 @@ type Argon2idHasher struct {
 // nil. Params under their floors (see [Params]) and a negative field of
 // limit are configuration errors.
 func NewArgon2idHasher(params *Params, limit PasswordLimit, km KeyManager, tel *telemetry.Telemetry) (*Argon2idHasher, error) {
+	return newArgon2idHasher(params, limit, km, tel, currentProcessLimits())
+}
+
+// newArgon2idHasher is NewArgon2idHasher with the process's limits as a
+// parameter.
+func newArgon2idHasher(params *Params, limit PasswordLimit, km KeyManager, tel *telemetry.Telemetry, process processLimits) (*Argon2idHasher, error) {
 	params, err := params.withDefaults()
 	if err != nil {
 		return nil, err
 	}
-	limit, err = limit.withDefaults()
-	if err != nil {
+	if err := limit.check(); err != nil {
 		return nil, err
 	}
+	limit = limit.withDefaults(params.Memory, process)
 	size := int64(limit.MaxConcurrent) * max(int64(params.Memory), 1)
 	return &Argon2idHasher{
 		params:   params,
