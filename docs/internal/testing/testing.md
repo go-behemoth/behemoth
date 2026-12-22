@@ -12,7 +12,7 @@ The code lives in:
 - `tests/testutils/test_setup.go`: the database containers and their images
 - `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
 - `internal/routertest`: the contract suite of the router adapters
-- `crypto/library_contract_test.go`, `storage/adapters/redis/library_contract_test.go`: the contract tests of golang-jwt and go-redis
+- `crypto/library_contract_test.go`, `storage/adapters/redis/library_contract_test.go`, `service/library_contract_test.go`: the contract tests of golang-jwt, go-redis, and the YAML library
 - `tests/plugins/faults_test.go`, `tests/plugins/plugin_contract_test.go`: the failure injection tests
 
 ---
@@ -131,6 +131,7 @@ Some code relies on behavior that a library's API doesn't show, such as whether 
 - **The routers:** `internal/routertest` is one suite that the tests of all five router adapters run (`TestRouterContract`). What Behemoth promises on every router is checked the same way for each: the decoded parameters, the request, the response, and the refused conflicts. `ParameterValues` also runs on routers with other settings and middleware, where a router reads a parameter from another form of the path, and the chi and echo adapters have a fuzz test of it (`go test -fuzz FuzzParameterValues` in the adapter's directory). CI runs the fuzz test's seeds only. What the routers answer differently is declared in each adapter's test as `routertest.Answers`, and `docs/api/routers.md` shows it to plugin authors. The suite uses the standard library alone, because the adapters' modules have no test dependencies.
 - **golang-jwt:** `crypto/library_contract_test.go` calls the library directly. Each test names the code that relies on what it checks. `crypto/token_refusals_test.go` checks the outcome, which tokens Behemoth refuses and with which code.
 - **go-redis:** `storage/adapters/redis/library_contract_test.go` checks the client against a fake server, so it needs no Docker: the error of a key that isn't there, how a script reaches a server that doesn't know it, when a command is sent again, and which errors can quote a password. `tests/storage` runs the adapter against a real Redis.
+- **The YAML library:** `service/library_contract_test.go` checks what a plain value and a map become, since `config.Decode` goes by their types. It also checks that a key given twice is an error, and that a short file can't expand to billions of values.
 
 To write one for another library:
 
