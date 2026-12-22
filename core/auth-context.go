@@ -28,7 +28,10 @@ type AuthContext struct {
 	// settings the session manager runs with. It is a copy: changing it
 	// changes nothing.
 	SessionConfig SessionConfig
-	TokenManager  TokenManager
+	// CallerSessions holds the flows on the caller's own sessions, whichever
+	// plugin signed the caller in. Never nil on the AuthContext Boot builds.
+	CallerSessions CallerSessions
+	TokenManager   TokenManager
 	// JWT signs and verifies JWTs: internal ones with the key manager's
 	// HMAC key, external ones with keys derived from the master secret
 	// (ADR-0002). Never nil on the AuthContext Boot builds. External tokens

@@ -384,7 +384,7 @@ func TestServeAnswersCORS(t *testing.T) {
 	answer := send(http.MethodOptions, "/api/auth/sign-in/email", preflight(trustedOrigin), "")
 	assert.Equal(t, http.StatusNoContent, answer.StatusCode)
 	assert.Equal(t, trustedOrigin, answer.Header.Get("Access-Control-Allow-Origin"))
-	assert.Equal(t, "POST", answer.Header.Get("Access-Control-Allow-Methods"), "the plugin's routes are POST")
+	assert.Equal(t, "GET, POST", answer.Header.Get("Access-Control-Allow-Methods"), "the methods of the routes")
 	assert.Equal(t, "true", answer.Header.Get("Access-Control-Allow-Credentials"), "the default delivery is the cookie")
 
 	answer = send(http.MethodPost, "/api/auth/sign-in/email", http.Header{"Origin": {trustedOrigin}}, strings.Repeat("a", 65))

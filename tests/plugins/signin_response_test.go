@@ -427,7 +427,9 @@ ALTER TABLE users ADD COLUMN risk_note TEXT;`)
 	}
 
 	check("sign-up", call(t, ac, mounted["/api/auth/sign-up/email"], `{"email":"ada@example.com","password":"correct horse"}`), http.StatusCreated)
-	check("sign-in", call(t, ac, mounted["/api/auth/sign-in/email"], `{"email":"ada@example.com","password":"correct horse"}`), http.StatusOK)
+	signedIn := call(t, ac, mounted["/api/auth/sign-in/email"], `{"email":"ada@example.com","password":"correct horse"}`)
+	check("sign-in", signedIn, http.StatusOK)
+	check("session", callHeaders(t, ac, mounted["/api/auth/session"], "", map[string]string{"Cookie": signedIn.Header().Get("Set-Cookie")}), http.StatusOK)
 
 	verify := lastMail(core.MailEmailVerification)
 	check("email verify", call(t, ac, mounted["/api/auth"+emailverification.PathVerify], `{"token":"`+verify.Token+`"}`), http.StatusOK)

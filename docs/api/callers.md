@@ -99,6 +99,7 @@ Each flow that requires a caller requires a permission. A signed-in user holds e
 
 | Permission | Kind | Required by |
 | --- | --- | --- |
+| `session:read` | self, with a session | `core.CallerSessions.Current` |
 | `session:sign_out` | self | `emailpassword.Plugin.SignOut` |
 | `email:change` | self, with a fresh session | `emailverification.Plugin.RequestChange` |
 | `session_token:issue` | self, with a session | `core.SessionTokens.Issue` |
