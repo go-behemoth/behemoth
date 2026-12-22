@@ -119,8 +119,28 @@ if err != nil {
 	log.Fatal(err)
 }
 
-log.Fatal(http.ListenAndServe(":8080", mux))
+stopped, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+defer stop()
+server := &http.Server{Addr: ":8080", Handler: mux}
+go func() {
+	if err := server.ListenAndServe(); err != http.ErrServerClosed {
+		log.Fatal(err)
+	}
+}()
+<-stopped.Done()
+
+// The shutdown gets ten seconds, from a context the signal did not end.
+shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+if err := server.Shutdown(shutdownCtx); err != nil {
+	log.Print(err)
+}
+if err := inst.Close(shutdownCtx); err != nil {
+	log.Print(err)
+}
 ```
+
+[Shut down](#shut-down) explains the order of these calls.
 
 Behemoth registers each route as a method and a path, for example `POST /api/auth/sign-in/email`. Register your own patterns before `Boot`.
 
@@ -190,8 +210,27 @@ if err != nil {
 	log.Fatal(err)
 }
 
-log.Fatal(fiberApp.Listen(":8080"))
+stopped, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+defer stop()
+go func() {
+	if err := fiberApp.Listen(":8080"); err != nil {
+		log.Fatal(err)
+	}
+}()
+<-stopped.Done()
+
+// The shutdown gets ten seconds, from a context the signal did not end.
+shutdownCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+defer cancel()
+if err := fiberApp.ShutdownWithContext(shutdownCtx); err != nil {
+	log.Print(err)
+}
+if err := inst.Close(shutdownCtx); err != nil {
+	log.Print(err)
+}
 ```
+
+`Listen` returns nil after a shutdown, so `log.Fatal` runs only when the server fails. Stop the app before the instance, as [Shut down](#shut-down) explains.
 
 The adapter is for Fiber v3. `New` takes the app itself and not a group.
 
