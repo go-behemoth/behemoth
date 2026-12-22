@@ -31,10 +31,7 @@ func TestRouterContract(t *testing.T) {
 			},
 		}
 	}, routertest.Answers{
-		// Not decoded: Echo matches the path as the client sent it when that
-		// differs from how Go would write it.
-		EncodedSlash: routertest.Answer{Status: http.StatusOK, ID: "a%2Fb"},
-		EncodedAt:    routertest.Answer{Status: http.StatusOK, ID: "ada%40example.com"},
+		EncodedSlash: routertest.Answer{Status: http.StatusOK, ID: "a/b"},
 		// The last parameter of a path takes the rest of it, slashes included.
 		TrailingSlash: routertest.Answer{Status: http.StatusOK, ID: "42/"},
 		ExtraSegment:  routertest.Answer{Status: http.StatusOK, ID: "42/keys"},

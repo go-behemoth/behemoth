@@ -33,11 +33,22 @@ func TestRouterContract(t *testing.T) {
 		}
 	}, routertest.Answers{
 		EncodedSlash:  routertest.Answer{Status: http.StatusNotFound},
-		EncodedAt:     routertest.Answer{Status: http.StatusOK, ID: "ada@example.com"},
 		TrailingSlash: routertest.Answer{Status: http.StatusMovedPermanently},
 		ExtraSegment:  routertest.Answer{Status: http.StatusNotFound},
 		OtherCase:     routertest.Answer{Status: http.StatusNotFound},
 		Head:          http.StatusNotFound,
 		OtherMethod:   http.StatusNotFound,
 	})
+}
+
+// Gin can match the undecoded path, and then decodes the parameters itself.
+func TestParameterValuesWithUseRawPath(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	engine := gin.New()
+	engine.UseRawPath = true
+	routertest.ParameterValues(t, routertest.App{Driver: New(engine), Serve: func(req *http.Request) *http.Response {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w.Result()
+	}})
 }

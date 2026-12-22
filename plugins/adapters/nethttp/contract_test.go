@@ -25,7 +25,6 @@ func TestRouterContract(t *testing.T) {
 		}
 	}, routertest.Answers{
 		EncodedSlash:  routertest.Answer{Status: http.StatusOK, ID: "a/b"},
-		EncodedAt:     routertest.Answer{Status: http.StatusOK, ID: "ada@example.com"},
 		TrailingSlash: routertest.Answer{Status: http.StatusNotFound},
 		ExtraSegment:  routertest.Answer{Status: http.StatusNotFound},
 		OtherCase:     routertest.Answer{Status: http.StatusNotFound},

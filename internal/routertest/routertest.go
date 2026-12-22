@@ -20,6 +20,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -39,6 +40,12 @@ type App struct {
 
 	// Serve sends a request to the router and returns the response.
 	Serve func(*http.Request) *http.Response
+
+	// Address returns the path that a client sends to reach a mounted route
+	// at path. It is for a router behind a prefix or a middleware that
+	// rewrites the path, and only the checks of parameter values read it.
+	// Nil means path itself.
+	Address func(path string) string
 }
 
 // Answer is what a request gets when "GET /api/users/{id}" is mounted: the
@@ -52,9 +59,6 @@ type Answer struct {
 type Answers struct {
 	// EncodedSlash answers GET /api/users/a%2Fb.
 	EncodedSlash Answer
-	// EncodedAt answers GET /api/users/ada%40example.com, the way
-	// JavaScript's encodeURIComponent writes an email address.
-	EncodedAt Answer
 	// TrailingSlash answers GET /api/users/42/.
 	TrailingSlash Answer
 	// ExtraSegment answers GET /api/users/42/keys, a path that no route has.
@@ -75,6 +79,7 @@ type Answers struct {
 // call. want has the router's own answers.
 func Run(t *testing.T, newApp func() App, want Answers) {
 	t.Run("parameters", func(t *testing.T) { parameters(t, newApp) })
+	t.Run("parameter values", func(t *testing.T) { ParameterValues(t, newApp()) })
 	t.Run("request", func(t *testing.T) { request(t, newApp()) })
 	t.Run("response", func(t *testing.T) { response(t, newApp()) })
 	t.Run("handler failure", func(t *testing.T) { handlerFailure(t, newApp()) })
@@ -151,6 +156,149 @@ func parameters(t *testing.T, newApp func() App) {
 			t.Errorf("%s %s: got %d %q, want 200 %q", tc.method, tc.path, resp.StatusCode, body, tc.want)
 		}
 	}
+}
+
+// encodings are the ways a client may write the same text in a path. Only
+// the first leaves URL.RawPath empty for every text.
+var encodings = map[string]func(string) string{
+	"as Go writes it":          func(s string) string { return strings.TrimPrefix((&url.URL{Path: "/" + s}).EscapedPath(), "/") },
+	"url.PathEscape":           url.PathEscape,
+	"encodeURIComponent":       func(s string) string { return escape(s, func(c byte) bool { return !unreserved(c) }) },
+	"every character escaped":  func(s string) string { return escape(s, func(byte) bool { return true }) },
+	"every character, in %xx":  func(s string) string { return strings.ToLower(escape(s, func(byte) bool { return true })) },
+	"escaped where it must be": func(s string) string { return escape(s, mustEscape) },
+}
+
+// escape returns s with a percent escape for each byte that must says so for.
+func escape(s string, must func(byte) bool) string {
+	var b strings.Builder
+	for i := range len(s) {
+		if must(s[i]) {
+			fmt.Fprintf(&b, "%%%02X", s[i])
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+// mustEscape reports whether a client can't send c in a path as it is.
+func mustEscape(c byte) bool {
+	return c <= ' ' || c >= 0x7f || strings.IndexByte("%?#", c) >= 0
+}
+
+// unreserved reports whether JavaScript's encodeURIComponent leaves c as it
+// is.
+func unreserved(c byte) bool {
+	return 'a' <= c && c <= 'z' || 'A' <= c && c <= 'Z' || '0' <= c && c <= '9' || strings.IndexByte("-_.!~*'()", c) >= 0
+}
+
+// parameterValues are texts that a wrong decoding changes: every byte but
+// the slash, whose answer differs between routers (Answers.EncodedSlash), and
+// texts that look like an escape or like the syntax of a route.
+func parameterValues() []string {
+	values := []string{
+		"ada@example.com", "ada+tag@example.com", "%40", "%2540", "%252540", "%", "%%", "%4", "%zz", "%2F", "100%@",
+		"{id}", "{key}", "$1", "${id}", ":id", "*", "a:b", "a=b&c=d", "a;b,c", "...", "é", "日本@", "a b", "a+b", `a\b`, "a?b#c",
+	}
+	for c := 0; c < 256; c++ {
+		if c != '/' {
+			values = append(values, "x"+string([]byte{byte(c)})+"y")
+		}
+	}
+	return values
+}
+
+// ParameterValues checks that a handler reads the text that the client meant,
+// decoded once, whatever the text and however the client wrote it.
+//
+// Run calls it for a router with its default settings. An adapter's test
+// also calls it with the settings and the middleware of its router that
+// change where a parameter is read from.
+func ParameterValues(t *testing.T, app App) {
+	t.Helper()
+	mountParameterRoutes(t, app)
+	for _, value := range parameterValues() {
+		for name, encode := range encodings {
+			if !checkParameters(t, app, value, encode(value)) {
+				t.Errorf("the text %q, %s", value, name)
+			}
+		}
+	}
+}
+
+// FuzzParameterValues is ParameterValues for texts and escapes that the fuzz
+// engine makes up, on each of routers, by name. Two kinds of text are left
+// out: one with a slash, and "." and "..", which a router may take for a step
+// in the path.
+func FuzzParameterValues(f *testing.F, routers map[string]App) {
+	for _, app := range routers {
+		mountParameterRoutes(f, app)
+	}
+	for _, value := range []string{"ada@example.com", "%40", "%2540", "a%2Cb%2540", "{id}", "%25%34%30"} {
+		f.Add(value, uint64(0))
+		f.Add(value, ^uint64(0))
+		f.Add(value, uint64(0b10101))
+	}
+	f.Fuzz(func(t *testing.T, value string, escaped uint64) {
+		if value == "" || value == "." || value == ".." || strings.Contains(value, "/") {
+			t.Skip()
+		}
+		// Bit i of escaped asks for an escape at byte i, next to those that
+		// a path must have.
+		i := -1
+		sent := escape(value, func(c byte) bool {
+			i++
+			return mustEscape(c) || escaped>>(i%64)&1 == 1
+		})
+		for name, app := range routers {
+			if !checkParameters(t, app, value, sent) {
+				t.Errorf("on the router %q", name)
+			}
+		}
+	})
+}
+
+func mountParameterRoutes(t testing.TB, app App) {
+	t.Helper()
+	err := app.Driver.Mount(
+		httpapi.Route{Method: http.MethodGet, Path: "/values/{id}", Handler: func(rctx *httpapi.RequestContext) error {
+			rctx.Response.Text(http.StatusOK, fmt.Sprintf("%q", rctx.Param("id")))
+			return nil
+		}},
+		httpapi.Route{Method: http.MethodGet, Path: "/values/{id}/keys/{key}", Handler: func(rctx *httpapi.RequestContext) error {
+			rctx.Response.Text(http.StatusOK, fmt.Sprintf("%q %q", rctx.Param("id"), rctx.Param("key")))
+			return nil
+		}},
+	)
+	if err != nil {
+		t.Fatalf("Mount: %v", err)
+	}
+}
+
+// checkParameters sends value, written as sent, as the only parameter of a
+// route, and before and after another parameter. It reports whether the
+// handlers read value each time. The other parameter is the text "%40",
+// which a second decoding would change.
+func checkParameters(t *testing.T, app App, value, sent string) bool {
+	t.Helper()
+	address := app.Address
+	if address == nil {
+		address = func(path string) string { return path }
+	}
+	ok := true
+	for path, want := range map[string]string{
+		"/values/" + sent:                 fmt.Sprintf("%q", value),
+		"/values/" + sent + "/keys/%2540": fmt.Sprintf("%q %q", value, "%40"),
+		"/values/%2540/keys/" + sent:      fmt.Sprintf("%q %q", "%40", value),
+	} {
+		resp, body := send(t, app, http.MethodGet, address(path))
+		if resp.StatusCode != http.StatusOK || body != want {
+			t.Errorf("GET %s: got %d %s, want 200 %s", address(path), resp.StatusCode, body, want)
+			ok = false
+		}
+	}
+	return ok
 }
 
 // request: a handler gets the client's request. The router's pipeline reads
@@ -359,7 +507,6 @@ func ownAnswers(t *testing.T, newApp func() App, want Answers) {
 		want               Answer
 	}{
 		{"EncodedSlash", http.MethodGet, "/api/users/a%2Fb", want.EncodedSlash},
-		{"EncodedAt", http.MethodGet, "/api/users/ada%40example.com", want.EncodedAt},
 		{"TrailingSlash", http.MethodGet, "/api/users/42/", want.TrailingSlash},
 		{"ExtraSegment", http.MethodGet, "/api/users/42/keys", want.ExtraSegment},
 		{"OtherCase", http.MethodGet, "/API/Users/42", want.OtherCase},

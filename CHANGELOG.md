@@ -208,6 +208,7 @@ Tags are never moved or deleted after they are pushed.
 - `Boot` returns an error on Echo, chi, and Fiber when one of your routes and a route of Behemoth's have the same method and path but another name for a path parameter, such as `/users/{name}` and `/users/{id}`. On Echo and chi, Behemoth's route replaced yours without an error, and on Fiber, Behemoth's was never reached. The same holds for the routes of two plugins. Behemoth's own plugins have no route with a path parameter.
 - `Boot` returns an error on Echo when you registered one of Behemoth's paths for every method with `e.Any`. Behemoth's route took its method from your handler without an error.
 - `Boot` returns an error on Echo for a plugin's route without a method, as on the other routers. Echo accepted the route and never answered with it.
+- `rctx.Param` returns a path parameter decoded on Echo and chi whatever the client escaped, as on the other routers. A value with an escape that Go wouldn't write stayed as it was sent, such as `ada%40example.com`, which is how JavaScript's `encodeURIComponent` writes the address. Remove the decoding from a plugin that decoded such values itself: a second decoding changes a value that holds a `%`. Behemoth's own plugins have no route with a path parameter.
 
 ### Security
 

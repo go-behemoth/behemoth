@@ -31,10 +31,7 @@ func TestRouterContract(t *testing.T) {
 			},
 		}
 	}, routertest.Answers{
-		// Not decoded: chi matches the path as the client sent it when that
-		// differs from how Go would write it.
-		EncodedSlash:  routertest.Answer{Status: http.StatusOK, ID: "a%2Fb"},
-		EncodedAt:     routertest.Answer{Status: http.StatusOK, ID: "ada%40example.com"},
+		EncodedSlash:  routertest.Answer{Status: http.StatusOK, ID: "a/b"},
 		TrailingSlash: routertest.Answer{Status: http.StatusNotFound},
 		ExtraSegment:  routertest.Answer{Status: http.StatusNotFound},
 		OtherCase:     routertest.Answer{Status: http.StatusNotFound},

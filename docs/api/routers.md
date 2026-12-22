@@ -274,14 +274,15 @@ func (p *Plugin) Routes() []httpapi.Route {
 }
 ```
 
-Each adapter translates the syntax for its router.
+Each adapter translates the syntax for its router. `rctx.Param` returns the value decoded, so don't decode it again: the client's `ada%40example.com` is `ada@example.com`, and `%2540` is the text `%40`.
+
+There is one exception. When chi's `middleware.URLFormat` runs in a subrouter and removes an extension from the path, a value in which the client escaped a character without need, such as `%2C` for a comma, stays as it was sent.
 
 The routers don't treat every request the same way. A plugin that has to work on all of them can't rely on the answers below. They are for a plugin with the route `GET /users/{id}`:
 
 | Request | `net/http` | Gin | Echo | chi | Fiber |
 | --- | --- | --- | --- | --- | --- |
-| `GET /users/ada%40example.com` | `ada@example.com` | `ada@example.com` | `ada%40example.com` | `ada%40example.com` | `ada@example.com` |
-| `GET /users/a%2Fb` | `a/b` | 404 | `a%2Fb` | `a%2Fb` | `a/b` |
+| `GET /users/a%2Fb` | `a/b` | 404 | `a/b` | `a/b` | `a/b` |
 | `GET /users/42/` | 404 | 301 to `/users/42` | `42/` | 404 | `42` |
 | `GET /users/42/keys` | 404 | 404 | `42/keys` | 404 | 404 |
 | `GET /USERS/42` | 404 | 404 | 404 | 404 | `42` |
@@ -291,6 +292,6 @@ The routers don't treat every request the same way. A plugin that has to work on
 
 A value in the table is what `rctx.Param("id")` returns. The answers are for routers with their default settings. To avoid the differences:
 
-- Send an ID that needs no escaping, or put the value in the query or the body.
+- Put a value that can hold a slash in the query or the body.
 - Check the parameter's form in the handler, and refuse a value with a slash.
 - Return a route with a fixed path before a route whose parameter matches the same path.

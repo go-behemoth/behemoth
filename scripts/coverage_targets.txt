@@ -19,6 +19,7 @@ auth                            90
 crypto                          90
 httpapi                         90
 identity                        90
+internal/pathparam              90
 internal/secretcmd              90
 keysource                       90
 outbound                        90
