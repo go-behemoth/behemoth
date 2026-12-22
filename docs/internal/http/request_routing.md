@@ -136,12 +136,12 @@ Behemoth's routes share the framework instance with the application's, so a behe
 | Framework | Native reaction to a duplicate | Adapter |
 |---|---|---|
 | gin | panics at registration | recovers the panic into an error |
-| echo v5 | `AddRoute` returns an error (unless `AllowOverwritingRoute`) | uses `AddRoute`, returns the error |
-| chi | **silently replaces** the existing handler | walks the existing routes first (`chi.Walk`, which lists a route registered for all methods once per method) and rejects an exact method + pattern match; also recovers chi's panics for invalid patterns |
+| echo v5 | **silently replaces** the existing handler from v5.4, where `echo.New` turns `AllowOverwritingRoute` on; before, `AddRoute` returned an error. Next to a route for every method (`Echo.Any`), the route that names the method **silently takes** its requests | compares each route with `Router().Routes()` first, and rejects a match on path and method, or on path and `echo.RouteAny` |
+| chi | **silently replaces** the existing handler | walks the existing routes first (`chi.Walk`, which lists a route registered for all methods once per method) and rejects a match on method and pattern; also recovers chi's panics for invalid patterns |
 | `http.ServeMux` | panics at registration, for a pattern it cannot parse and for one that conflicts with a registered pattern. A pattern without a method is **silently accepted** next to a route with one, and loses that method to it | recovers the panic into an error; before registering, asks the mux which pattern would answer the route (`ServeMux.Handler`) and rejects an application pattern without a method, unless it is a subtree |
 | fiber | **silently keeps both**, and the route registered first answers, so behemoth's would never run | lists the existing routes first (`App.GetRoutes(true)`, which leaves out `Use` middleware) and rejects a match on method and path; also recovers fiber's panics for invalid routes |
 
-`[Convention]` The chi and fiber pre-checks compare patterns as text, so the same caveat as Level 1 applies: a differently spelled but equivalent pattern (`/users/{id}` against `/users/{user_id}`) is not caught there. The fiber check does follow the app's matching rules: it ignores case unless `Config.CaseSensitive` is set and a trailing slash unless `Config.StrictRouting` is set, because fiber would send `/API/Auth/Session/` and `/api/auth/session` to the same route. `http.ServeMux` compares what two patterns match and not how they are spelled, so it catches the renamed parameter too.
+`[Convention]` The echo, chi, and fiber pre-checks compare patterns as text with the names of the parameters left out, because to all three `/users/{id}` and `/users/{user_id}` are one route. What stands next to a name stays in the comparison: chi keeps `{id:[0-9]+}` apart from `{id}`, and fiber `:id<int>` from `:id`. Two plugins whose routes differ only in a parameter's name pass Level 1, and the adapter refuses the second. The fiber check also follows the app's matching rules: it ignores case unless `Config.CaseSensitive` is set and a trailing slash unless `Config.StrictRouting` is set, because fiber would send `/API/Auth/Session/` and `/api/auth/session` to the same route. `http.ServeMux` compares what two patterns match and not how they are spelled, so it needs no such rule, and neither does gin, which panics.
 
 `[Convention]` The pre-checks of chi, fiber, and `http.ServeMux` see the routes that exist when `Boot` runs. A route the application registers afterwards is not checked: on chi it replaces behemoth's route, on fiber behemoth's route keeps answering and the application's is never reached, and on the mux a pattern without a method gets every method but behemoth's.
 
@@ -295,7 +295,7 @@ Passing a group (gin `RouterGroup`, chi `Group`/`Route`) puts behemoth's routes 
 
 - **Parameter names are read at mount.** A request gives a parameter's value by name (`r.PathValue("id")`) and has no list of them. The driver takes the names out of the route's path once, in `paramNames`, and the handler looks each one up.
 - **A trailing slash gets `{$}`.** The mux treats a pattern ending in `/` as a prefix: `GET /` matches every `GET` request no other pattern claims. A behemoth route is one path on every other framework, so `toMuxPattern` turns `/` into `/{$}`, which matches that path only. `Router.Mount` joins paths with `path.Join`, which removes a trailing slash, so this concerns a route at `/` and absolute routes.
-- **A route without a method is refused.** A mux pattern without a method matches every method. gin, chi, and fiber reject an empty method on their own; here the driver returns the error.
+- **A route without a method is refused.** A mux pattern without a method matches every method. gin, chi, and fiber reject an empty method on their own; here the driver returns the error. The echo driver does too: echo accepts such a route, which then answers nothing.
 - **The application's patterns without a method are checked.** The mux accepts one next to a behemoth route on the same path and quietly splits the methods between them. The driver looks for it before registering each route. See *A pattern without a method is a conflict on `http.ServeMux`* under Level 2.
 
 `[Implementation Detail]` The mux sends a `HEAD` request to a `GET` pattern. The route's handler runs and the server drops the body. Metrics and rate limits count the request under the `GET` route. Fiber does the same by registering a `HEAD` route for each `GET` route when it starts, unless `Config.DisableHeadAutoRegister` is set.
@@ -323,7 +323,7 @@ Passing a group (gin `RouterGroup`, chi `Group`/`Route`) puts behemoth's routes 
 
 **The response.** `ResponseRecorder` exposes its body only through `Flush(http.ResponseWriter)`. The driver passes it a `responseWriter` that puts the headers, the status and the body on fiber's response. Headers are added with fasthttp's `Add`, which keeps several `Set-Cookie` lines apart.
 
-**Path parameters.** Fiber hands out a parameter as it was sent (`a%20b`) unless `Config.UnescapePath` is set; the `net/http` routers hand out the decoded value (`a b`). The driver decodes when the app does not, so `rctx.Param` returns the same value on every framework.
+**Path parameters.** Fiber hands out a parameter as it was sent (`a%20b`) unless `Config.UnescapePath` is set; the `net/http` routers hand out the decoded value (`a b`). The driver decodes when the app does not. chi and echo hand out the value as it was sent when the client escaped a character that Go would not (`%40`, `%2F`), and their drivers pass it on; `docs/api/routers.md` lists what each router answers.
 
 ### The fiber driver builds its own request and copies every string
 

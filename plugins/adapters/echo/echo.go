@@ -29,18 +29,35 @@ func toEchoPath(path string) string {
 	return pathParam.ReplaceAllString(path, ":$1")
 }
 
+// echoParam matches a parameter of an echo path, which runs to the next
+// slash.
+var echoParam = regexp.MustCompile(`:[^/]*`)
+
+// unnamed returns path without the names of its parameters. To echo, two
+// paths that differ only in those names are one route.
+func unnamed(path string) string {
+	return echoParam.ReplaceAllString(path, ":")
+}
+
 // Mount implements [httpapi.FrameworkDriver]. It returns an error for a route
-// that the Echo instance already has with the same method and path.
+// that the Echo instance already has: one with the same path, whatever the
+// names of its parameters, and the same method or every method (Echo.Any).
 //
 // The adapter checks this itself. Echo v5.4 and later let echo.New overwrite a
-// duplicate route without an error, and a route of Behemoth must never replace
-// one of the application's, or be replaced by it, unnoticed.
+// duplicate route without an error, no version compares paths without the
+// parameters' names, and next to a route for every method Echo prefers the
+// one that names the method. A route of Behemoth must never replace one of
+// the application's, or be replaced by it, unnoticed.
 func (ed *EchoDriver) Mount(routes ...httpapi.Route) error {
 	for _, rt := range routes {
+		// Echo accepts a route without a method, which then answers nothing.
+		if rt.Method == "" {
+			return fmt.Errorf("echo: cannot mount %s: the route has no method", rt.Path)
+		}
 		handler := rt.Handler
 		path := toEchoPath(rt.Path)
 		for _, existing := range ed.e.Router().Routes() {
-			if existing.Method == rt.Method && existing.Path == path {
+			if (existing.Method == rt.Method || existing.Method == echo.RouteAny) && unnamed(existing.Path) == unnamed(path) {
 				return fmt.Errorf("echo: cannot mount %s %s: the server already has that route", rt.Method, rt.Path)
 			}
 		}

@@ -78,3 +78,20 @@ func TestMountConflictsWithAllMethodsRoute(t *testing.T) {
 		t.Error("expected a conflict with a route registered for all methods")
 	}
 }
+
+// To chi, a parameter with an expression is another route than one without:
+// the first answers what its expression matches, and the second the rest.
+func TestParameterWithAnExpressionIsNotAConflict(t *testing.T) {
+	r := chi.NewRouter()
+	r.Get("/api/auth/users/{number:[0-9]+}", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	if err := New(r).Mount(httpapi.Route{Method: http.MethodGet, Path: "/api/auth/users/{id}", Handler: func(*httpapi.RequestContext) error { return nil }}); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]int{"/api/auth/users/42": http.StatusTeapot, "/api/auth/users/ada": http.StatusOK} {
+		w := httptest.NewRecorder()
+		r.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		if w.Code != want {
+			t.Errorf("GET %s = %d, want %d", path, w.Code, want)
+		}
+	}
+}

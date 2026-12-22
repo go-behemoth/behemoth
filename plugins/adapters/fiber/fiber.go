@@ -74,10 +74,18 @@ func (fd *FiberDriver) Mount(routes ...httpapi.Route) error {
 
 type routeKey struct{ method, path string }
 
+// paramName matches a parameter's colon and name, up to one of the
+// characters that end a name in fiber: ":id" of ":id" and of ":id<int>".
+// What follows the name stays in the key, because fiber matches fewer or
+// more paths with it: a constraint, or the mark of an optional parameter.
+var paramName = regexp.MustCompile(`:[^/\-.:?<+*\\]+`)
+
 // newRouteKey returns the key two routes share when app would match the
-// same requests to them: fiber ignores case unless Config.CaseSensitive is
-// set, and a trailing slash unless Config.StrictRouting is set.
+// same requests to them: fiber ignores the names of the parameters, case
+// unless Config.CaseSensitive is set, and a trailing slash unless
+// Config.StrictRouting is set.
 func newRouteKey(cfg fiber.Config, method, path string) routeKey {
+	path = paramName.ReplaceAllString(path, ":")
 	if !cfg.CaseSensitive {
 		path = strings.ToLower(path)
 	}

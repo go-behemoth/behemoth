@@ -220,7 +220,7 @@ Fiber differs from the `net/http` routers in a few ways that reach your hooks an
 | The request | Handlers and hooks get a `*http.Request` like on any other router. The adapter builds it from Fiber's request and copies it, so it stays valid after the handler returns. You do not need `Config.Immutable` for Behemoth. |
 | The context | It is `c.Context()`. To pass a context to Behemoth, such as the span of a tracing middleware, set it in your middleware with `c.SetContext`. It is not cancelled when the client disconnects. |
 | The client's address | Behemoth reads the connection's address and `RouterConfig.TrustedProxies`, as on every router. Fiber's `TrustProxy` setting does not apply to Behemoth's routes. |
-| Path parameters | A plugin reads them decoded (`a b` for `a%20b`), as on the other routers, whether or not you set `Config.UnescapePath`. |
+| Path parameters | A plugin reads them decoded (`a b` for `a%20b`), whether or not you set `Config.UnescapePath`. |
 | A request URI Go cannot parse | The route answers `400`. One example is a path with a broken percent escape, such as `%zz`. |
 | `HEAD` requests | Fiber answers them with the matching `GET` route unless you set `Config.DisableHeadAutoRegister`. |
 
@@ -247,7 +247,9 @@ r := chi.NewRouter()
 // HTTP: chiadapter.New(r)
 ```
 
-The Echo adapter returns an error for a route that your Echo instance already has with the same method and path. It checks this itself, so the result does not depend on Echo's `AllowOverwritingRoute` setting, which `echo.New` turns on from v5.4.
+The Echo adapter returns an error for a route that your Echo instance already has with the same path, and with the same method or for every method (`e.Any`). It checks this itself, so the result does not depend on Echo's `AllowOverwritingRoute` setting, which `echo.New` turns on from v5.4.
+
+On every router, two paths that differ only in the names of their parameters, such as `/users/{id}` and `/users/{name}`, are the same route.
 
 The Gin and chi adapters also take a group. Behemoth's routes then sit behind the group's prefix and its middleware:
 
@@ -273,3 +275,22 @@ func (p *Plugin) Routes() []httpapi.Route {
 ```
 
 Each adapter translates the syntax for its router.
+
+The routers don't treat every request the same way. A plugin that has to work on all of them can't rely on the answers below. They are for a plugin with the route `GET /users/{id}`:
+
+| Request | `net/http` | Gin | Echo | chi | Fiber |
+| --- | --- | --- | --- | --- | --- |
+| `GET /users/ada%40example.com` | `ada@example.com` | `ada@example.com` | `ada%40example.com` | `ada%40example.com` | `ada@example.com` |
+| `GET /users/a%2Fb` | `a/b` | 404 | `a%2Fb` | `a%2Fb` | `a/b` |
+| `GET /users/42/` | 404 | 301 to `/users/42` | `42/` | 404 | `42` |
+| `GET /users/42/keys` | 404 | 404 | `42/keys` | 404 | 404 |
+| `GET /USERS/42` | 404 | 404 | 404 | 404 | `42` |
+| `HEAD /users/42` | 200 | 404 | 405 | 405 | 200 |
+| `POST /users/42` | 405 | 404 | 405 | 405 | 405 |
+| `GET /users/me`, with a route of its own mounted after `/users/{id}` | the route `/users/me` | the route `/users/me` | the route `/users/me` | the route `/users/me` | the route `/users/{id}` |
+
+A value in the table is what `rctx.Param("id")` returns. The answers are for routers with their default settings. To avoid the differences:
+
+- Send an ID that needs no escaping, or put the value in the query or the body.
+- Check the parameter's form in the handler, and refuse a value with a slash.
+- Return a route with a fixed path before a route whose parameter matches the same path.

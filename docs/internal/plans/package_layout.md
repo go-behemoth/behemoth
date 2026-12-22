@@ -70,7 +70,7 @@ The table lists the packages in the order they may import each other. A package 
 | 9 | `core/hooks` | `core` and earlier rows |
 | 10 | `auth`, `dispatch`, `ratelimit`, `messaging` | rows 1 to 9 |
 | 11 | `httpapi`, in part 2 | rows 1 to 9 |
-| 12 | `plugins/*`, the framework adapters included | rows 1 to 9 and 11. `plugins/username` and `plugins/phonenumber` also import `plugins/emailpassword`. |
+| 12 | `plugins/*`, the framework adapters included, and `internal/routertest` | rows 1 to 9 and 11. `plugins/username` and `plugins/phonenumber` also import `plugins/emailpassword`. |
 | 13 | `engine`, `internal/migratecmd`, `cli`, `cmd/behemoth` | every earlier row. `internal/migratecmd` and `cli` also import `engine`, `cli` imports `internal/migratecmd`, and `cmd/behemoth` imports `cli`. |
 | 14 | `service`, in a module of its own, and the packages below it | every earlier row. The packages below it also import `service`. |
 | 15 | `examples/*`, `tests` | every earlier row |
@@ -86,6 +86,7 @@ A plugin imports no package of row 10. It reaches the implementations through th
 | `config` | `Decode`, which fills an options struct from a section of a configuration file, and `Keys`, which lists the keys the struct takes. See [ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md). | new |
 | `internal/secretcmd` | the command `behemoth secret generate`, which prints a new master secret or a webhook secret. `cli`, the launcher in `cmd/behemoth`, and the standalone service run it. It imports only the standard library, so the launcher links nothing else of Behemoth. | new |
 | `internal/migratecmd` | the commands `generate` and `migrate`, for a program that says what its name is, which flags it adds, and how it prepares its application. `cli` runs it, and the standalone service will. | `cli` |
+| `internal/routertest` | the contract suite of the router adapters: what Behemoth promises on every router, and where the routers differ. The tests of the router adapters run it. | new |
 | `errs` | the error taxonomy | `errors` |
 | `schema` | the schema contracts, the registry, the field types, and the public view | `types/schema`, `types/public_view.go` |
 | `crypto` | the crypto contracts and their implementations | `types/cryptotypes`, `crypto` |
