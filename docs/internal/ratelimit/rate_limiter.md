@@ -107,7 +107,7 @@ With a limit of 10 a minute, a client's attempts look like this:
 
 - **A refused attempt is counted.** The count keeps rising, but the window ends when it was going to. A client that keeps trying is not punished with a longer wait, and does not get through earlier.
 - **Retry-after is the time left**, from the `resetAt` the counter returns. It is capped at the window's length and never negative, because the counter's clock may not be this process's.
-- **One attempt per key and window is the first refusal.** The database counter never returns the same count twice in a window (see *`IncrementRateLimit(ctx, key, ttl)`*), and Redis's `INCR` is atomic. So only one attempt sees `Max+1`, whichever replica counts it.
+- **One attempt per key and window is the first refusal.** The database counter never returns the same count twice in a window (see *`IncrementRateLimit(ctx, key, ttl)`*), and Redis's `INCR` is atomic. So only one attempt sees `Max+1`, whichever replica counts it. On Redis, none may: see *The Redis counter*.
 
 ### The core rules
 
@@ -335,6 +335,7 @@ return {count, ttl}
 - **`resetAt` is this process's clock plus the key's remaining lifetime.** Redis's clock and the application's don't have to agree.
 - **Keys are prefixed `ratelimit:`**, apart from the session cache's `session:` keys.
 - **Redis removes the key itself.** There is nothing to purge.
+- **An attempt can count more than once.** When a connection ends before the reply, go-redis sends the script again, up to three times by default. Redis may have run it already, so the count can be too high. It is never too low. A count that goes from `Max` to `Max+2` this way skips `Max+1`, and the window gets no `ratelimit.exceeded` event. Turning the repeat off would be worse for the user: the attempt has counted all the same, and under `FailClosed` the request would get a `503`. `TestLibraryRepeatsACommandWithoutAReply` in `storage/adapters/redis` checks when go-redis repeats a command.
 
 ### Limit of the interface
 

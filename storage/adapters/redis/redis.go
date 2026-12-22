@@ -96,6 +96,10 @@ return {count, ttl}
 // The end of the window is this process's clock plus the key's remaining
 // lifetime, so it does not depend on the clocks of Redis and the application
 // agreeing.
+//
+// An attempt can count more than once. When a connection ends before the
+// reply, go-redis sends the script again, up to MaxRetries times, and the
+// server may have run it already. The count is then too high, never too low.
 func (rkv *RedisAdapter) Increment(ctx context.Context, key string, ttl time.Duration) (int64, time.Time, error) {
 	if key == "" {
 		return 0, time.Time{}, errs.NewEmptyKey("Increment", nil)

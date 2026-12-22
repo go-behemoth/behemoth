@@ -23,6 +23,13 @@ import (
 // client waiting. closed gets a value for each connection the client closed.
 func fakeRedis(t *testing.T, reply func(command string) string) (addr string, closed <-chan struct{}) {
 	t.Helper()
+	return fakeServer(t, func(words []string) (string, bool) { return reply(strings.ToUpper(words[0])), true })
+}
+
+// fakeServer is fakeRedis with a reply that gets all of a command's words,
+// and that drops the connection after its answer when keep is false.
+func fakeServer(t *testing.T, reply func(words []string) (answer string, keep bool)) (addr string, closed <-chan struct{}) {
+	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -39,11 +46,12 @@ func fakeRedis(t *testing.T, reply func(command string) string) (addr string, cl
 				defer func() { _ = conn.Close(); ended <- struct{}{} }()
 				r := bufio.NewReader(conn)
 				for {
-					command, err := readCommand(r)
+					words, err := readCommand(r)
 					if err != nil {
 						return
 					}
-					if _, err := io.WriteString(conn, reply(command)); err != nil {
+					answer, keep := reply(words)
+					if _, err := io.WriteString(conn, answer); err != nil || !keep {
 						return
 					}
 				}
@@ -54,30 +62,34 @@ func fakeRedis(t *testing.T, reply func(command string) string) (addr string, cl
 }
 
 // readCommand reads one command, an array of bulk strings, and returns its
-// first word in upper case.
-func readCommand(r *bufio.Reader) (string, error) {
+// words.
+func readCommand(r *bufio.Reader) ([]string, error) {
+	n, err := readLength(r, "*")
+	if err != nil {
+		return nil, err
+	}
+	words := make([]string, n)
+	for i := range words {
+		size, err := readLength(r, "$")
+		if err != nil {
+			return nil, err
+		}
+		word := make([]byte, size+len("\r\n"))
+		if _, err := io.ReadFull(r, word); err != nil {
+			return nil, err
+		}
+		words[i] = string(word[:size])
+	}
+	return words, nil
+}
+
+// readLength reads a line that holds prefix and a number, such as "*3".
+func readLength(r *bufio.Reader, prefix string) (int, error) {
 	line, err := r.ReadString('\n')
 	if err != nil {
-		return "", err
+		return 0, err
 	}
-	n, err := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, "*")))
-	if err != nil {
-		return "", err
-	}
-	var name string
-	for i := range n {
-		if _, err := r.ReadString('\n'); err != nil { // the length
-			return "", err
-		}
-		word, err := r.ReadString('\n')
-		if err != nil {
-			return "", err
-		}
-		if i == 0 {
-			name = strings.ToUpper(strings.TrimSpace(word))
-		}
-	}
-	return name, nil
+	return strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(line, prefix)))
 }
 
 // answer replies as a server that knows PING and no HELLO.
