@@ -19,6 +19,7 @@ The code it refers to lives in:
 - `messaging/post.go`: `MailPoster` and `SMSPoster`, the senders that post each message to a URL, and `PostOptions`, their section of a configuration file
 - `webhook/`: the signature of those posts. `Poster` makes it, and `Verify` checks it
 - `storage/database/`: `Open`, which opens the database that a section of a configuration file names, through the `Opener` of a storage adapter module, such as `postgres.Opener`
+- `storage/keyvalue/`: `Open`, which opens the key-value storage that a section of a configuration file names
 - `messaging/`: `DefaultMailer` and `DefaultSMS`, whose shared send queue (`sendqueue.go`) runs background workers
 - `store/purge.go`: `Store.Purge`, which runs every purge once
 - `engine/purge.go`: `PurgeConfig` and the timer that runs `Store.Purge` in an instance

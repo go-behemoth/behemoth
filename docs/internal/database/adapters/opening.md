@@ -4,7 +4,8 @@ This document explains how a program configured by a file opens its database: `d
 
 The code lives in:
 
-- `storage/database/open.go`: `Opener`, `OpenInput`, `Opened`, `Config`, `Pool`, and `Open`, with the DSN redaction (`redact`, `passwordsIn`)
+- `storage/database/open.go`: `Opener`, `OpenInput`, `Opened`, `Config`, `Pool`, and `Open`
+- `internal/openbyname/openbyname.go`: `Find`, `Current`, and the DSN redaction (`Redact`, `passwordsIn`). `keyvalue.Open`, which opens a key-value storage by name, uses them too.
 - `storage/adapters/postgres/open.go`: `postgres.Opener`
 - `storage/adapters/mysql/open.go`: `mysql.Opener`
 - `tests/storage/open_test.go`: each opener against a real database, with lib/pq and pgx for PostgreSQL
@@ -51,7 +52,7 @@ The opener pings within the context `Open` gets, and returns the error. A databa
 lib/pq quotes a URL it can't parse whole, password included: `parse "postgres://app:PASSWORD@db:x/app": invalid port`. pgx masks the password itself, and go-sql-driver/mysql quotes neither. `Open` removes them for every opener, so a third-party opener gets the same guarantee:
 
 - `passwordsIn` finds the password in a URL (as written and percent-decoded), in key-value pairs (`password=`, `pwd=`, quoted or not, also in a URL's query), and in MySQL's `user:PASSWORD@tcp(...)/db`.
-- `redact` replaces the DSN and each password, the longest first, so that one password inside another doesn't leave a piece of the longer one.
+- `Redact` replaces the DSN and each password, the longest first, so that one password inside another doesn't leave a piece of the longer one.
 - An error whose text it changed is a new error that doesn't wrap the original, since the original's text still holds them. An error it didn't change is wrapped, so `errors.Is` and the category still work.
 
 L86 in `docs/ongoing.md` records that a password of one or two characters also replaces unrelated text.
