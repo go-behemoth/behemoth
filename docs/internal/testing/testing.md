@@ -5,6 +5,7 @@ This document explains where Behemoth's tests are, what CI runs them against, ho
 The code lives in:
 
 - `.github/workflows/go.yml`: the CI workflow
+- `.github/workflows/vulncheck.yml`, `scripts/vulncheck.sh`: the vulnerability scan
 - `scripts/coverage.sh`: runs the tests of a module with coverage, and merges and checks the profiles
 - `scripts/coverage_targets.txt`: the coverage target of each published package
 - `.github/codecov.yml`: what Codecov does with the uploaded profile
@@ -62,6 +63,16 @@ The newest releases of SQL Server and MongoDB, 2025 and 8, don't run on GitHub's
 - **SQL Server 2025** stops at startup on the runners with a fatal error in its platform layer (`Reason: 0x00000002`, `Last errno: 11`). SQL Server 2019 starts there. On the development machine, 2025 starts when the container is limited to four logical CPUs of two cores (`--cpuset-cpus=0-3`). Without the limit it stops with an assertion on the hybrid CPU's topology. The cause on the runners is not known.
 
 Put each back into `newest` once it starts on `ubuntu-latest`.
+
+### The vulnerability scan
+
+`vulncheck.yml` runs `scripts/vulncheck.sh`, which scans every module, its tests, and the Go standard library with `govulncheck`. It runs every Monday, and on a push or a pull request that changes a `go.mod` or a `go.sum`. Run the script yourself to get the same scan.
+
+- **What fails it:** code that can reach a vulnerable function. A vulnerability in a package that is required and not called is mentioned in the output.
+- **Why it doesn't block a merge:** a vulnerability published overnight would fail pull requests that have nothing to do with it. `test-suite` therefore doesn't need the scan.
+- **Why next to Dependabot:** Dependabot's alerts compare versions with GitHub's advisories. The Go vulnerability database has entries without an advisory. In December 2026, two of them for `golang.org/x/net` applied to six modules.
+- **The Go release:** the one the Dockerfiles build the images with. Move it together with them.
+- **The version of `govulncheck`:** the workflow names it, and Dependabot doesn't raise it.
 
 ---
 
