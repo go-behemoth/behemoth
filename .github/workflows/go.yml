@@ -250,7 +250,7 @@ jobs:
       run: go test -count=1 ./image/...
 
     # The Compose file of examples/service. config reads it as up would, and
-    # fails on a wrong key or a variable that interpolates wrongly. Its README
+    # fails on a wrong key, or on a variable that has no value. Its README
     # writes HOST_UID and HOST_GID in a .env file.
     - name: Check the Compose example
       working-directory: examples/service

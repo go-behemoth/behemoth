@@ -84,7 +84,7 @@ docker compose up -d --force-recreate migrate serve
 
 ## Run it on Kubernetes
 
-The manifests in `kubernetes/` have no database. They read the connection string of yours from a Secret.
+The manifests in `kubernetes/` have no database. They read your database's connection string from a Secret.
 
 | Folder | Holds |
 | --- | --- |
@@ -95,7 +95,7 @@ The manifests in `kubernetes/` have no database. They read the connection string
 
 1. Push the image to your registry, and name it under `images` in `kubernetes/shared/kustomization.yaml`. A local cluster can take the local build instead, such as with `kind load docker-image behemothd:local`.
 
-2. Set `router.base_url` in `kubernetes/shared/config.yaml` to the address that your Ingress or Gateway serves. Behind one, also set `router.trusted_proxies` to the addresses of its pods, so that the rate limits count each client apart and not every request as the proxy's.
+2. Set `router.base_url` in `kubernetes/shared/config.yaml` to the address that your Ingress or Gateway serves. Behind one, also set `router.trusted_proxies` to the addresses of its pods. Without it, the rate limits take every request for one of the proxy's, and count all the clients together.
 
 3. Create the two Secrets, the master secret and the connection string:
 
