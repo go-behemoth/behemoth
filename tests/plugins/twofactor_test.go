@@ -359,10 +359,8 @@ func TestTwoFactorRegenerateRecoveryCodes(t *testing.T) {
 // Status needs a session only.
 func TestTwoFactorSetupNeedsAFreshSession(t *testing.T) {
 	ctx := context.Background()
-	app := bootTwoFactor(t, twofactor.Options{Issuer: "Example"}, func(cfg *engine.BootConfig) {
-		cfg.Session.FreshAge = 200 * time.Millisecond
-	})
-	user, signedIn, _ := app.signedIn(t, "ada@example.com")
+	app := bootTwoFactor(t, twofactor.Options{Issuer: "Example"}, nil)
+	user, _, raw := app.signedIn(t, "ada@example.com")
 	enroll := func(ctx context.Context) error {
 		_, err := app.plugin.Enroll(ctx, twofactor.EnrollRequest{Method: twofactor.MethodTOTP})
 		return err
@@ -374,9 +372,9 @@ func TestTwoFactorSetupNeedsAFreshSession(t *testing.T) {
 	assert.True(t, errs.IsCode(enroll(presenting(ctx, app.ac, pendingRaw)), errs.CodeSessionPending))
 	assert.NoError(t, enroll(actingFor(ctx, user.ID)), "a system caller acting for the user passes")
 
-	time.Sleep(300 * time.Millisecond)
-	assert.True(t, errs.IsCode(enroll(signedIn), errs.CodeSessionNotFresh))
-	_, err = app.plugin.Status(signedIn)
+	stale := presentingStale(t, ctx, app.ac, raw)
+	assert.True(t, errs.IsCode(enroll(stale), errs.CodeSessionNotFresh))
+	_, err = app.plugin.Status(stale)
 	assert.NoError(t, err, "reading the methods needs no fresh session")
 }
 
