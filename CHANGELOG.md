@@ -216,6 +216,8 @@ Tags are never moved or deleted after they are pushed.
 ### Removed
 
 - `behemoth.Environment`, `behemoth.EnvProduction`, `behemoth.EnvDev`, and `crypto.KeyManagerConfig.Environment`. Only the key manager read the field, and it changed nothing but an error message: the key manager refused an empty secret in every environment. Remove the field from your `KeyManagerConfig`. The error for an empty secret now says that it is empty, as in `version 1 is empty`.
+- `utils.GenerateRandomString`, `utils.GenerateState`, and `utils.CurrentTimestamp`, which nothing in Behemoth called. For a random string, use `rand.Text` of `crypto/rand`.
+- The `storage` package of the core module. Its one exported name was the interface `ScannableRow`, which nothing used. The packages and modules under `storage/`, such as `storage/database` and the adapters, stay.
 
 ### Fixed
 

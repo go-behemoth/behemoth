@@ -59,7 +59,7 @@ The table lists the packages in the order they may import each other. A package 
 
 | Row | Packages | Imports from Behemoth |
 | --- | --- | --- |
-| 1 | `clause`, `utils`, `identity`, `storage`, `config`, `internal/secretcmd`, `internal/pathparam` | none |
+| 1 | `clause`, `utils`, `identity`, `config`, `internal/secretcmd`, `internal/pathparam` | none |
 | 2 | `behemoth`, the root package | `clause` |
 | 3 | `errs` | the root package |
 | 4 | `telemetry` | the root package, `errs`, `identity` |
