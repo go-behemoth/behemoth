@@ -480,7 +480,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 			user := app.signUp(t)
 			token := app.mail.to(t, core.MailEmailVerification, user.Email).Token
 			return func() error {
-				_, err := app.verification.Verify(ctx, token)
+				_, err := app.verification.Verify(ctx, emailverification.VerifyRequest{Token: token})
 				return err
 			}
 		},
@@ -499,7 +499,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 			require.NoError(t, err)
 			token := app.mail.to(t, core.MailEmailChange, to).Token
 			return func() error {
-				_, err := app.verification.ConfirmChange(ctx, token)
+				_, err := app.verification.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: token})
 				return err
 			}
 		},
@@ -508,11 +508,11 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 			to := app.email()
 			_, err := app.verification.RequestChange(actingFor(ctx, user.ID), emailverification.ChangeRequest{NewEmail: to})
 			require.NoError(t, err)
-			_, err = app.verification.ConfirmChange(ctx, app.mail.to(t, core.MailEmailChange, to).Token)
+			_, err = app.verification.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: app.mail.to(t, core.MailEmailChange, to).Token})
 			require.NoError(t, err)
 			token := app.mail.to(t, core.MailEmailChangeNotice, user.Email).Token
 			return func() error {
-				_, err := app.verification.RevertChange(ctx, token)
+				_, err := app.verification.RevertChange(ctx, emailverification.RevertChangeRequest{Token: token})
 				return err
 			}
 		},

@@ -129,22 +129,22 @@ func TestEmailChangeConfirmAndRevert(t *testing.T) {
 
 	assert.Equal(t, "ada@example.com", app.emailOf(t, user.ID), "nothing changes until the new address confirms")
 
-	changed, err := app.plugin.ConfirmChange(ctx, confirm.Token)
+	changed, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 	require.NoError(t, err)
 	assert.Equal(t, "ada@new.example.com", changed.User.Email)
 	assert.True(t, changed.User.EmailVerified, "the link showed who controls the new address")
 	assert.Equal(t, "/settings", changed.RedirectURL)
 	assert.True(t, app.sessionWorks(rawSession), "a confirmed change leaves the sessions alone")
-	_, err = app.plugin.ConfirmChange(ctx, confirm.Token)
+	_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 	assert.True(t, invalidChangeLink(err), "a confirmation works once: %v", err)
 
-	reverted, err := app.plugin.RevertChange(ctx, notice.Token)
+	reverted, err := app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: notice.Token})
 	require.NoError(t, err)
 	assert.Equal(t, "ada@example.com", reverted.Email)
 	assert.True(t, reverted.EmailVerified)
 	assert.Equal(t, "ada@example.com", app.emailOf(t, user.ID))
 	assert.False(t, app.sessionWorks(rawSession), "undoing a change ends every session")
-	_, err = app.plugin.RevertChange(ctx, notice.Token)
+	_, err = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: notice.Token})
 	assert.True(t, invalidChangeLink(err), "a revert works once: %v", err)
 
 	time.Sleep(50 * time.Millisecond)
@@ -172,17 +172,17 @@ func TestEmailChangeRevertBeforeConfirm(t *testing.T) {
 
 	firstNotice, firstConfirm := app.requestChange(t, user.ID, "ada@one.example.com", 2)
 	secondNotice, secondConfirm := app.requestChange(t, user.ID, "ada@two.example.com", 4)
-	_, err := app.plugin.ConfirmChange(ctx, firstConfirm.Token)
+	_, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: firstConfirm.Token})
 	assert.True(t, invalidChangeLink(err), "the second request replaced the first: %v", err)
 
-	kept, err := app.plugin.RevertChange(ctx, firstNotice.Token)
+	kept, err := app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: firstNotice.Token})
 	require.NoError(t, err)
 	assert.Equal(t, "ada@example.com", kept.Email, "there was nothing to put back")
 	assert.False(t, app.sessionWorks(rawSession), "the sessions end all the same")
 
-	_, err = app.plugin.ConfirmChange(ctx, secondConfirm.Token)
+	_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: secondConfirm.Token})
 	assert.True(t, invalidChangeLink(err), "the pending change was dropped: %v", err)
-	_, err = app.plugin.RevertChange(ctx, secondNotice.Token)
+	_, err = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: secondNotice.Token})
 	assert.True(t, invalidChangeLink(err), "a revert link issued after the one that was used: %v", err)
 	assert.Equal(t, "ada@example.com", app.emailOf(t, user.ID))
 }
@@ -199,11 +199,11 @@ func TestEmailChangeOlderRevertLinkWins(t *testing.T) {
 		app = bootVerification(t, changeOptions())
 		user, _ := app.verifiedUser(t, "a@example.com")
 		noticeA, confirmB := app.requestChange(t, user.ID, "b@example.com", 2)
-		_, err := app.plugin.ConfirmChange(ctx, confirmB.Token)
+		_, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirmB.Token})
 		require.NoError(t, err)
 		noticeB, confirmC := app.requestChange(t, user.ID, "c@example.com", 4)
 		assert.Equal(t, "b@example.com", noticeB.To)
-		_, err = app.plugin.ConfirmChange(ctx, confirmC.Token)
+		_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirmC.Token})
 		require.NoError(t, err)
 		require.Equal(t, "c@example.com", app.emailOf(t, user.ID))
 		return app, user.ID, noticeA.Token, noticeB.Token
@@ -211,20 +211,20 @@ func TestEmailChangeOlderRevertLinkWins(t *testing.T) {
 
 	t.Run("the older link first", func(t *testing.T) {
 		app, userID, linkAtA, linkAtB := changedTwice(t)
-		restored, err := app.plugin.RevertChange(ctx, linkAtA)
+		restored, err := app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: linkAtA})
 		require.NoError(t, err)
 		assert.Equal(t, "a@example.com", restored.Email, "back to the first address, past the one in between")
-		_, err = app.plugin.RevertChange(ctx, linkAtB)
+		_, err = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: linkAtB})
 		assert.True(t, invalidChangeLink(err), "the link at B can't take the account back: %v", err)
 		assert.Equal(t, "a@example.com", app.emailOf(t, userID))
 	})
 
 	t.Run("the newer link first", func(t *testing.T) {
 		app, userID, linkAtA, linkAtB := changedTwice(t)
-		restored, err := app.plugin.RevertChange(ctx, linkAtB)
+		restored, err := app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: linkAtB})
 		require.NoError(t, err)
 		assert.Equal(t, "b@example.com", restored.Email)
-		restored, err = app.plugin.RevertChange(ctx, linkAtA)
+		restored, err = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: linkAtA})
 		require.NoError(t, err, "using the link at B did not end the older link at A")
 		assert.Equal(t, "a@example.com", restored.Email)
 		assert.Equal(t, "a@example.com", app.emailOf(t, userID))
@@ -238,10 +238,10 @@ func (app *verificationApp) changedTwice(t *testing.T) (userID, linkAtA, linkAtB
 	ctx := context.Background()
 	user, _ := app.verifiedUser(t, "a@example.com")
 	noticeA, confirmB := app.requestChange(t, user.ID, "b@example.com", 2)
-	_, err := app.plugin.ConfirmChange(ctx, confirmB.Token)
+	_, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirmB.Token})
 	require.NoError(t, err)
 	noticeB, confirmC := app.requestChange(t, user.ID, "c@example.com", 4)
-	_, err = app.plugin.ConfirmChange(ctx, confirmC.Token)
+	_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirmC.Token})
 	require.NoError(t, err)
 	require.Equal(t, "c@example.com", app.emailOf(t, user.ID))
 	return user.ID, noticeA.Token, noticeB.Token
@@ -255,16 +255,16 @@ func TestEmailChangeConfirmCannotUndoARevert(t *testing.T) {
 	app := bootVerification(t, changeOptions())
 	user, _ := app.verifiedUser(t, "a@example.com")
 	noticeA, confirmB := app.requestChange(t, user.ID, "b@example.com", 2)
-	_, err := app.plugin.ConfirmChange(ctx, confirmB.Token)
+	_, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirmB.Token})
 	require.NoError(t, err)
 	_, confirmC := app.requestChange(t, user.ID, "c@example.com", 4)
 
 	var reverted *models.User
 	var revertErr error
 	app.gap.open(models.UserID, user.ID, false, func() {
-		reverted, revertErr = app.plugin.RevertChange(ctx, noticeA.Token)
+		reverted, revertErr = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: noticeA.Token})
 	})
-	_, err = app.plugin.ConfirmChange(ctx, confirmC.Token)
+	_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirmC.Token})
 	require.NoError(t, revertErr, "the revert ran in the gap")
 	require.NotNil(t, reverted)
 	assert.Equal(t, "a@example.com", reverted.Email)
@@ -284,9 +284,9 @@ func TestEmailChangeNewerRevertCannotUndoAnOlderOne(t *testing.T) {
 	var restored *models.User
 	var olderErr error
 	app.gap.open(models.UserID, userID, false, func() {
-		restored, olderErr = app.plugin.RevertChange(ctx, linkAtA)
+		restored, olderErr = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: linkAtA})
 	})
-	_, err := app.plugin.RevertChange(ctx, linkAtB)
+	_, err := app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: linkAtB})
 	require.NoError(t, olderErr, "the older revert ran in the gap")
 	require.NotNil(t, restored)
 	assert.Equal(t, "a@example.com", restored.Email)
@@ -304,7 +304,7 @@ func TestEmailChangeKeepsTheOldAddress(t *testing.T) {
 	user, _ := app.verifiedUser(t, "ada@example.com")
 	other, _ := app.verifiedUser(t, "grace@example.com")
 	notice, confirm := app.requestChange(t, user.ID, "ada@new.example.com", 2)
-	_, err := app.plugin.ConfirmChange(ctx, confirm.Token)
+	_, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 	require.NoError(t, err)
 
 	_, err = app.passwords.SignUp(ctx, behemoth.M{"email": "Ada@example.com", "password": "correct horse"})
@@ -315,7 +315,7 @@ func TestEmailChangeKeepsTheOldAddress(t *testing.T) {
 	assert.True(t, changeError(err, errs.CategoryConflict, "email_taken"), "a direct write of it: %v", err)
 	assert.Equal(t, "grace@example.com", app.emailOf(t, other.ID))
 
-	restored, err := app.plugin.RevertChange(ctx, notice.Token)
+	restored, err := app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: notice.Token})
 	require.NoError(t, err)
 	assert.Equal(t, "ada@example.com", restored.Email, "the link puts the address back")
 	_, err = app.ac.Store.FindReservedValue(ctx, models.UserEmail, "ada@example.com")
@@ -334,7 +334,7 @@ func TestEmailChangeReservationEnds(t *testing.T) {
 		app := bootVerification(t, changeOptions())
 		user, _ := app.verifiedUser(t, "ada@example.com")
 		_, confirm := app.requestChange(t, user.ID, "ada@new.example.com", 2)
-		_, err := app.plugin.ConfirmChange(ctx, confirm.Token)
+		_, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 		require.NoError(t, err)
 		return app, user
 	}
@@ -342,7 +342,7 @@ func TestEmailChangeReservationEnds(t *testing.T) {
 	t.Run("the account changes back to it", func(t *testing.T) {
 		app, user := changed(t)
 		_, confirm := app.requestChange(t, user.ID, "ada@example.com", 4)
-		back, err := app.plugin.ConfirmChange(ctx, confirm.Token)
+		back, err := app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 		require.NoError(t, err, "the reservation does not refuse its own account")
 		assert.Equal(t, "ada@example.com", back.User.Email)
 	})
@@ -366,7 +366,7 @@ func TestEmailChangeReservationEnds(t *testing.T) {
 	t.Run("an older link ends a newer one", func(t *testing.T) {
 		app := bootVerification(t, changeOptions())
 		_, linkAtA, _ := app.changedTwice(t)
-		_, err := app.plugin.RevertChange(ctx, linkAtA)
+		_, err := app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: linkAtA})
 		require.NoError(t, err)
 		assert.NoError(t, signUp(app, "b@example.com"), "the link at b@ was revoked, so b@ is free")
 		assert.NoError(t, signUp(app, "c@example.com"), "c@ was never reserved")
@@ -393,14 +393,14 @@ func TestEmailChangeToAnAddressThatIsTaken(t *testing.T) {
 	// Free at the request, taken before the confirm.
 	_, confirm := app.requestChange(t, user.ID, "ada@new.example.com", 3)
 	app.verifiedUser(t, "ada@new.example.com")
-	_, err = app.plugin.ConfirmChange(ctx, confirm.Token)
+	_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 	assert.True(t, emailTaken(err), "%v", err)
 	assert.Equal(t, "ada@example.com", app.emailOf(t, user.ID))
 
 	// The old address is taken after a change went through, by a write
 	// that its reservation did not stop.
 	notice, confirm := app.requestChange(t, user.ID, "ada@third.example.com", 5)
-	_, err = app.plugin.ConfirmChange(ctx, confirm.Token)
+	_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: confirm.Token})
 	require.NoError(t, err)
 	require.NoError(t, app.ac.DB.DeleteMany(ctx, &models.ReservedValue{}, clause.Expression{Conditions: []clause.Condition{
 		{Field: models.ReservedValueValue, Operator: clause.OpEqual, Value: "ada@example.com"},
@@ -408,7 +408,7 @@ func TestEmailChangeToAnAddressThatIsTaken(t *testing.T) {
 	app.verifiedUser(t, "ada@example.com")
 	_, rawSession, err := app.ac.SessionManager.Create(ctx, user.ID, core.SessionMeta{State: models.SessionActive})
 	require.NoError(t, err)
-	_, err = app.plugin.RevertChange(ctx, notice.Token)
+	_, err = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: notice.Token})
 	assert.True(t, emailTaken(err), "%v", err)
 	assert.Equal(t, "ada@third.example.com", app.emailOf(t, user.ID), "the old address could not be put back")
 	assert.False(t, app.sessionWorks(rawSession), "the sessions end all the same")
@@ -433,7 +433,7 @@ func TestEmailChangeNeedsItsNotice(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	msgs := app.mails(t, 1)
 	assert.Equal(t, core.MailEmailChangeNotice, msgs[0].Kind, "no confirmation was sent to the new address")
-	_, err = app.plugin.RevertChange(ctx, msgs[0].Token)
+	_, err = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: msgs[0].Token})
 	assert.True(t, invalidChangeLink(err), "the link of the notice that was not sent is revoked: %v", err)
 	failed := app.rec.Audit.OfType(string(emailverification.HookChangeRequestFailed))
 	require.Len(t, failed, 1)
@@ -560,9 +560,9 @@ func TestEmailChangeIsOptIn(t *testing.T) {
 	user, _ := app.verifiedUser(t, "ada@example.com")
 	_, err := app.plugin.RequestChange(actingFor(ctx, user.ID), emailverification.ChangeRequest{NewEmail: "ada@new.example.com"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
-	_, err = app.plugin.ConfirmChange(ctx, "token")
+	_, err = app.plugin.ConfirmChange(ctx, emailverification.ConfirmChangeRequest{Token: "token"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
-	_, err = app.plugin.RevertChange(ctx, "token")
+	_, err = app.plugin.RevertChange(ctx, emailverification.RevertChangeRequest{Token: "token"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
 	assert.Nil(t, app.mounted["/api/auth"+emailverification.PathChange].Handler, "its routes are not mounted")
 

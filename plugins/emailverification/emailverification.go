@@ -184,20 +184,10 @@ func (r *SendRequest) FromMap(data map[string]any) error {
 // share: "email", "redirect_url" and "metadata". A missing key is empty; a
 // value of the wrong type is a validation error.
 func requestFields(op string, data map[string]any) (email, redirect string, metadata behemoth.M, err error) {
-	field := func(key string) (string, error) {
-		switch v := data[key].(type) {
-		case nil:
-			return "", nil
-		case string:
-			return v, nil
-		default:
-			return "", errs.NewInvalidInputError(op, key, key+" must be a string", nil)
-		}
-	}
-	if email, err = field(keyEmail); err != nil {
+	if email, err = stringField(op, data, keyEmail); err != nil {
 		return "", "", nil, err
 	}
-	if redirect, err = field(keyRedirectURL); err != nil {
+	if redirect, err = stringField(op, data, keyRedirectURL); err != nil {
 		return "", "", nil, err
 	}
 	switch v := data[keyMetadata].(type) {
@@ -210,6 +200,20 @@ func requestFields(op string, data map[string]any) (email, redirect string, meta
 		return "", "", nil, errs.NewInvalidInputError(op, keyMetadata, keyMetadata+" must be an object", nil)
 	}
 	return email, redirect, metadata, nil
+}
+
+// stringField reads a string from a request body or a payload. A missing or
+// null key is empty; a value of another type is a validation error named
+// after the key.
+func stringField(op string, data map[string]any, key string) (string, error) {
+	switch v := data[key].(type) {
+	case nil:
+		return "", nil
+	case string:
+		return v, nil
+	default:
+		return "", errs.NewInvalidInputError(op, key, key+" must be a string", nil)
+	}
 }
 
 // SendResult is what SendVerification returns and what handlers on
@@ -228,6 +232,24 @@ func (r *SendResult) AuditSubject() (subjectType, subjectID string) {
 		return "", ""
 	}
 	return models.UserTable, r.UserID
+}
+
+// VerifyRequest is the input of Verify.
+type VerifyRequest struct {
+	// Token is the "token" query parameter of the link. Required.
+	Token string
+}
+
+// FromMap sets the request from a request body. A missing token is left
+// empty, for Verify to refuse. One that is not a string is a validation
+// error.
+func (r *VerifyRequest) FromMap(data map[string]any) error {
+	token, err := stringField("emailverification.Verify", data, keyToken)
+	if err != nil {
+		return err
+	}
+	r.Token = token
+	return nil
 }
 
 // VerifyResult is what Verify returns.
@@ -780,30 +802,34 @@ func isTokenRejection(err error) bool {
 	return errs.IsCategory(err, errs.CategoryToken) || errs.IsNotFound(err)
 }
 
-// Verify marks the email of the user a link was sent to as verified.
-// rawToken is the "token" query parameter of the link. A link works once.
-// It fires auth.emailVerification.beforeVerify, .afterVerify and
+// Verify marks the email of the user a link was sent to as verified. A link
+// works once. It fires auth.emailVerification.beforeVerify, .afterVerify and
 // .verifyFailed.
 //
 // A link that is unknown, expired, used or replaced by a newer one gets one
 // error, with the code ErrorCodeInvalidLink. So does a link of a user who
-// was deleted or whose email changed after it was sent.
+// was deleted or whose email changed after it was sent. A request without a
+// token is a validation error, and fires no hook point.
 //
 // It does not sign the user in: no session is created. It is the flow
 // behind POST /email/verify.
-func (p *Plugin) Verify(ctx context.Context, rawToken string) (*VerifyResult, error) {
-	hctx, err := p.operation(ctx, "emailverification.Verify")
+func (p *Plugin) Verify(ctx context.Context, req VerifyRequest) (*VerifyResult, error) {
+	const op = "emailverification.Verify"
+	hctx, err := p.operation(ctx, op)
 	if err != nil {
 		return nil, err
+	}
+	if req.Token == "" {
+		return nil, errs.NewInvalidInputError(op, keyToken, "token is required", nil)
 	}
 
 	// Read the token without consuming it, for the redirect URL and for
 	// the email the before point gets. A token that does not check out
 	// still goes through the flow, which refuses it and fires the failed
 	// point.
-	in := verifyInput{token: rawToken}
+	in := verifyInput{token: req.Token}
 	var redirect string
-	token, err := p.authContext.TokenManager.Verify(ctx, core.TokenKindEmailVerification, rawToken)
+	token, err := p.authContext.TokenManager.Verify(ctx, core.TokenKindEmailVerification, req.Token)
 	switch {
 	case err == nil:
 		in.email, _ = token.MetadataJSON[keyEmail].(string)
@@ -892,18 +918,24 @@ func publishEmail(hctx *core.HookContext, email string) {
 	hctx.Values[hooks.HookValueEmail] = email
 }
 
+// decode reads the request's JSON body into in. A body that is not a JSON
+// object is a validation error.
+func decode(rctx *httpapi.RequestContext, op string, in interface{ FromMap(map[string]any) error }) error {
+	var body behemoth.M
+	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
+		return errs.NewValidationError(op, "request", err)
+	}
+	return in.FromMap(body)
+}
+
 // handleSend answers every well-formed request the same: an unknown email,
 // an email that is verified already, and a link that could not be issued or
 // queued are all a 200, so the response does not tell which addresses have
 // an account. A validation error and a rate limit are reported, since they
 // do not depend on the account.
 func (p *Plugin) handleSend(rctx *httpapi.RequestContext) error {
-	var body behemoth.M
-	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
-		return errs.NewValidationError("emailverification.SendVerification", "request", err)
-	}
 	var req SendRequest
-	if err := req.FromMap(body); err != nil {
+	if err := decode(rctx, "emailverification.SendVerification", &req); err != nil {
 		return err
 	}
 
@@ -922,16 +954,12 @@ func (p *Plugin) handleSend(rctx *httpapi.RequestContext) error {
 // handleVerify returns Verify's error unchanged, and the router maps it: a
 // refused link is a typed unauthorized error (401).
 func (p *Plugin) handleVerify(rctx *httpapi.RequestContext) error {
-	var body behemoth.M
-	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
-		return errs.NewValidationError("emailverification.Verify", "request", err)
-	}
-	rawToken, _ := body[keyToken].(string)
-	if rawToken == "" {
-		return errs.NewInvalidInputError("emailverification.Verify", keyToken, "token is required", nil)
+	var req VerifyRequest
+	if err := decode(rctx, "emailverification.Verify", &req); err != nil {
+		return err
 	}
 
-	result, err := p.Verify(rctx.Ctx, rawToken)
+	result, err := p.Verify(rctx.Ctx, req)
 	if err != nil {
 		return err
 	}

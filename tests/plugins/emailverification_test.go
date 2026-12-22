@@ -128,16 +128,16 @@ func TestEmailVerificationAfterSignUp(t *testing.T) {
 	assert.True(t, strings.HasPrefix(msg.URL, "https://app.example.com/auth/verify-email?token="), msg.URL)
 	assert.WithinDuration(t, time.Now().Add(emailverification.DefaultTTL), msg.ExpiresAt, time.Minute)
 
-	result, err := app.plugin.Verify(ctx, msg.Token)
+	result, err := app.plugin.Verify(ctx, emailverification.VerifyRequest{Token: msg.Token})
 	require.NoError(t, err)
 	assert.True(t, result.User.EmailVerified)
 	stored, err := app.ac.Store.FindUserByID(ctx, user.ID)
 	require.NoError(t, err)
 	assert.True(t, stored.EmailVerified)
 
-	_, err = app.plugin.Verify(ctx, msg.Token)
+	_, err = app.plugin.Verify(ctx, emailverification.VerifyRequest{Token: msg.Token})
 	assert.True(t, invalidVerificationLink(err), "a link works once: %v", err)
-	_, err = app.plugin.Verify(ctx, "not-a-token")
+	_, err = app.plugin.Verify(ctx, emailverification.VerifyRequest{Token: "not-a-token"})
 	assert.True(t, invalidVerificationLink(err), "an unknown token gets the same answer: %v", err)
 
 	// Asking again for a verified user sends nothing.
@@ -172,10 +172,10 @@ func TestEmailVerificationAfterEmailChange(t *testing.T) {
 	assert.False(t, updated.EmailVerified)
 	second := app.mail(t, 2)
 	assert.Equal(t, "ada@new.example.com", second.To)
-	_, err = app.plugin.Verify(ctx, first.Token)
+	_, err = app.plugin.Verify(ctx, emailverification.VerifyRequest{Token: first.Token})
 	assert.True(t, invalidVerificationLink(err), "the link sent to the old address: %v", err)
 
-	result, err := app.plugin.Verify(ctx, second.Token)
+	result, err := app.plugin.Verify(ctx, emailverification.VerifyRequest{Token: second.Token})
 	require.NoError(t, err)
 	assert.True(t, result.User.EmailVerified)
 
@@ -197,7 +197,7 @@ func TestEmailVerificationAfterEmailChange(t *testing.T) {
 	vouched, err := app.ac.Store.UpdateUser(ctx, user.ID, behemoth.M{models.UserEmail: "ada@fourth.example.com", models.UserEmailVerified: true})
 	require.NoError(t, err)
 	assert.True(t, vouched.EmailVerified)
-	_, err = app.plugin.Verify(ctx, third.Token)
+	_, err = app.plugin.Verify(ctx, emailverification.VerifyRequest{Token: third.Token})
 	assert.True(t, invalidVerificationLink(err), "the link for the third address: %v", err)
 	time.Sleep(50 * time.Millisecond) // nothing more is queued
 	assert.Equal(t, 3, app.outbox.count())
@@ -216,7 +216,7 @@ func TestEmailVerificationRoutes(t *testing.T) {
 
 	user, _ := app.signUp(t, "ada@example.com", 1)
 	done, mail := app.signUp(t, "grace@example.com", 2)
-	_, err := app.plugin.Verify(context.Background(), mail.Token)
+	_, err := app.plugin.Verify(context.Background(), emailverification.VerifyRequest{Token: mail.Token})
 	require.NoError(t, err)
 
 	pending := call(t, app.ac, send, `{"email":"ada@example.com","redirect_url":"https://app.example.com/welcome","metadata":{"locale":"fr"}}`)
@@ -279,7 +279,7 @@ func TestEmailVerificationRequiredToSignIn(t *testing.T) {
 	_, err = app.passwords.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{Email: "ada@example.com", Password: "a wrong password"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryUnauthorized), "a wrong password is not told the address is unverified: %v", err)
 
-	_, err = app.plugin.Verify(ctx, mail.Token)
+	_, err = app.plugin.Verify(ctx, emailverification.VerifyRequest{Token: mail.Token})
 	require.NoError(t, err)
 	result, err := app.passwords.SignIn(ctx, creds)
 	require.NoError(t, err)
@@ -330,7 +330,7 @@ func TestEmailVerificationOptions(t *testing.T) {
 		require.NoError(t, err)
 
 		p := emailverification.New(tc.opts)
-		_, err = p.Verify(context.Background(), "token")
+		_, err = p.Verify(context.Background(), emailverification.VerifyRequest{Token: "token"})
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%s: a flow called before Boot: %v", name, err)
 
 		prepared, err := engine.Prepare([]core.Plugin{p}, engine.PrepareConfig{})

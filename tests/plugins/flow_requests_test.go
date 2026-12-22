@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/errs"
+	"github.com/go-behemoth/behemoth/plugins/emailverification"
 	"github.com/go-behemoth/behemoth/plugins/magiclink"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,6 +29,42 @@ var tokenRequests = []tokenRequest{
 		},
 		run: func(app *faultApp, token string) error {
 			_, err := app.links.Verify(context.Background(), magiclink.VerifyRequest{Token: token})
+			return err
+		},
+	},
+	{
+		name: "emailverification.Verify",
+		fromMap: func(data map[string]any) (string, error) {
+			var req emailverification.VerifyRequest
+			err := req.FromMap(data)
+			return req.Token, err
+		},
+		run: func(app *faultApp, token string) error {
+			_, err := app.verification.Verify(context.Background(), emailverification.VerifyRequest{Token: token})
+			return err
+		},
+	},
+	{
+		name: "emailverification.ConfirmChange",
+		fromMap: func(data map[string]any) (string, error) {
+			var req emailverification.ConfirmChangeRequest
+			err := req.FromMap(data)
+			return req.Token, err
+		},
+		run: func(app *faultApp, token string) error {
+			_, err := app.verification.ConfirmChange(context.Background(), emailverification.ConfirmChangeRequest{Token: token})
+			return err
+		},
+	},
+	{
+		name: "emailverification.RevertChange",
+		fromMap: func(data map[string]any) (string, error) {
+			var req emailverification.RevertChangeRequest
+			err := req.FromMap(data)
+			return req.Token, err
+		},
+		run: func(app *faultApp, token string) error {
+			_, err := app.verification.RevertChange(context.Background(), emailverification.RevertChangeRequest{Token: token})
 			return err
 		},
 	},
