@@ -194,7 +194,7 @@ func TestPostedMessagesSignAUserIn(t *testing.T) {
 	assert.Equal(t, "mail.magic_link", mail.Type)
 	assert.Equal(t, "ada@example.com", mail.Data.To)
 	assert.Equal(t, a.user.ID, mail.Data.User["id"])
-	byLink, err := a.links.Verify(ctx, mail.Data.Token)
+	byLink, err := a.links.Verify(ctx, magiclink.VerifyRequest{Token: mail.Data.Token})
 	require.NoError(t, err)
 	assert.Equal(t, a.user.ID, byLink.User.ID)
 	assert.NotEmpty(t, byLink.RawToken)

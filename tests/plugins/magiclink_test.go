@@ -179,10 +179,10 @@ func TestMagicLinkRequestAndVerify(t *testing.T) {
 	_, err = p.RequestLink(ctx, magiclink.LinkRequest{Email: "ada@example.com", RedirectURL: "/dashboard"})
 	require.NoError(t, err)
 	second := app.outbox.last(t)
-	_, err = p.Verify(ctx, first.Token)
+	_, err = p.Verify(ctx, magiclink.VerifyRequest{Token: first.Token})
 	assert.True(t, invalidLink(err), "the replaced link: %v", err)
 
-	result, err := p.Verify(ctx, second.Token)
+	result, err := p.Verify(ctx, magiclink.VerifyRequest{Token: second.Token})
 	require.NoError(t, err)
 	assert.Equal(t, user.ID, result.User.ID)
 	assert.True(t, result.User.EmailVerified, "following the link verifies the address")
@@ -196,9 +196,9 @@ func TestMagicLinkRequestAndVerify(t *testing.T) {
 	require.NoError(t, err, "the session token works")
 	assert.Equal(t, user.ID, session.UserID)
 
-	_, err = p.Verify(ctx, second.Token)
+	_, err = p.Verify(ctx, magiclink.VerifyRequest{Token: second.Token})
 	assert.True(t, invalidLink(err), "a link works once: %v", err)
-	_, err = p.Verify(ctx, "not-a-token")
+	_, err = p.Verify(ctx, magiclink.VerifyRequest{Token: "not-a-token"})
 	assert.True(t, invalidLink(err), "an unknown token gets the same answer: %v", err)
 
 	// auth.signIn.before saw the email and the method, never the token.
@@ -245,9 +245,9 @@ func TestMagicLinkRoutes(t *testing.T) {
 	assert.Equal(t, known.Body.String(), failed.Body.String(), "a failed send is not told apart either")
 	assert.NotEmpty(t, app.rec.Logger.At(slog.LevelError), "it is logged instead")
 	unsent := app.outbox.last(t)
-	_, err := app.plugin.Verify(context.Background(), unsent.Token)
+	_, err := app.plugin.Verify(context.Background(), magiclink.VerifyRequest{Token: unsent.Token})
 	assert.True(t, invalidLink(err), "the link that was not sent is revoked: %v", err)
-	_, err = app.plugin.Verify(context.Background(), link.Token)
+	_, err = app.plugin.Verify(context.Background(), magiclink.VerifyRequest{Token: link.Token})
 	assert.True(t, invalidLink(err), "and it had already replaced the earlier one: %v", err)
 	app.outbox.err = nil
 
@@ -329,7 +329,7 @@ func TestMagicLinkVerifyRefusalsAndSecondFactor(t *testing.T) {
 	}
 
 	stepUp = true
-	result, err := p.Verify(ctx, link().Token)
+	result, err := p.Verify(ctx, magiclink.VerifyRequest{Token: link().Token})
 	require.NoError(t, err)
 	assert.Equal(t, models.SessionPending, result.Session.State, "a second factor is still asked for")
 	assert.Equal(t, core.FactorEmail, factor, "the checkpoint names the factor")
@@ -340,7 +340,7 @@ func TestMagicLinkVerifyRefusalsAndSecondFactor(t *testing.T) {
 	stale := link()
 	_, err = app.ac.Store.UpdateUser(ctx, user.ID, behemoth.M{models.UserEmail: "ada@new.example.com"})
 	require.NoError(t, err)
-	_, err = p.Verify(ctx, stale.Token)
+	_, err = p.Verify(ctx, magiclink.VerifyRequest{Token: stale.Token})
 	assert.True(t, invalidLink(err), "a link sent to the old address: %v", err)
 	failures := app.rec.Audit.OfType(string(hooks.HookSignInFailed))
 	require.NotEmpty(t, failures)
@@ -352,7 +352,7 @@ func TestMagicLinkVerifyRefusalsAndSecondFactor(t *testing.T) {
 	require.NoError(t, err)
 	orphan := app.outbox.last(t)
 	require.NoError(t, app.ac.Store.DeleteUser(ctx, user.ID))
-	_, err = p.Verify(ctx, orphan.Token)
+	_, err = p.Verify(ctx, magiclink.VerifyRequest{Token: orphan.Token})
 	assert.True(t, invalidLink(err), "a deleted user's link: %v", err)
 }
 
@@ -407,7 +407,7 @@ func TestMagicLinkSendsInBackground(t *testing.T) {
 	require.Eventually(t, func() bool { return app.outbox.count() == 1 }, 5*time.Second, time.Millisecond)
 	require.Eventually(t, func() bool { return len(app.rec.Logger.At(slog.LevelError)) == 1 }, 5*time.Second, time.Millisecond,
 		"the mailer logs the failed send")
-	result, err := app.plugin.Verify(ctx, app.outbox.last(t).Token)
+	result, err := app.plugin.Verify(ctx, magiclink.VerifyRequest{Token: app.outbox.last(t).Token})
 	require.NoError(t, err, "the link was not revoked: nobody was waiting for the send")
 	assert.Equal(t, user.ID, result.User.ID)
 }
@@ -419,7 +419,7 @@ func TestMagicLinkLeavesEmailUnverified(t *testing.T) {
 	app, user := bootMagicLink(t, magiclink.Options{WaitForSend: true, LeaveEmailUnverified: true}, nil)
 	_, err := app.plugin.RequestLink(ctx, magiclink.LinkRequest{Email: user.Email})
 	require.NoError(t, err)
-	result, err := app.plugin.Verify(ctx, app.outbox.last(t).Token)
+	result, err := app.plugin.Verify(ctx, magiclink.VerifyRequest{Token: app.outbox.last(t).Token})
 	require.NoError(t, err)
 	assert.False(t, result.User.EmailVerified)
 	stored, err := app.ac.Store.FindUserByID(ctx, user.ID)

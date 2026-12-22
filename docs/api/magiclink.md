@@ -96,7 +96,7 @@ The routes sit directly under the router's base path.
 | request | `email` is missing or not an email address | `400` | `email_invalid_input` |
 | request | `redirect_url` is not allowed | `400` | `redirect_url_invalid_input` |
 | request | `metadata` is not an object | `400` | `metadata_invalid_input` |
-| verify | `token` is missing | `400` | `token_invalid_input` |
+| verify | `token` is missing or not a string | `400` | `token_invalid_input` |
 | verify | the link is unknown, expired, already used, or replaced by a newer one | `401` | `invalid_magic_link` |
 | both | too many requests | `429` with `Retry-After` | `rate_limited` |
 | both | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
@@ -138,13 +138,14 @@ result, err := plugin.RequestLink(ctx, magiclink.LinkRequest{
 	Metadata:    behemoth.M{"locale": "fr"},
 })
 
-signIn, err := plugin.Verify(ctx, rawToken)
+signIn, err := plugin.Verify(ctx, magiclink.VerifyRequest{Token: rawToken})
 // signIn.User, signIn.Session, signIn.RawToken, signIn.RedirectURL
 ```
 
 The flows behave as follows:
 
 - `RequestLink` reports what the route hides. It returns `magiclink.ErrNoAccount` for an unknown email (check with `errors.Is`), and the error of a failed issue or send.
+- `Verify` refuses a request without a token with the code `token_invalid_input`, before any hook runs.
 - `Verify` returns the raw session token and delivers nothing. From a route of your own, hand `signIn.SignInResult` to `httpapi.WriteSignIn`, which is what the plugin's route does.
 - Pass the context of the request being handled when there is one, so sessions record the client's address and handlers get the request.
 - Called before `Boot`, both return a configuration error.

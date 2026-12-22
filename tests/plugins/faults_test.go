@@ -529,7 +529,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 			require.NoError(t, err)
 			token := app.mail.to(t, core.MailMagicLink, user.Email).Token
 			return func() error {
-				_, err := app.links.Verify(ctx, token)
+				_, err := app.links.Verify(ctx, magiclink.VerifyRequest{Token: token})
 				return err
 			}
 		},
