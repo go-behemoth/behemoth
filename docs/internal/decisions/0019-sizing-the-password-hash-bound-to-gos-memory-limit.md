@@ -1,6 +1,6 @@
 # 0019. Size the default bound of password hashes to Go's memory limit
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-22
 - **Affects:** `crypto` (`PasswordLimit`, `NewArgon2idHasher`), and `service` (`fitMemory`)
 

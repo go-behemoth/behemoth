@@ -164,4 +164,4 @@ Keep this list current, newest last.
 | [0016](0016-retiring-a-version-of-the-master-secret.md) | Retire a version of the master secret once its owners have moved or dropped what depends on it | Proposed |
 | [0017](0017-posting-mail-and-sms-as-signed-webhooks.md) | Post mail and SMS messages to a URL as Standard Webhooks | Accepted |
 | [0018](0018-migrating-without-a-migration-folder.md) | Migrate a database without a migration folder | Proposed |
-| [0019](0019-sizing-the-password-hash-bound-to-gos-memory-limit.md) | Size the default bound of password hashes to Go's memory limit | Proposed |
+| [0019](0019-sizing-the-password-hash-bound-to-gos-memory-limit.md) | Size the default bound of password hashes to Go's memory limit | Accepted |
