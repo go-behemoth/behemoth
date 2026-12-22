@@ -376,21 +376,21 @@ func TestPhoneNumberSignIn(t *testing.T) {
 	_, err = app.phones.AddNumber(asAdmin(ctx), ada.ID, adaNumber, msg.Code)
 	assert.True(t, invalidPhoneCode(err), "a sign-in code adds no number: %v", err)
 
-	_, err = app.phones.SignInWithCode(ctx, adaNumber, wrongCode(msg.Code))
+	_, err = app.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: adaNumber, Code: wrongCode(msg.Code)})
 	assert.True(t, invalidPhoneCode(err), "%v", err)
-	_, err = app.phones.SignInWithCode(ctx, graceNumber, msg.Code)
+	_, err = app.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: graceNumber, Code: msg.Code})
 	assert.True(t, invalidPhoneCode(err), "a number nobody holds: %v", err)
 	assert.Equal(t, []string{"invalid_code", "user_not_found"}, failed)
 
 	before = nil
-	result, err := app.phones.SignInWithCode(ctx, adaNumber, msg.Code)
+	result, err := app.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: adaNumber, Code: msg.Code})
 	require.NoError(t, err)
 	assert.Equal(t, ada.ID, result.User.ID)
 	assert.Equal(t, phonenumber.PluginName, result.Method)
 	assert.Equal(t, models.SessionActive, result.Session.State)
 	assert.NotEmpty(t, result.RawToken)
 	assert.Equal(t, []behemoth.M{{"method": "phonenumber", "phone_number": adaNumber}}, before, "the code is not in the payload")
-	_, err = app.phones.SignInWithCode(ctx, adaNumber, msg.Code)
+	_, err = app.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: adaNumber, Code: msg.Code})
 	assert.True(t, invalidPhoneCode(err), "a code works once: %v", err)
 
 	// A number nobody holds gets no code, and the caller in code is told.
@@ -435,7 +435,7 @@ func TestPhoneCodeSignInPassesTheSecondFactorCheckpoint(t *testing.T) {
 	app.withNumber(t, "ada@example.com", adaNumber)
 	_, err := app.phones.SendCode(ctx, phonenumber.SendRequest{PhoneNumber: adaNumber})
 	require.NoError(t, err)
-	result, err := app.phones.SignInWithCode(ctx, adaNumber, app.sms.last(t, 2).Code)
+	result, err := app.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: adaNumber, Code: app.sms.last(t, 2).Code})
 	require.NoError(t, err)
 	assert.Equal(t, models.SessionPending, result.Session.State)
 	assert.Equal(t, core.FactorSMS, factor)
@@ -595,24 +595,24 @@ func TestPhonePasswordReset(t *testing.T) {
 	msg := app.sms.last(t, 2)
 	assert.Equal(t, core.SMSPasswordReset, msg.Kind)
 
-	_, err = app.phones.SignInWithCode(ctx, adaNumber, msg.Code)
+	_, err = app.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: adaNumber, Code: msg.Code})
 	assert.True(t, invalidPhoneCode(err), "a reset code does not sign in: %v", err)
 
 	// A refused password costs the code nothing.
 	for range 6 {
-		_, err = app.phones.ResetPassword(ctx, adaNumber, msg.Code, "short")
+		_, err = app.phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{PhoneNumber: adaNumber, Code: msg.Code, Password: "short"})
 		assert.True(t, hasCode(err, errs.CategoryValidation, emailpassword.ErrorCodeInvalidPassword), "%v", err)
 	}
-	_, err = app.phones.ResetPassword(ctx, graceNumber, msg.Code, "a new password")
+	_, err = app.phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{PhoneNumber: graceNumber, Code: msg.Code, Password: "a new password"})
 	assert.True(t, invalidPhoneCode(err), "a number nobody holds: %v", err)
-	_, err = app.phones.ResetPassword(ctx, adaNumber, wrongCode(msg.Code), "a new password")
+	_, err = app.phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{PhoneNumber: adaNumber, Code: wrongCode(msg.Code), Password: "a new password"})
 	assert.True(t, invalidPhoneCode(err), "%v", err)
 	assert.Equal(t, []string{"no_account", "invalid_code"}, failed)
 
-	user, err := app.phones.ResetPassword(ctx, adaNumber, msg.Code, "a new password")
+	user, err := app.phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{PhoneNumber: adaNumber, Code: msg.Code, Password: "a new password"})
 	require.NoError(t, err)
 	assert.Equal(t, ada.ID, user.ID)
-	_, err = app.phones.ResetPassword(ctx, adaNumber, msg.Code, "another password")
+	_, err = app.phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{PhoneNumber: adaNumber, Code: msg.Code, Password: "another password"})
 	assert.True(t, invalidPhoneCode(err), "a code works once: %v", err)
 
 	_, err = app.phones.SignIn(ctx, phonenumber.Credentials{PhoneNumber: adaNumber, Password: password})
@@ -630,7 +630,7 @@ func TestPhonePasswordReset(t *testing.T) {
 	assert.False(t, mounted)
 	_, err = off.phones.RequestPasswordReset(ctx, phonenumber.ResetRequest{PhoneNumber: adaNumber})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
-	_, err = off.phones.ResetPassword(ctx, adaNumber, "123456", "a new password")
+	_, err = off.phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{PhoneNumber: adaNumber, Code: "123456", Password: "a new password"})
 	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
 }
 

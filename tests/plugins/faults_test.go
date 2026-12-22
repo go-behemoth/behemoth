@@ -558,7 +558,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 			require.NoError(t, err)
 			code := app.sms.to(t, number)
 			return func() error {
-				_, err := app.phones.SignInWithCode(ctx, number, code)
+				_, err := app.phones.SignInWithCode(ctx, phonenumber.SignInWithCodeRequest{PhoneNumber: number, Code: code})
 				return err
 			}
 		},
@@ -582,7 +582,7 @@ func faultFlows() map[string]func(t *testing.T, app *faultApp) func() error {
 			require.NoError(t, err)
 			code := app.sms.to(t, number)
 			return func() error {
-				_, err := app.phones.ResetPassword(ctx, number, code, "another horse")
+				_, err := app.phones.ResetPassword(ctx, phonenumber.ResetPasswordRequest{PhoneNumber: number, Code: code, Password: "another horse"})
 				return err
 			}
 		},

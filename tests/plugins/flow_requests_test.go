@@ -8,6 +8,7 @@ import (
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/plugins/emailverification"
 	"github.com/go-behemoth/behemoth/plugins/magiclink"
+	"github.com/go-behemoth/behemoth/plugins/phonenumber"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -110,4 +111,60 @@ func TestTokenRequestsFromMap(t *testing.T) {
 			}
 		})
 	}
+}
+
+// The phone number plugin's request types read their fields from a decoded
+// body, leave a missing one empty, and refuse one of the wrong type under
+// the code of its key.
+func TestPhoneNumberRequestsFromMap(t *testing.T) {
+	metadata := behemoth.M{"locale": "fr"}
+	body := behemoth.M{
+		"phone_number": adaNumber, "code": "123456", "password": password,
+		"metadata": map[string]any{"locale": "fr"}, "userID": "someone else",
+	}
+	for name, tc := range map[string]struct {
+		req, want, empty interface{ FromMap(map[string]any) error }
+		keys             []string
+	}{
+		"SendRequest": {
+			req:  &phonenumber.SendRequest{},
+			want: &phonenumber.SendRequest{PhoneNumber: adaNumber, Metadata: metadata}, empty: &phonenumber.SendRequest{},
+			keys: []string{"phone_number", "metadata"},
+		},
+		"VerifyRequest": {
+			req:  &phonenumber.VerifyRequest{},
+			want: &phonenumber.VerifyRequest{PhoneNumber: adaNumber, Code: "123456"}, empty: &phonenumber.VerifyRequest{},
+			keys: []string{"phone_number", "code"},
+		},
+		"ResetRequest": {
+			req:  &phonenumber.ResetRequest{},
+			want: &phonenumber.ResetRequest{PhoneNumber: adaNumber, Metadata: metadata}, empty: &phonenumber.ResetRequest{},
+			keys: []string{"phone_number", "metadata"},
+		},
+		"ResetPasswordRequest": {
+			req:  &phonenumber.ResetPasswordRequest{},
+			want: &phonenumber.ResetPasswordRequest{PhoneNumber: adaNumber, Code: "123456", Password: password}, empty: &phonenumber.ResetPasswordRequest{},
+			keys: []string{"phone_number", "code", "password"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			require.NoError(t, tc.req.FromMap(body))
+			assert.Equal(t, tc.want, tc.req)
+
+			for _, key := range tc.keys {
+				for _, value := range []any{42, []any{"a"}} {
+					err := tc.req.FromMap(behemoth.M{key: value})
+					assert.True(t, hasCode(err, errs.CategoryValidation, key+"_invalid_input"), "%s %v: %v", key, value, err)
+				}
+			}
+			assert.Equal(t, tc.want, tc.req, "a refused body changes nothing")
+
+			require.NoError(t, tc.req.FromMap(nil))
+			assert.Equal(t, tc.empty, tc.req)
+		})
+	}
+	// Metadata the application built has the named map type.
+	var req phonenumber.SendRequest
+	require.NoError(t, req.FromMap(behemoth.M{"metadata": metadata}))
+	assert.Equal(t, metadata, req.Metadata)
 }
