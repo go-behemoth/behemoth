@@ -1,0 +1,5 @@
+# The build needs the sources, and in this repository vendor/. It doesn't
+# need the binary that go build leaves here, or the secrets of a run on your
+# machine.
+custom-service
+secrets/

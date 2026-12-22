@@ -1,4 +1,5 @@
-# The binary that go build leaves here, and the secrets of a run on your
-# machine.
+# The binary that go build leaves here, the secrets of a run on your
+# machine, and the modules that go mod vendor copies for the image's build.
 /custom-service
 /secrets/
+/vendor/

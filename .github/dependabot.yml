@@ -43,6 +43,7 @@ updates:
     directories:
       - "/service"
       - "/examples/cli"
+      - "/examples/custom-service"
       - "/examples/init"
     target-branch: dev
     schedule:

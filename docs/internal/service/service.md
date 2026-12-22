@@ -26,7 +26,7 @@ The code lives in:
 - `examples/custom-service/`: a custom build, the program with a plugin of its own
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`. Its Dockerfile, and a check of its image in CI, are later parts of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. A check of that image in CI is a later part of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 
@@ -448,6 +448,16 @@ The service reads its file at the start, and Compose recreates a container only 
 **Context:** The manifests' usual mistakes show only when they run: a Secret's mode, `fsGroup`, a probe's path, a read-only filesystem. A schema check wouldn't see them.
 
 **Decision:** `scripts/kubernetes_example.sh` runs the README's steps in a kind cluster, chosen by the user on 2026-12-22, and checks the result: the review prints SQL, no pod of the service restarts, the probes, a sign-up and a sign-in through a port-forward, and a deleted pod whose log ends with `stopped`. CI runs it in the job `test-image`, after the image is built, and not in a job of its own that would build the image again. The script reads a kubeconfig of its own, so a local run never changes the current context or touches another cluster. GitHub's Ubuntu images have kind and kubectl.
+
+### The custom build's image is built from its folder
+
+**Context:** `examples/custom-service` is meant to be copied out of the repository, and its Dockerfile with it. Its `go.mod` takes Behemoth's modules from the repository's folders with `replace` lines, which point outside the example's folder, so a build whose context is that folder can't read them.
+
+**Decision:** the Dockerfile is the one that a copy uses, with the folder as its context, chosen by the user on 2026-12-22. In the repository, `go mod vendor` first copies the replaced modules into `vendor/`, which git ignores, and `go build` reads them from there. A copy has a `go.mod` of its own, and its build downloads the modules. With the repository root as the context, as in `service/Dockerfile`, a copy would also have to change the Dockerfile's `COPY` lines.
+
+- The Dockerfile copies the folder and builds in one step. A layer that only runs `go mod download` would fail in the repository on the `replace` paths, so the module cache is a cache mount, and a rebuild downloads only what changed.
+- The rest follows `service/Dockerfile`: the cross-compiled static binary, `static-debian12:nonroot`, user 65532, and `serve` as the default command.
+- The folder holds no license, so the image has none, not even Behemoth's: L91 in `docs/ongoing.md`.
 
 ### The openers are an argument of `Main`
 
