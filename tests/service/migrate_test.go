@@ -1,6 +1,6 @@
 // Package service_test runs the program of the standalone service against
-// PostgreSQL and MySQL containers. The tests in the service module use no
-// database server.
+// PostgreSQL, MySQL, and Redis containers. The tests in the service module use
+// no server.
 package service_test
 
 import (
