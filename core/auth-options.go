@@ -150,9 +150,3 @@ func (c SessionConfig) Validate() error {
 	}
 	return fmt.Errorf("SessionConfig.CacheFailureMode is %q; use %q or %q", c.CacheFailureMode, FailClosed, FailOpen)
 }
-
-// var DefaultJWTConfig = JWTConfig{
-// 	Secret:        utils.GenerateRandomString(64), // Use a secure random string for the secret
-// 	Expiry:        24 * time.Hour,
-// 	SigningMethod: jwt.SigningMethodHS256,
-// }

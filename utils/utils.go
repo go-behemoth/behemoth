@@ -1,14 +1,11 @@
 package utils
 
 import (
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"fmt"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/google/uuid"
 )
@@ -18,37 +15,8 @@ func LookupHashOf(rawToken string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func GenerateRandomString(length int) string {
-	// Calculate the required byte length to produce the desired string length
-	// Base64 encodes 3 bytes into 4 characters, so we need 3/4 of the length in bytes
-	byteLength := (length * 3) / 4
-	if byteLength <= 0 {
-		byteLength = 1
-	}
-
-	// Generate random bytes
-	randomBytes := make([]byte, byteLength)
-	rand.Read(randomBytes)
-
-	// Encode to URL-safe base64 (without padding)
-	randomString := base64.RawURLEncoding.EncodeToString(randomBytes)
-
-	// Trim to exact length if needed (though base64 length is predictable)
-	if len(randomString) > length {
-		randomString = randomString[:length]
-	}
-
-	return randomString
-}
-
 func GenerateUUID() string {
 	return uuid.New().String()
-}
-
-func GenerateState() string {
-	b := make([]byte, 16)
-	rand.Read(b)
-	return base64.URLEncoding.EncodeToString(b)
 }
 
 func GenerateSQLPlaceholders(begin, end int) string {
@@ -81,10 +49,6 @@ func GenerateSQLSETClause(fields []string) string {
 	}
 
 	return b.String()
-}
-
-func CurrentTimestamp() string {
-	return fmt.Sprintf("%d", (int64)(time.Now().Unix()))
 }
 
 var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+-]+@(?:[a-zA-Z0-9-]+\.)+[a-zA-Z]{2,}$`)

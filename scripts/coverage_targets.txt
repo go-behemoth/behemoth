@@ -75,9 +75,3 @@ telemetry                       80
 telemetry/adapters/otel         80
 telemetry/telemetrytest         80
 utils                           80
-
-# --- No target ------------------------------------------------------------------
-
-# Nothing imports storage: it holds unused helpers left from an earlier
-# layout, and is to be deleted. Remove its line with it.
-storage                         0
