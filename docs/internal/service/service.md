@@ -26,7 +26,7 @@ The code lives in:
 - `examples/custom-service/`: a custom build, the program with a plugin of its own
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. A check of that image in CI is a later part of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. The CI job `test-image` builds that image and checks the example's file with it.
 
 ## From the file to a prepared app
 
@@ -458,6 +458,7 @@ The service reads its file at the start, and Compose recreates a container only 
 - The Dockerfile copies the folder and builds in one step. A layer that only runs `go mod download` would fail in the repository on the `replace` paths, so the module cache is a cache mount, and a rebuild downloads only what changed.
 - The rest follows `service/Dockerfile`: the cross-compiled static binary, `static-debian12:nonroot`, user 65532, and `serve` as the default command.
 - The folder holds no license, so the image has none, not even Behemoth's: L91 in `docs/ongoing.md`.
+- CI builds the image in the job `test-image`, after `go mod vendor`, and runs `config validate` on the example's file with it, chosen by the user on 2026-12-22. That fails when the plugin isn't in the binary or its section doesn't decode. A sign-up through the plugin, in `tests/image`, would also show that its hook runs, for the cost of another container test. The plugin's tests cover the hook, and a run by hand on PostgreSQL showed the 403. The build has no layer cache: its context holds the vendored modules, so a change anywhere in Behemoth compiles it again.
 
 ### The openers are an argument of `Main`
 

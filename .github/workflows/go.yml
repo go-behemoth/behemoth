@@ -19,7 +19,9 @@
 #                     and runs tests/image, which starts it next to
 #                     PostgreSQL and MySQL as a platform would. It also
 #                     checks the Compose file of examples/service, and runs
-#                     its Kubernetes example in a kind cluster.
+#                     its Kubernetes example in a kind cluster. Last, it
+#                     builds the image of examples/custom-service and checks
+#                     the example's file with it.
 #   coverage          merges the coverage profiles of the test jobs that ran
 #                     on the newest Go release, and checks each published
 #                     package against its target in
@@ -264,6 +266,29 @@ jobs:
     # a pod that stops. kind and kubectl come with GitHub's Ubuntu images.
     - name: Run the Kubernetes example in kind
       run: scripts/kubernetes_example.sh behemothd:test
+
+    # The custom build of examples/custom-service is built from its folder,
+    # as a copy of the example is. Its go.mod takes Behemoth's modules from
+    # this repository's folders, outside that build context, so go mod vendor
+    # copies them in first.
+    - name: Vendor the modules of the custom build
+      working-directory: examples/custom-service
+      run: go mod vendor
+
+    # No layer cache: the build context holds the vendored modules, so a
+    # change anywhere in Behemoth compiles the program again.
+    - name: Build the image of the custom build
+      uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+      with:
+        context: examples/custom-service
+        tags: custom-service:test
+        load: true
+
+    # config validate builds the plugins of the example's file, so it fails
+    # when emaildomains isn't in the binary or its section doesn't decode.
+    - name: Check the example's file with the custom build's image
+      working-directory: examples/custom-service
+      run: docker run --rm -v "$PWD/config.yaml:/etc/behemoth/config.yaml:ro" custom-service:test config validate
 
   coverage:
     name: Coverage
