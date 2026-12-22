@@ -118,8 +118,8 @@ func (p *Plugin) Init(*core.AuthContext) error {
 	return p.opts.Validate()
 }
 
-// Declare implements [core.Plugin]. The plugin declares nothing: it has no
-// table, no token, and no rate limit.
+// Declare implements [core.Plugin]. The plugin declares nothing, since it
+// only hooks points that core declares.
 func (p *Plugin) Declare(*core.PluginInitContext) error {
 	return nil
 }

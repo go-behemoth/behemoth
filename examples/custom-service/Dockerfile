@@ -13,7 +13,7 @@
 #   rm -r vendor
 #
 # While vendor/ is there, go build and go test in this folder read Behemoth
-# from it, and not from the repository's folders.
+# from it, so an edit in the repository doesn't reach them.
 #
 # A copy of this example with a go.mod of its own, as README.md describes,
 # needs no vendor/: the build downloads the modules.

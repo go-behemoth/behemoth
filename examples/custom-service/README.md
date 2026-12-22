@@ -22,7 +22,7 @@ plugins:
     allowed: [example.com]
 ```
 
-It refuses a sign-up at another domain, by password or through OAuth, and a change of address to one. The client gets the status 403 and the code `email_domain_not_allowed`. Behemoth doesn't ship the plugin: it shows where a plugin of your own fits in.
+It refuses a sign-up at another domain, by password or through OAuth, and a change of address to one. The client gets the status 403 and the code `email_domain_not_allowed`. Behemoth doesn't ship the plugin, which is only an example.
 
 ## Build and check it
 
@@ -39,7 +39,7 @@ go build -o custom-service .
 
 ## Build the image
 
-The `Dockerfile` builds the image of the program as [the image of `behemothd`](../../docs/api/service.md#build-the-image) is built: a static binary on a distroless base, run as user 65532, with `serve` as its default command. Its build context is this folder. In this repository, `go.mod` takes Behemoth's modules from folders outside it, so copy them into `vendor/` first:
+The `Dockerfile` builds an image like [the image of `behemothd`](../../docs/api/service.md#build-the-image): a static binary on a distroless base, run as user 65532, with `serve` as its default command. Its build context is this folder. In this repository, `go.mod` takes Behemoth's modules from folders outside it, so copy them into `vendor/` first:
 
 ```bash
 cd examples/custom-service
@@ -66,7 +66,7 @@ The image takes the commands of `behemothd`, and reads its file at `/etc/behemot
    ```
 
    The `go.mod` of this folder takes Behemoth's modules from the repository, at versions that aren't released. A copy builds once a release of Behemoth includes the `service` module. Until then, build the example inside the repository.
-4. Replace `emaildomains` with your plugin, in `main.go` and in `config.yaml`. Your plugin needs a `core.PluginFactory`, which [Write a factory for your own plugin](../../docs/api/configuration-files.md#write-a-factory-for-your-own-plugin) describes, and its name is the key of its section in the file.
+4. Replace `emaildomains` with your plugin, in `main.go` and in `config.yaml`. Your plugin needs a `core.PluginFactory`, which [Write a factory for your own plugin](../../docs/api/configuration-files.md#write-a-factory-for-your-own-plugin) describes. The factory's `Name` is the key of the plugin's section in the file.
 5. Check the file, as in [Build and check it](#build-and-check-it).
 6. Build the image, as in [Build the image](#build-the-image), without `go mod vendor`.
 

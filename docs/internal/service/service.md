@@ -458,7 +458,8 @@ The service reads its file at the start, and Compose recreates a container only 
 - The Dockerfile copies the folder and builds in one step. A layer that only runs `go mod download` would fail in the repository on the `replace` paths, so the module cache is a cache mount, and a rebuild downloads only what changed.
 - The rest follows `service/Dockerfile`: the cross-compiled static binary, `static-debian12:nonroot`, user 65532, and `serve` as the default command.
 - The folder holds no license, so the image has none, not even Behemoth's: L91 in `docs/ongoing.md`.
-- CI builds the image in the job `test-image`, after `go mod vendor`, and runs `config validate` on the example's file with it, chosen by the user on 2026-12-22. That fails when the plugin isn't in the binary or its section doesn't decode. A sign-up through the plugin, in `tests/image`, would also show that its hook runs, for the cost of another container test. The plugin's tests cover the hook, and a run by hand on PostgreSQL showed the 403. The build has no layer cache: its context holds the vendored modules, so a change anywhere in Behemoth compiles it again.
+- CI builds the image in the job `test-image`, after `go mod vendor`, and runs `config validate` on the example's file with it, chosen by the user on 2026-12-22. That fails when the plugin isn't in the binary or its section doesn't decode. A sign-up through the plugin, in `tests/image`, would also show that its hook runs, for the cost of another container test. The plugin's tests cover the hook, and a run by hand on PostgreSQL showed the 403.
+- The build in CI has no layer cache: its context holds the vendored modules, so a change anywhere in Behemoth compiles it again.
 
 ### The openers are an argument of `Main`
 
