@@ -130,9 +130,12 @@ type ForeignKeyChecker interface {
 
 // KeyValueStorage defines the interface for key-value storage operations.
 //
+// An implementation returns the errors of package errs, so that a caller can
+// tell them apart with errs.IsCategory.
+//
 // Implementations must handle the following common scenarios:
-//   - Empty keys: MUST return ErrEmptyKey for all operations
-//   - Non-existent keys: Get operation SHOULD return ErrKeyNotFound or empty string
+//   - Empty keys: MUST return errs.NewEmptyKey for all operations
+//   - Non-existent keys: Get operation SHOULD return errs.NewKeyNotFound or empty string
 //   - TTL values: Negative TTLs SHOULD be treated as non-expiring (equivalent to 0 or no expiration)
 //   - Zero TTL: Implementation dependent (may mean no expiration or immediate expiration)
 type KeyValueStorage interface {
@@ -147,19 +150,20 @@ type KeyValueStorage interface {
 	//   - string: The value associated with the key. Empty string if key doesn't exist
 	//             and an error is returned.
 	//   - error:
-	//     - ErrEmptyKey: if key is empty string
-	//     - ErrKeyNotFound: if the key does not exist in storage
+	//     - errs.NewEmptyKey (errs.CategoryInvalidKey): if key is empty string
+	//     - errs.NewKeyNotFound (errs.CategoryKeyNotFound): if the key does
+	//       not exist in storage
 	//     - Context errors: if ctx is cancelled or times out
-	//     - DatabaseError: for underlying storage errors
+	//     - errs.NewDatabaseError: for underlying storage errors
 	//
 	// Behavior guarantees:
-	//   - Empty key: MUST return ErrEmptyKey immediately
-	//   - Non-existent key: SHOULD return ErrKeyNotFound or empty string with nil error
+	//   - Empty key: MUST return errs.NewEmptyKey immediately
+	//   - Non-existent key: SHOULD return errs.NewKeyNotFound or empty string with nil error
 	//   - Context cancellation: SHOULD abort the operation and return ctx.Err()
 	//
 	// Example:
 	//   value, err := storage.Get(ctx, "user:123")
-	//   if errors.Is(err, ErrKeyNotFound) {
+	//   if errs.IsCategory(err, errs.CategoryKeyNotFound) {
 	//       // Handle missing key
 	//   }
 	Get(ctx context.Context, key string) (string, error)
@@ -179,13 +183,13 @@ type KeyValueStorage interface {
 	//
 	// Returns:
 	//   - error:
-	//     - ErrEmptyKey: if key is empty string
-	//     - ErrInvalidTTL: if TTL value is invalid for the implementation
+	//     - errs.NewEmptyKey: if key is empty string
+	//     - errs.NewValidationError: if TTL value is invalid for the implementation
 	//     - Context errors: if ctx is cancelled or times out
-	//     - DatabaseError: for underlying storage errors
+	//     - errs.NewDatabaseError: for underlying storage errors
 	//
 	// Behavior guarantees:
-	//   - Empty key: MUST return ErrEmptyKey immediately
+	//   - Empty key: MUST return errs.NewEmptyKey immediately
 	//   - Negative TTL: SHOULD be treated as non-expiring (no expiration)
 	//   - Existing key: Overwrites both value and TTL
 	//   - Context cancellation: SHOULD abort the operation and return ctx.Err()
@@ -213,13 +217,13 @@ type KeyValueStorage interface {
 	//
 	// Returns:
 	//   - error:
-	//     - ErrEmptyKey: if key is empty string
+	//     - errs.NewEmptyKey: if key is empty string
 	//     - Context errors: if ctx is cancelled or times out
-	//     - DatabaseError: for underlying storage errors
+	//     - errs.NewDatabaseError: for underlying storage errors
 	//     - nil: on success OR if key doesn't exist
 	//
 	// Behavior guarantees:
-	//   - Empty key: MUST return ErrEmptyKey immediately
+	//   - Empty key: MUST return errs.NewEmptyKey immediately
 	//   - Non-existent key: Returns nil (idempotent operation)
 	//   - Context cancellation: SHOULD abort the operation and return ctx.Err()
 	//
@@ -227,7 +231,7 @@ type KeyValueStorage interface {
 	//   // Delete a key (safe even if key doesn't exist)
 	//   err := storage.Delete(ctx, "user:123")
 	//   if err != nil {
-	//       // Handle error (excluding ErrKeyNotFound which isn't returned)
+	//       // Handle the error. A missing key is not one.
 	//   }
 	Delete(ctx context.Context, key string) error
 }
