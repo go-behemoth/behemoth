@@ -11,7 +11,9 @@ Behemoth is at `v0.x`, and the API can change between minor versions until `v1.0
 
 [Website](https://go-behemoth.dev) · [Guides](https://go-behemoth.dev/docs) · [Reference](https://go-behemoth.dev/reference) · [Go package documentation](https://pkg.go.dev/github.com/go-behemoth/behemoth)
 
-## What you get
+## Features
+
+Behemoth comes with these plugins, and you add the ones you need:
 
 | Plugin | What it does |
 | --- | --- |
@@ -20,17 +22,17 @@ Behemoth is at `v0.x`, and the API can change between minor versions until `v1.0
 | [`phonenumber`](./docs/api/phonenumber.md) | A phone number confirmed by one-time code, sign-in by code or password, and password reset by code |
 | [`magiclink`](./docs/api/magiclink.md) | Sign-in by a link sent to the user's email |
 | [`emailverification`](./docs/api/emailverification.md) | Confirms a user's email address by link |
-| [`oauth`](./docs/api/oauth.md) | Sign-in through OAuth 2.0 or OpenID Connect, such as Google or GitHub, linking provider accounts to a user, and stored provider tokens |
+| [`oauth`](./docs/api/oauth.md) | Sign-in through an OAuth 2.0 or OpenID Connect provider such as Google or GitHub, linking provider accounts to a user, and stored provider tokens |
 | [`twofactor`](./docs/api/twofactor.md) | A second factor at sign-in: an authenticator app, a code by email or text message, and recovery codes. Experimental. |
 
-Around the plugins:
+Behemoth also provides the following:
 
-- **Migrations.** Behemoth builds a migration from the tables your plugins and your own schema declare, and writes it to a folder for you to review. The `behemoth` command line does it from your application's directory. It can also apply the migrations, with or without a folder.
-- **Hooks.** Run your code before or after a user is written, or around a whole flow such as sign-up. A handler can change data, stop an operation, or react afterwards.
-- **Sessions and tokens.** Sessions live in your database or a key-value store, and travel as a cookie or a header.
-- **Router adapters.** Mount the routes on `net/http`, Gin, Echo, chi, or Fiber.
-- **Telemetry.** Logs, audit events, metrics, and traces, with an OpenTelemetry adapter.
-- **Rate limiting** and **Argon2id password hashing**, on by default.
+- Migrations come from the tables that your plugins and your own schema declare. The `behemoth` command line builds them from your application's directory and writes them to a folder for you to review. It can also apply them, with or without a folder.
+- Hooks run your code before or after a user is written, or around a whole flow such as sign-up. A handler can change data, stop an operation, or react afterwards.
+- Sessions live in your database or a key-value store, and the session token travels in a cookie or a header.
+- Router adapters mount the routes on `net/http`, Gin, Echo, chi, or Fiber.
+- Telemetry covers logs, audit events, metrics, and traces, with an adapter for OpenTelemetry.
+- Rate limiting and Argon2id password hashing are on by default.
 
 ## Installation
 
@@ -47,15 +49,15 @@ go get github.com/go-behemoth/behemoth/storage/adapters/postgres
 go get github.com/go-behemoth/behemoth/plugins/adapters/gin
 ```
 
-The adapter for the standard library's `http.ServeMux` needs no dependency of its own, so it comes with the core module: import `github.com/go-behemoth/behemoth/plugins/adapters/nethttp`.
+The adapter for the standard library's `http.ServeMux` needs no other dependency, so it is part of the core module. Import it from `github.com/go-behemoth/behemoth/plugins/adapters/nethttp`.
 
-Use one version for every Behemoth module in your `go.mod`.
+Use the same version for every Behemoth module in your `go.mod`.
 
 ## Quick start
 
 This quick start builds a server with email and password sign-in on PostgreSQL and `net/http`. You need Go 1.26 or later, Docker, and `openssl`.
 
-Setup has two steps. `Prepare` collects the declarations of your plugins and schema, with no database. `Boot` connects them to a database and a router, and returns an instance that you close when the server stops.
+In your code, setup takes two calls. `Prepare` collects what your plugins and schema declare, without a database. `Boot` connects those declarations to a database and a router, and returns an instance that you close when the server stops.
 
 1. Start PostgreSQL, and set the two variables the application reads:
 
@@ -65,7 +67,7 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
    export BEHEMOTH_SECRET=$(openssl rand -hex 32)
    ```
 
-   `BEHEMOTH_SECRET` is the master secret that every key is derived from. Keep the same value between runs, or sessions stop working. If the server stops with `BEHEMOTH_SECRET is not set`, export it in that terminal. [Secrets](./docs/api/secrets.md) covers reading the secret from a mounted file instead, and rotating it.
+   `BEHEMOTH_SECRET` is the master secret, and Behemoth derives every key from it. Keep the same value between runs, or sessions stop working. If the server stops with `BEHEMOTH_SECRET is not set`, export the variable in the terminal that runs the server. To read the secret from a mounted file instead, or to rotate it, see [Secrets](./docs/api/secrets.md).
 
 2. Create a module:
 
@@ -74,7 +76,7 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
    go mod init example.com/myapp
    ```
 
-3. Put the setup in `auth/behemoth.go`. The server and the `behemoth` command line both start from it, so the tables a migration creates are the tables the server reads:
+3. Put the setup in `auth/behemoth.go`. The server and the `behemoth` command line both start from this file, so a migration creates the same tables that the server reads:
 
    ```go
    // Package auth holds the quickstart's Behemoth setup. The server and the
@@ -234,11 +236,11 @@ Setup has two steps. `Prepare` collects the declarations of your plugins and sch
      -d '{"email":"ada@example.com","password":"correct horse battery"}'
    ```
 
-   The sign-up answers `201 Created` with the new user. The sign-in answers `200 OK` and carries the session token in the `Set-Auth-Token` header. A client sends it back as `Authorization: Bearer TOKEN`. Without the `Router` setting in `main.go`, the token travels in a cookie.
+   Sign-up answers `201 Created` with the new user. Sign-in answers `200 OK` and puts the session token in the `Set-Auth-Token` header. Your client sends the token back as `Authorization: Bearer TOKEN`, where `TOKEN` is the value of that header. Without the `Router` setting in `main.go`, the token travels in a cookie instead.
 
-   At startup, the server writes one warning: `RateLimitConfig.Timeout` is not set. The quick start keeps the default. Before you deploy, choose a timeout as [Hooks](./docs/api/hooks.md#choose-what-happens-when-counting-fails) explains.
+   At startup, the server writes one warning: `RateLimitConfig.Timeout` is not set. The quick start keeps the default. Before you deploy, set a timeout, as described in [Choose what happens when counting fails](./docs/api/hooks.md#choose-what-happens-when-counting-fails).
 
-7. Stop the server with Ctrl-C, and PostgreSQL when you are done: `docker rm -f behemoth-db`.
+7. Stop the server with Ctrl-C. When you are done, remove the PostgreSQL container with `docker rm -f behemoth-db`.
 
 To protect your own routes and read who is signed in, see [Sessions](./docs/api/sessions.md). To call the same flows from code, without a router, see [Email and password](./docs/api/emailpassword.md#call-the-flows-from-code).
 
@@ -247,7 +249,7 @@ To protect your own routes and read who is signed in, see [Sessions](./docs/api/
 The [`examples`](./examples) directory holds applications you can run:
 
 - [`examples/quickstart`](./examples/quickstart) is the quick start above.
-- [`examples/cli`](./examples/cli) is a small application on PostgreSQL and `net/http` whose migrations the `behemoth` command line writes. Its [README](./examples/cli/README.md) covers Docker, schema changes, and answering a question. It runs with `docker compose up --build`.
+- [`examples/cli`](./examples/cli) is a small application on PostgreSQL and `net/http` that gets its migrations from the `behemoth` command line. Its [README](./examples/cli/README.md) covers running it with Docker, changing the schema, and answering the questions that a change raises. To run it, use `docker compose up --build` in that directory.
 - [`examples/init`](./examples/init) is a complete application on PostgreSQL and Gin. It shows migrations, a custom plugin, hooks, telemetry with OpenTelemetry, and sign-in with GitHub, Google, or another OpenID Connect provider.
 
 ## Supported databases
@@ -261,52 +263,54 @@ The [`examples`](./examples) directory holds applications you can run:
 
 [Supported databases](./docs/api/supported-databases.md) lists the releases of each database that Behemoth supports and tests on.
 
-Migrations can be generated for PostgreSQL, MySQL, SQLite, and SQL Server. MongoDB has no migrations: the adapter creates the declared indexes (`EnsureIndexes`), and `Boot` checks them.
+Behemoth generates migrations for PostgreSQL, MySQL, SQLite, and SQL Server. MongoDB has no migrations. Its adapter creates the declared indexes with `EnsureIndexes`, and `Boot` checks them.
 
 ## Documentation
 
-The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemoth.dev/reference) are on the website. The reference pages are built from the pages below, which also read well on GitHub.
+The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemoth.dev/reference) are on the website. The reference comes from the following pages, which you can also read on GitHub:
 
 | Page | Covers |
 | --- | --- |
 | [Email and password](./docs/api/emailpassword.md) | The plugin's options, routes, and hook points |
 | [Username](./docs/api/username.md) | Usernames on top of email and password: the rules, sign-up, sign-in by username, and rate limits |
 | [Phone number](./docs/api/phonenumber.md) | Confirming a number by one-time code, sign-in by code or password, password reset by code, and rate limits |
-| [SMS and one-time codes](./docs/api/sms.md) | The SMS sender plugins use, and the code manager |
+| [SMS and one-time codes](./docs/api/sms.md) | The SMS sender that plugins use, and the code manager |
 | [Magic link](./docs/api/magiclink.md) | Sign-in by emailed link: setup, sending the link, routes, redirects, and rate limits |
 | [Two-factor authentication](./docs/api/twofactor.md) | A second factor at sign-in: TOTP, codes by email or SMS, recovery codes, the lock, routes, and rate limits |
 | [OAuth](./docs/api/oauth.md) | Sign-in through an OAuth 2.0 or OpenID Connect provider: providers, the callback page, linking provider accounts, the provider's tokens, routes, and rate limits |
 | [Email verification](./docs/api/emailverification.md) | Confirming a user's address: when a link is sent, routes, requiring a verified email, and changing an address safely |
 | [Configuration files](./docs/api/configuration-files.md) | Building the plugins from a YAML, TOML, or JSON file: the factories, how values are read, the options only code can set, and the errors |
-| [The service](./docs/api/service.md) | `behemothd`, which sets Behemoth up from one configuration file: the file's sections, overriding a key with an environment variable, checking a file, with or without its database, migrating the database, and serving requests. Experimental. |
-| [Secrets](./docs/api/secrets.md) | The master secret every key comes from: choosing a source, mounting it on Kubernetes or Docker Compose, rotating it, retiring a version, and OAuth client secrets |
-| [Mail](./docs/api/mail.md) | The mail sender plugins use, and waiting or background sends |
-| [Post messages to a URL](./docs/api/message-posting.md) | Mail and SMS without code of your own: the senders that post each message as signed JSON, and writing the service that receives it |
+| [The service](./docs/api/service.md) | `behemothd`, which sets up Behemoth from one configuration file: the file's sections, overriding a key with an environment variable, checking a file with or without its database, migrating the database, and serving requests. Experimental. |
+| [Secrets](./docs/api/secrets.md) | The master secret that every key comes from: choosing a source, mounting it on Kubernetes or Docker Compose, rotating it, retiring a version, and OAuth client secrets |
+| [Mail](./docs/api/mail.md) | The mail sender that plugins use, and waiting or background sends |
+| [Post messages to a URL](./docs/api/message-posting.md) | The senders that post each email and text message as signed JSON, for a program with no code of its own to send them, and how to write the service that receives the messages |
 | [Router adapters](./docs/api/routers.md) | Mounting the routes on `net/http`, Gin, Echo, chi, or Fiber, and what is specific to each |
-| [Callers and permissions](./docs/api/callers.md) | Who a call runs for: reading the caller, naming your own code, authenticating another transport, and the permissions flows require |
+| [Callers and permissions](./docs/api/callers.md) | Who a call runs for: reading the caller, naming your own code, authenticating another transport, and the permissions that flows require |
 | [Sessions](./docs/api/sessions.md) | Session settings, how the token travels (cookie, header, body), the sign-in response, and protecting your own routes |
-| [Session tokens](./docs/api/session-tokens.md) | Short-lived JWTs that tell another service who a request is from, and the published keys it checks them with |
+| [Session tokens](./docs/api/session-tokens.md) | Short-lived JWTs that tell another service who a request is from, and the published keys that the service checks them with |
 | [JWT verification](./docs/api/jwt-verification.md) | Checking a JWT signed with an asymmetric key, such as a session token in another Go service: the checks, the key set cache, and the errors |
-| [Outbound calls](./docs/api/outbound.md) | The client Behemoth calls other services with: its settings, the rules every call follows, and using it in your code |
+| [Outbound calls](./docs/api/outbound.md) | The client that Behemoth uses to call other services: its settings, the rules that every call follows, and how to use it in your code |
 | [Hooks](./docs/api/hooks.md) | Hook points, handlers, ordering, and failure behavior |
 | [Telemetry](./docs/api/telemetry.md) | Loggers, audit, metrics, tracing, and the OpenTelemetry adapter |
-| [Command line](./docs/api/cli.md) | `behemoth generate` and `behemoth migrate`: setup, the launcher, its questions, and the draft file. `behemoth secret generate`, which prints a new master secret |
+| [Command line](./docs/api/cli.md) | `behemoth generate` and `behemoth migrate`: setup, the launcher, the questions it asks, and the draft file. Also `behemoth secret generate`, which prints a new master secret |
 | [Core tables](./docs/api/core-tables.md) | Writing Behemoth's tables from a plugin |
 | [Secrets in a plugin](./docs/api/plugin-secrets.md) | Sealing or hashing a secret in a plugin, and moving or dropping it when a version of the master secret retires |
 | [Supported databases](./docs/api/supported-databases.md) | The releases of PostgreSQL, MySQL, SQL Server, MongoDB, Redis, and SQLite that Behemoth supports, and running the tests against another release |
-| [MongoDB](./docs/api/mongodb.md) | What the server needs, and creating the indexes a schema declares |
+| [MongoDB](./docs/api/mongodb.md) | What the server needs, and creating the indexes that a schema declares |
 
 ## Contributing
 
-Contributions are welcome. Open an issue to discuss a change before you send a large pull request.
+Contributions are welcome. Before you send a large pull request, open an issue to discuss the change.
+
+To contribute a change:
 
 1. Fork the repository, and create a branch from `dev`.
 2. Format the code with `gofmt`, and follow the Go Code Review Comments.
-3. Add tests for your change, and run `go test ./...`. The `tests` module and each adapter module have their own `go.mod`, so run their tests from their directories. CI runs every module, and the container suites in `tests` need Docker.
+3. Add tests for your change, and run `go test ./...`. The `tests` module and each adapter module have their own `go.mod`, so run their tests from their directories. The container suites in `tests` need Docker. CI runs every module.
 4. Update the docs in `docs/` together with the code.
 5. Open a pull request against `dev`.
 
-[Internal docs](./docs/internal) explain how the system works.
+To learn how the system works, read the [internal docs](./docs/internal).
 
 ## License
 
