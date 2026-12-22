@@ -15,6 +15,7 @@ updates:
       - "/telemetry/adapters/*"
       - "/tests"
       - "/examples/cli"
+      - "/examples/custom-service"
       - "/examples/init"
       - "/examples/quickstart"
     target-branch: dev

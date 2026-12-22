@@ -23,9 +23,10 @@ The code lives in:
 - `tests/service/`: the program run against PostgreSQL and MySQL containers
 - `service/cmd/behemothd/`: the program
 - `service/Dockerfile`: the image, built from the repository root, with `Dockerfile.dockerignore` next to it
+- `examples/custom-service/`: a custom build, the program with a plugin of its own
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. The example of a custom build is a later part of step 4 in `docs/plans.md`.
+`[Status]` In progress. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`. Its Dockerfile, and a check of its image in CI, are later parts of step 4 in `docs/plans.md`.
 
 ## From the file to a prepared app
 

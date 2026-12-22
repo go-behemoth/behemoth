@@ -1,0 +1,4 @@
+# The binary that go build leaves here, and the secrets of a run on your
+# machine.
+/custom-service
+/secrets/

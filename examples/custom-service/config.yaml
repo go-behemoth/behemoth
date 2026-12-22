@@ -1,0 +1,30 @@
+# The configuration file of this example: the file of examples/service, with
+# a section for the plugin of the custom build, emaildomains. Email and
+# password sign-in on PostgreSQL. docs/api/service.md describes every
+# section.
+version: 1
+
+# The master secret: one file per version, and the file current.
+secrets:
+  dir: /run/secrets/behemoth
+
+# The connection string is a secret too, so the file names the file that
+# holds it.
+database:
+  adapter: postgres
+  dsn:
+    file: /run/secrets/database-dsn
+
+# The address of this example on your machine, over plain HTTP. A browser
+# drops a Secure cookie there, so the session cookie isn't Secure. With an
+# https address, remove cookie_insecure: the service then refuses it.
+router:
+  base_url: http://localhost:8080
+  carrier:
+    cookie_insecure: true
+
+plugins:
+  emailpassword:
+  # Users can sign up only with an address at these domains.
+  emaildomains:
+    allowed: [example.com]

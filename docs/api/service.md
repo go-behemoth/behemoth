@@ -484,6 +484,8 @@ func main() {
 
 `webhooks.Factory` returns the `core.PluginFactory` of your plugin. [Write a factory for your own plugin](configuration-files.md#write-a-factory-for-your-own-plugin) shows how to write one. A plugin of your own can't have the name `app`, which Behemoth keeps for the application.
 
+[`examples/custom-service`](../../examples/custom-service) is such a program, with a plugin that lets users sign up only with an email address at the domains that its section of the file lists. Copy it to start your own: [its README](../../examples/custom-service/README.md#build-your-own) has the steps.
+
 Don't write to the database in your plugin's `Init`. `config validate -database` calls it too, and is meant to change nothing.
 
 To set an option that only code can set, replace the plugin's entry in the list with a factory that sets it. [Options a file can't set](configuration-files.md#options-a-file-cant-set) lists these options.
