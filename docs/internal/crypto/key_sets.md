@@ -8,6 +8,7 @@ A JWK set (RFC 7517) is how an issuer publishes the public keys its tokens are v
 | --- | --- | --- |
 | `ParseJWKSet`, `MarshalJWKSet` | `crypto/jwk.go` | the codec: a set into `[]crypto.PublishedKey`, and back. No I/O. |
 | `algorithmsOf`, `checkRSA`, `curveNamed`, `curveName` | `crypto/jwk.go` | which algorithms a key can sign with, and which keys the codec accepts |
+| `hasROCAWeakness`, `checkEd25519` | `crypto/weak_keys.go` | the checks of a key's value that `crypto/rsa` and `crypto/ed25519` don't make |
 | `KeySetRoutes` | `httpapi/key_set.go` | the key set route of session tokens, written with `MarshalJWKSet` |
 | `keysource.JWKSet` | `keysource/keysource.go` | a source: fetches a set at a URL through an `outbound` client, and reads it with `ParseJWKSet` |
 | `oidcProvider.document`, `verifyIDToken` | `plugins/oauth/oidc.go` | the OAuth plugin's key set, a `CachedKeySet` over a `keysource.JWKSet`, and its ID tokens, checked with `VerifyJWT` and then the OpenID Connect rules |
@@ -27,9 +28,9 @@ RFC 7517, section 5, advises ignoring a key that can't be used, and keeping the 
 
 | Key | Kept when | Algorithm when the key names none |
 | --- | --- | --- |
-| `RSA` | the modulus has at least 2048 bits, and the exponent is odd, at least 3, and at most 2^31-1 | empty: an RSA key can sign with RS256, RS384, RS512, PS256, PS384, and PS512 |
+| `RSA` | the modulus has at least 2048 bits, and the exponent is odd, at least 3, and at most 2^31-1. The modulus doesn't have the ROCA weakness. | empty: an RSA key can sign with RS256, RS384, RS512, PS256, PS384, and PS512 |
 | `EC` | the curve is P-256, P-384, or P-521, and the point is on it (`ecdsa.ParseUncompressedPublicKey`) | ES256, ES384, or ES512, by the curve |
-| `OKP` | the curve is Ed25519, and `x` has 32 bytes. The point's order is not checked (`docs/ongoing.md`, M37). | EdDSA |
+| `OKP` | the curve is Ed25519, and `x` has 32 bytes and is a point on it that isn't of small order | EdDSA |
 
 Every key is also left out when:
 
@@ -39,6 +40,13 @@ Every key is also left out when:
 - its type is another, `oct` among them: a symmetric key never verifies a token, so a public key is never used as an HMAC secret
 
 An exponent over 2^31-1 is left out because `crypto/rsa` refuses to verify with one: the key would look usable, and fail every token. The 2048-bit floor was the OAuth plugin's rule before the codec. It is the smallest RSA key NIST SP 800-131A allows for new signatures.
+
+Two checks refuse a key under which others than its owner can sign:
+
+- ROCA (CVE-2017-15361): the Infineon library RSALib made both primes of an RSA key a power of 65537 modulo each of many small primes. The private key can then be computed from the modulus. `hasROCAWeakness` is the published fingerprint test (Nemec et al., "The Return of Coppersmith's Attack", CCS 2017). It checks the 125 odd primes up to 701, because every affected key of 1984 bits or more was built on at least those. The authors' own tool stops at 167. A good key fails that shorter test with a probability of about 2^-28, and this one with 2^-167.
+- Ed25519 keys of small order: the curve has eight such points, the identity among them. `crypto/ed25519` accepts them, and for each one a signature that needs no private key verifies. `checkEd25519` compares the key's `y`, reduced modulo the field's prime, with the five values that these points have. The reduction matters because `crypto/ed25519` also accepts a `y` that isn't reduced.
+
+`checkEd25519` also refuses a `y` that has no point on the curve. Such a key would look usable, and fail every token.
 
 Two forms that some issuers write are read: base64url with `=` padding, and an EC coordinate shorter than the curve's size, which is padded on the left. The point is checked on its curve either way.
 
@@ -87,7 +95,7 @@ The checks run in this order, and the first that fails decides the code:
 | 2 | `parse`: the token's size, its segments, and its header (see *Reading a token*) | `CodeJWTTooLarge` or `CodeJWTMalformed` |
 | 3 | `alg` is one of the options' algorithms, by default `asymmetricAlgs` | `CodeJWTAlgorithmMismatch` |
 | 4 | `candidateKeys`: the key `kid` names, and it fits `alg`; or, with the same `kid`, another key that fits (RFC 7517, section 4.5). Without a `kid`, with `AllowMissingKID`: every key that fits. | the set's error, `CodeJWTUnknownKey`, or `CodeJWTAlgorithmMismatch` |
-| 5 | the signature, with each candidate until one matches | `CodeJWTInvalidSignature` |
+| 5 | the signature, with each candidate until one matches. The method is `verifyingMethod`'s: golang-jwt's, with the salt length of a PSS signature fixed to the hash's. | `CodeJWTInvalidSignature` |
 | 6 | `decodeClaims`: the payload is a JSON object | `CodeJWTMalformed` |
 | 7 | golang-jwt's validator: `exp` required, `nbf`, `aud` holds one of the audiences, `iat` with `CheckIssuedAt`, all with the leeway and the options' clock | `checkClaims`: the code of the check |
 | 8 | `iss` is one of the issuers. golang-jwt checks a single issuer, and Google has two forms. | `CodeJWTIssuerMismatch` |
@@ -129,12 +137,8 @@ The JOSE vectors' payloads are not claims, so `VerifyJWT` refuses even a valid o
 
 - Valid vectors of HMAC keys are refused: `VerifyJWT` takes no symmetric algorithm.
 - Five valid vectors are refused on purpose. Their keys, Wycheproof's copies of RFC 7520's, name `PS256` for a `PS384` token, name `ES521`, which is no JWS algorithm, or hold the one operation `"sign, verify"` in `key_ops`. RFC 7517 lets none of them verify the token.
-- Invalid vectors that get past their signature: the six PSS signatures with another salt length (M36), and the key with the ROCA weakness (M40).
 
-Two kinds of signature vector pass that a strict verifier refuses:
-
-- A PSS signature with a salt length other than the hash's verifies (`docs/ongoing.md`, M36). The tests count these, and fail on any other invalid signature that verifies.
-- An Ed25519 key of small or mixed order is kept, and signatures under it verify (M37). Wycheproof marks these acceptable.
+No vector that Wycheproof marks invalid gets past its signature. Of those it marks acceptable, the ones under Ed25519 keys of small order are refused with their key, and those under keys of mixed order verify. See *An Ed25519 key of mixed order is kept*.
 
 ## Negative tests
 
@@ -149,6 +153,7 @@ Two kinds of signature vector pass that a strict verifier refuses:
 | `TestVerifyRefusesAnotherIssuerOrAudience` | an issuer or an audience with a trailing slash, in capitals, over `http`, of the wrong type, empty, or missing |
 | `TestVerifyRefusesOversizedTokens` | a token and a header just within the limits, which verify, and just beyond them, which are refused before a key is looked up |
 | `TestVerifyRefusesCriticalHeaders` | `crit` with a registered name, `b64`, a known or an unknown extension, an empty list, a string, and `null` |
+| `TestVerifyRefusesAnotherPSSSaltLength` | PS256, PS384, and PS512 signatures with salts from one byte to the longest, of which only the one as long as the hash verifies |
 | `TestVerifyRefusesNonCanonicalEncodings` | a signature with its unused bits set, padding, a line break, a carriage return, a space, and the standard alphabet |
 
 The fetches an unknown `kid` causes are spaced by `RefetchInterval`, which `TestCachedKeySetRefetchesForAnUnknownKID` covers: a stream of injected kids is not a stream of fetches.
@@ -268,6 +273,32 @@ These invariants hold:
 **Context:** ADR-0003 sketched `NewCachedKeySet(src, opts) crypto.KeySet`.
 
 **Decision:** the concrete type, which can gain methods without changing `crypto.KeySet`, and an error for a nil source or a negative duration, so a wrong value fails where the set is built.
+
+### The salt of a PSS signature has the hash's length
+
+**Context:** RFC 7518, section 3.5, sets the salt length of PS256, PS384, and PS512 to the hash's. golang-jwt accepts any length, because its own old releases signed with the longest one.
+
+**Options considered:**
+
+- *Keep golang-jwt's methods.* Every issuer's tokens verify. Nothing is forged, since only the holder of the key can make a signature with another salt.
+- *Require the hash's length.* It is what the RFC asks, and what Wycheproof tests. An issuer that signs another way is refused.
+
+**Decision:** require it. `verifyingMethod` changes a copy of golang-jwt's method. The registered one is shared with the application, which may verify other tokens with it.
+
+**Revisit if:** an issuer that applications need signs with another salt length and can't change it.
+
+### An Ed25519 key of mixed order is kept
+
+**Context:** A key of mixed order is a usable key plus a point of small order. Key generation never makes one. Only the holder of the private key can sign for it, but verifiers can disagree on some of its signatures.
+
+**Options considered:**
+
+- *Refuse it.* The check multiplies the point by the group's order. That needs `filippo.io/edwards25519`, a new dependency of the core module, or curve arithmetic written in Behemoth.
+- *Keep it.* Only the keys that let anyone sign are refused, by comparing five values.
+
+**Decision:** keep it. Refusing it would prevent no forgery.
+
+**Revisit if:** the core module needs `filippo.io/edwards25519` for something else, or two verifiers have to agree on every signature.
 
 ## Deferred
 

@@ -117,21 +117,6 @@ func pastSignature(keys crypto.KeySet, jws string, err error) bool {
 	return errs.IsCode(zerosErr, errs.CodeJWTInvalidSignature)
 }
 
-// joseDeviations are the vectors Wycheproof calls invalid that get past
-// their signature, by file and tcId, with the reason. Each has its entry in
-// docs/ongoing.md.
-var joseDeviations = map[string]map[int]string{
-	"json_web_signature_test.json": {
-		281: pssSaltLength, 282: pssSaltLength, 283: pssSaltLength,
-		284: pssSaltLength, 285: pssSaltLength, 286: pssSaltLength,
-	},
-	"json_web_key_test.json": {
-		7: "a key with the ROCA weakness (CVE-2017-15361) is not detected (M40)",
-	},
-}
-
-const pssSaltLength = "a PSS signature with a salt length other than the hash's verifies (M36)"
-
 // joseRefusals are the vectors Wycheproof calls valid that are refused
 // before their signature on purpose, with the reason: the group's key is
 // not one the RFCs let verify the token.
@@ -147,9 +132,9 @@ var joseRefusals = map[string]map[int]string{
 const algNamedByTheKey = "the key's alg is PS256 and the token's PS384: a key that names an algorithm verifies that one only (RFC 7517, section 4.4)"
 
 // Each vector of the two files, through VerifyJWT. A valid vector gets past
-// its signature, and an invalid one does not, but for joseRefusals and
-// joseDeviations. VerifyJWT takes no HMAC algorithm, so a valid vector whose
-// keys are all symmetric is refused.
+// its signature, except for joseRefusals, and an invalid one does not.
+// VerifyJWT takes no HMAC algorithm, so a valid vector whose keys are all
+// symmetric is refused.
 func TestWycheproofJOSE(t *testing.T) {
 	for _, name := range []string{"json_web_signature_test.json", "json_web_key_test.json"} {
 		t.Run(name, func(t *testing.T) {
@@ -184,10 +169,6 @@ func TestWycheproofJOSE(t *testing.T) {
 					case tc.Result == "valid":
 						count["valid"]++
 						assert.True(t, passed, "a valid vector refused before its signature: %s", what)
-					case joseDeviations[name][tc.ID] != "":
-						count["deviations"]++
-						assert.True(t, passed, "a deviation that no longer is one: %s", what)
-						t.Logf("tcId %d gets past its signature: %s", tc.ID, joseDeviations[name][tc.ID])
 					case tc.Result == "invalid":
 						count["invalid"]++
 						assert.False(t, passed, "an invalid vector got past its signature: %s", what)
@@ -198,8 +179,8 @@ func TestWycheproofJOSE(t *testing.T) {
 			}
 			require.NotZero(t, count["valid"])
 			require.NotZero(t, count["invalid"])
-			t.Logf("valid %d, valid HMAC refused %d, valid refused on purpose %d, invalid %d, deviations %d",
-				count["valid"], count["valid, symmetric"], count["refusals"], count["invalid"], count["deviations"])
+			t.Logf("valid %d, valid HMAC refused %d, valid refused on purpose %d, invalid %d",
+				count["valid"], count["valid, symmetric"], count["refusals"], count["invalid"])
 		})
 	}
 }

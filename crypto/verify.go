@@ -2,6 +2,7 @@ package crypto
 
 import (
 	"context"
+	"crypto/rsa"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -82,9 +83,10 @@ func (t *VerifiedJWT) Claims(v any) error {
 // be one of opts.Algorithms and fit the key: the key its kid names, which
 // signs with its own algorithm or, when it names none, with one its type
 // allows. The algorithm is never taken from the header alone, and neither is
-// a key. The signature is checked before the claims are decoded. Then exp is
-// required, nbf and iat are checked, iss has to be one of opts.Issuers, and
-// aud has to hold one of opts.Audiences.
+// a key. The signature is checked before the claims are decoded. The salt of
+// a PS256, PS384, or PS512 signature has to be as long as the hash (RFC 7518,
+// section 3.5). Then exp is required, nbf and iat are checked, iss has to be
+// one of opts.Issuers, and aud has to hold one of opts.Audiences.
 //
 // A refused token is a CategoryToken error with one of the codes of
 // errs/jwt.go. When keys can't get its keys, its error is returned: a
@@ -113,7 +115,7 @@ func VerifyJWT(ctx context.Context, token string, keys KeySet, opts VerifyOption
 	if err != nil {
 		return nil, err
 	}
-	method := jwt.GetSigningMethod(p.alg) // known: every algorithm of algs is golang-jwt's
+	method := verifyingMethod(p.alg)
 	var verifyErr error
 	for _, key := range candidates {
 		if verifyErr = method.Verify(p.signingString, p.signature, key.Key); verifyErr == nil {
@@ -145,6 +147,20 @@ func VerifyJWT(ctx context.Context, token string, keys KeySet, opts VerifyOption
 		return nil, errs.NewJWTError(op, errs.CodeJWTIssuerMismatch, err)
 	}
 	return verifiedOf(op, p, claims)
+}
+
+// verifyingMethod returns the method that checks a signature made with alg,
+// which has to be one of asymmetricAlgs. It is golang-jwt's, and stricter for
+// PS256, PS384, and PS512: golang-jwt accepts a salt of any length, because
+// its own old releases signed with the longest one.
+func verifyingMethod(alg string) jwt.SigningMethod {
+	method := jwt.GetSigningMethod(alg)
+	if pss, ok := method.(*jwt.SigningMethodRSAPSS); ok {
+		strict := *pss // the registered method is shared with the whole program
+		strict.VerifyOptions = &rsa.PSSOptions{SaltLength: rsa.PSSSaltLengthEqualsHash}
+		return &strict
+	}
+	return method
 }
 
 // maxLeeway is the most clock skew VerifyOptions.Leeway may allow. Servers
