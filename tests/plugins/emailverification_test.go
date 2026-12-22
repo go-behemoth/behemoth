@@ -295,8 +295,8 @@ func TestEmailVerificationRequiredToSignIn(t *testing.T) {
 }
 
 // SendVerification returns no error when a token can't be issued, and gives
-// the reason in its result. The cause is logged once, also for the link of a
-// sign-up, which goes through. The after point does not fire.
+// the reason in its result. The cause is logged once, and the after point
+// does not fire. A sign-up whose link can't be issued still goes through.
 func TestEmailVerificationReportsAnUnsentLinkInItsResult(t *testing.T) {
 	ctx := context.Background()
 	vetoed := errs.NewForbidden("test handler", "vetoed", "no tokens today")

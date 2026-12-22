@@ -130,9 +130,9 @@ const (
 )
 
 // notSentError says that sendBody or changeRequestBody sent no link, and
-// why. SendVerification and RequestChange turn it into a result. It has to
-// be an error inside the flow: WithLifecycle fires the after point when the
-// body returns no error, and that point is for a link that went out.
+// why. SendVerification and RequestChange turn it into a result. It is an
+// error inside the flow because WithLifecycle would otherwise fire the after
+// point, which is for a link that went out.
 type notSentError struct {
 	reason string // one of the Reason constants
 	cause  error  // what failed; nil when nothing did
@@ -235,7 +235,7 @@ type SendResult struct {
 	// Sent says whether a link was handed to the mail sender. When it is
 	// false, Reason says why (the Reason constants) and the other fields are
 	// empty. Don't pass Sent or Reason on to a client that named the user by
-	// email: they tell whether the email has an account.
+	// email: they show whether the email has an account.
 	Sent   bool
 	Reason string
 
@@ -597,8 +597,8 @@ func (p *Plugin) Register(reg core.HookRegistry) error {
 }
 
 // sendTo sends a link to user from one of the plugin's data hook handlers.
-// A user who needs none (no user, verified already) is not an error, and a
-// link that could not be sent is logged by sendVerification.
+// It returns nil when there is no user or the email is verified already.
+// sendVerification logs a link that could not be sent.
 func (p *Plugin) sendTo(ctx context.Context, user *models.User) error {
 	if user == nil || user.EmailVerified || user.Email == "" {
 		return nil
@@ -689,12 +689,11 @@ func (p *Plugin) Routes() []httpapi.Route {
 // The cause of a failure is logged, and handlers on
 // auth.emailVerification.sendFailed receive it.
 //
-// The errors do not depend on whether the email has an account, so a route
-// can return them to a client. They are a validation error for an email of
-// the wrong shape or a redirect URL outside the trusted origins, a
-// rate-limit error, a hook's rejection, and a failed lookup of the user. The
-// result does depend on it, so a route must answer the same for every
-// result.
+// The errors are a validation error for an email of the wrong shape or a
+// redirect URL outside the trusted origins, a rate-limit error, a hook's
+// rejection, and a failed lookup of the user. A route can return them to a
+// client, because none of them depends on whether the email has an account.
+// The result does, so a route has to answer the same for every result.
 //
 // The plugin runs the same flow itself for a new user and after a change of
 // address. It is also the flow behind POST /email/send-verification. The

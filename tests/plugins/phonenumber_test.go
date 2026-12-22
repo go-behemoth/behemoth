@@ -571,7 +571,7 @@ func TestPhoneCodeSending(t *testing.T) {
 	require.NoError(t, err)
 }
 
-// A code that can't be issued is a result and not an error, since a code is
+// A code that can't be issued is reported in the result, because a code is
 // only issued for some numbers. Its cause is logged, and handlers on the
 // failed point receive it.
 func TestPhoneCodeThatCannotBeIssued(t *testing.T) {

@@ -660,11 +660,18 @@ func (r *SendResult) AuditSubject() (subjectType, subjectID string) {
 //
 // A number that is not in E.164 form is a validation error, and too many
 // codes for one number a rate-limit error. Every other outcome is a result
-// and no error: Sent says whether a code went out, and Reason why not (no
-// user holds the number, another user does, the user has it already, the
-// code could not be issued, the sender failed). The cause of a failure is
-// logged. A caller in code can act on the reason. A client is not told,
-// which is why the route answers the same either way.
+// with a nil error. Sent says whether a code went out. When it is false,
+// Reason is one of these:
+//
+//   - ReasonNoAccount: nobody holds the number.
+//   - ReasonNumberTaken: another user holds the number.
+//   - ReasonAlreadySet: the user holds the number already.
+//   - ReasonIssueFailed: the code could not be issued. The cause is logged.
+//   - ReasonSendFailed: the message could not be sent or queued. The cause
+//     is logged.
+//
+// The route answers the same for every result, so a client is not told the
+// reason.
 //
 // A new code replaces the user's earlier one for the same purpose. It fires
 // auth.phoneNumber.beforeSend, and .afterSend or .sendFailed. It is the flow
@@ -759,8 +766,8 @@ func (p *Plugin) send(ctx context.Context, op string, purpose Purpose, req SendR
 		Metadata: behemoth.M{HookValuePhoneNumber: number},
 	})
 	if err != nil {
-		// A code is only issued when one is to be sent, which depends on who
-		// holds the number. An error here would tell a client about it.
+		// The flow gets here only for some numbers, depending on who holds
+		// them. An error would show a client which numbers those are.
 		p.log.Error(hctx.Ctx, "the code could not be issued", telemetry.ErrorFields(err, behemoth.M{keyPurpose: string(purpose)}))
 		return notSent(ReasonIssueFailed, ReasonIssueFailed, err, user.ID)
 	}

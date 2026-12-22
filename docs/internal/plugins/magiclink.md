@@ -56,7 +56,7 @@ The request flow follows these rules:
 
 ### What a client may not learn
 
-A client has to get the same answer for an email with an account and one without. Three outcomes depend on whether it has one, and each would give that away if it were reported:
+A client has to get the same answer for an email with an account and one without. Three outcomes depend on whether it has one, so the route can't report them:
 
 | Outcome | Why it is account-dependent |
 | --- | --- |
@@ -64,7 +64,7 @@ A client has to get the same answer for an email with an account and one without
 | the token could not be issued (steps 4 and 5) | a veto or a rate limit on `token.beforeIssue` is only reached for a known user |
 | the send failed (step 7) | the sender is only called for a known user |
 
-`requestBody` returns a `notSentError` for each. `RequestLink` turns it into a `LinkResult` with `Sent` false and a `Reason`, and logs the cause at Error when there is one. `requestBody` has to return an error, because `WithLifecycle` fires `auth.magicLink.afterRequest` when it returns none, and that point is for a link that went out.
+`requestBody` returns a `notSentError` for each. `RequestLink` turns it into a `LinkResult` with `Sent` false and a `Reason`, and logs the cause at Error when there is one. `requestBody` returns an error because `WithLifecycle` would otherwise fire `auth.magicLink.afterRequest`, which is for a link that went out.
 
 Everything else is an error of `RequestLink`, because it does not depend on the account: a validation error, a rejection by a handler on `auth.magicLink.beforeRequest`, the plugin's own rate limits (they count unknown emails too), and a failure of the lookup itself.
 
@@ -147,7 +147,7 @@ Verification follows these rules:
 - *A second method for wrappers that hides these outcomes.* `RequestLink` keeps its behavior. A wrapper is safe only when its author picks the right method.
 - *A result that says whether a link went out and why not, as the phone number plugin's `SendCode` returns.* A wrapper that passes the error on is safe. A caller in code that checks only the error takes an unsent link for a sent one.
 
-**Decision:** The second. A caller who forgets to check `Sent` misses that no message went out, which is less harmful than telling strangers who has an account. The phone number plugin already works this way.
+**Decision:** The second. A caller who forgets to check `Sent` does not notice that no message went out. That does less harm than showing strangers who has an account. The phone number plugin already works this way.
 
 **Revisit if:** callers in code need the cause of a failed send. `LinkResult` could then carry it.
 

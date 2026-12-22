@@ -215,7 +215,7 @@ func (r *ResetRequest) FromMap(data map[string]any) error {
 type ResetRequestResult struct {
 	// Sent says whether a link was handed to the mail sender. When it is
 	// false, Reason says why (the Reason constants) and the other fields are
-	// empty. Don't pass Sent or Reason on to a client: they tell whether the
+	// empty. Don't pass Sent or Reason on to a client: they show whether the
 	// email has an account.
 	Sent   bool
 	Reason string
@@ -337,10 +337,9 @@ func (p *Plugin) resetOperation(ctx context.Context, op string) (*core.HookConte
 }
 
 // resetNotSentError says that resetRequestBody sent no link, and why.
-// RequestPasswordReset turns it into a ResetRequestResult. It has to be an
-// error inside the flow: WithLifecycle fires auth.passwordReset.afterRequest
-// when resetRequestBody returns no error, and that point is for a link that
-// went out.
+// RequestPasswordReset turns it into a ResetRequestResult. It is an error
+// inside the flow because WithLifecycle would otherwise fire
+// auth.passwordReset.afterRequest, which is for a link that went out.
 type resetNotSentError struct {
 	reason string // one of the Reason constants
 	cause  error  // what failed; nil when no user has the email
@@ -368,11 +367,11 @@ func (e *resetNotSentError) Unwrap() error { return e.cause }
 // The cause of a failure is logged, and handlers on
 // auth.passwordReset.requestFailed receive it.
 //
-// The errors do not depend on whether the email has an account, so a route
-// can return them to a client. They are a validation error for an email of
-// the wrong shape, a rate-limit error, a hook's rejection, and a failed
-// lookup of the user. The result does depend on it, so a route must answer
-// the same for every result.
+// The errors are a validation error for an email of the wrong shape, a
+// rate-limit error, a hook's rejection, and a failed lookup of the user. A
+// route can return them to a client, because none of them depends on whether
+// the email has an account. The result does, so a route has to answer the
+// same for every result.
 //
 // This is the flow behind POST /password-reset/request. The plugin must be
 // initialized through Boot with password reset enabled.

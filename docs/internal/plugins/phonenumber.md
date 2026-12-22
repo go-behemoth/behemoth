@@ -67,8 +67,8 @@ All three kinds have a user id as their subject, and the number in their metadat
 - **It does not use `WithLifecycle`.** That helper fires the after point for every result that is not an error. Here a request that sent nothing still returns a result, and the after point should mean "a code went out". So `send` calls the dispatcher itself and fires `auth.phoneNumber.sendFailed` for the cases of steps 4 to 6.
 - **The flow decides what a client learns, not the handler.** `SendResult.Sent` and `Reason` tell a caller in code everything; `handleSend` ignores the result and answers `{"status": "ok"}`. No wrapper has an error to hide. This follows *What a client may learn is decided in the flow* in [`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md).
 - **The rate limit runs before the lookup**, in step 2, so it counts a number nobody holds like any other.
-- **A failure of step 5 is a result and not an error.** A code is only issued for some numbers: a sign-in or reset code when somebody holds the number, and a code to add it when nobody does. An error from that step would tell a client which case it is.
-- **A failed issue or send is logged by the flow**, since the result does not carry the error.
+- **A failure in step 5 is a result.** The flow issues a sign-in or reset code only when somebody holds the number, and a code to add the number only when nobody does. An error from this step would show a client which of the two is true.
+- **The flow logs a failure of steps 5 and 6**, since the result does not carry the error.
 
 ## Verify: one route, two flows
 

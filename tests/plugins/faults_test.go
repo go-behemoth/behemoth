@@ -422,7 +422,7 @@ func TestFlowsPassOnAFailingHookHandler(t *testing.T) {
 	}
 }
 
-// sendOutcome is what a flow that sends a message came to.
+// sendOutcome is the result or the error of a flow that sends a message.
 type sendOutcome struct {
 	sent   bool
 	reason string
@@ -473,7 +473,7 @@ func TestRequestsHideAccountsDuringAnOutage(t *testing.T) {
 
 	for name, tc := range map[string]struct {
 		sends, sendsNot prepare
-		reason          string // why the second sends nothing
+		reason          string // why sendsNot sends nothing
 	}{
 		"magic link, unknown email": {
 			sends: func(t *testing.T, app *faultApp) func() sendOutcome {

@@ -206,7 +206,7 @@ type ChangeResult struct {
 	// When it is false, Reason says why (ReasonEmailTaken, ReasonIssueFailed
 	// or ReasonSendFailed) and the other fields are empty. The current
 	// address has been sent its notice either way. Don't pass Sent or Reason
-	// on to a client: they tell whether another account has the new address.
+	// on to a client: they show whether another account has the new address.
 	Sent   bool
 	Reason string
 
@@ -417,8 +417,8 @@ func (p *Plugin) changeOperation(ctx context.Context, op string) (*core.HookCont
 // A new request replaces the user's pending one. It fires
 // auth.emailChange.beforeRequest, .afterRequest and .requestFailed.
 //
-// A nil error means that the notice went out, and not that the confirmation
-// did: check Sent in the result. When it is false, Reason is one of these:
+// With a nil error the notice went out, but the confirmation may not have:
+// check Sent in the result. When it is false, Reason is one of these:
 //
 //   - ReasonEmailTaken: the address belongs to another account, or is
 //     reserved for one.
@@ -428,12 +428,12 @@ func (p *Plugin) changeOperation(ctx context.Context, op string) (*core.HookCont
 // The cause of a failure is logged, and handlers on
 // auth.emailChange.requestFailed receive it.
 //
-// The errors do not depend on whether another account has the address, so a
-// route can return them to a client. They include ErrNoAccount for an
-// unknown user, and a notice that could not be sent. An address of the wrong
-// shape, the address the account already has, and a redirect URL outside the
-// trusted origins are validation errors. The result does depend on it, so a
-// route must answer the same for every result.
+// An address of the wrong shape, the address the account already has, and a
+// redirect URL outside the trusted origins are validation errors. An unknown
+// user is ErrNoAccount, and a notice that could not be sent is an error too.
+// A route can return the errors to a client, because none of them depends on
+// whether another account has the address. The result does, so a route has to
+// answer the same for every result.
 //
 // The caller needs PermissionEmailChange, with a fresh session
 // (Access.RequireFreshUser): a stolen long-lived session is not enough to
@@ -499,16 +499,16 @@ func (p *Plugin) changeRequestBody(hctx *core.HookContext, req ChangeRequest) (*
 			Code: code, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
 		})
 	}
-	// failed is for what goes wrong before the new address is looked up. It
-	// can go wrong for any address, so it is an error of the flow.
+	// failed reports a failure before the new address is looked up. It can
+	// happen for any address, so the flow returns it as an error.
 	failed := func(code string, cause error) error {
 		if err := fail(code, cause); err != nil {
 			return err
 		}
 		return cause
 	}
-	// notSent is for an address that is taken, and for what can only go
-	// wrong for one that is free.
+	// notSent reports an address that is taken, and a failure that can only
+	// happen for one that is free.
 	notSent := func(reason string, cause error) error {
 		if err := fail(reason, cause); err != nil {
 			return err
@@ -562,7 +562,7 @@ func (p *Plugin) changeRequestBody(hctx *core.HookContext, req ChangeRequest) (*
 	// An address reserved for another account, which changed away from it
 	// and can still take it back, is taken too. Both lookups run for every
 	// address: if the second ran only for one that no user has, an error
-	// from it would tell that the address is free.
+	// from it would show that the address is free.
 	_, holderErr := ac.Store.FindUserByEmail(hctx.Ctx, newEmail)
 	if holderErr != nil && !errs.IsNotFound(holderErr) {
 		return nil, holderErr
