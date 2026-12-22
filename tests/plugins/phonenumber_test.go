@@ -571,6 +571,33 @@ func TestPhoneCodeSending(t *testing.T) {
 	require.NoError(t, err)
 }
 
+// A code that can't be issued is a result and not an error, since a code is
+// only issued for some numbers. Its cause is logged, and handlers on the
+// failed point receive it.
+func TestPhoneCodeThatCannotBeIssued(t *testing.T) {
+	ctx := context.Background()
+	var failed []core.FailureReason
+	app := bootPhones(t, waited(phonenumber.Options{}), func(reg core.HookRegistry) error {
+		return reg.OnFailed(phonenumber.HookSendFailed, func(_ *core.HookContext, reason core.FailureReason) error {
+			failed = append(failed, reason)
+			return nil
+		}, nil)
+	})
+	ada := app.withNumber(t, "ada@example.com", adaNumber)
+	codes := app.sms.count()
+	_, err := app.db.Exec(`DROP TABLE verification_codes`)
+	require.NoError(t, err)
+
+	sent, err := app.phones.SendCode(ctx, phonenumber.SendRequest{PhoneNumber: adaNumber})
+	require.NoError(t, err)
+	assert.Equal(t, &phonenumber.SendResult{Reason: phonenumber.ReasonIssueFailed}, sent)
+	assert.Equal(t, codes, app.sms.count())
+	require.Len(t, failed, 1)
+	assert.Equal(t, "issue_failed", failed[0].Code)
+	assert.Equal(t, ada.ID, failed[0].SubjectID)
+	assert.ErrorContains(t, failed[0].Cause, "verification_codes")
+}
+
 // With the option on, a code sent to the user's number sets a new password.
 func TestPhonePasswordReset(t *testing.T) {
 	ctx := context.Background()

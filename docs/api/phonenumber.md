@@ -118,7 +118,7 @@ Body keys are snake case.
 
 **What the responses do not show:**
 
-- `send-otp` and `request-password-reset` answer `{"status": "ok"}` whether or not a code went out. Whether nobody holds the number, another user holds it, the caller holds it already, or the sender failed, the answer is the same.
+- `send-otp` and `request-password-reset` answer `{"status": "ok"}` whether or not a code went out. Whether nobody holds the number, another user holds it, the caller holds it already, the code could not be issued, or the sender failed, the answer is the same.
 - `verify` and `reset-password` give one error for a wrong code and for a number nobody holds.
 - By default the code is sent in the background, so your provider's speed does not show in the response time either.
 
@@ -181,7 +181,7 @@ number, ok, err := phonenumber.Column.Get(user)
 
 The flows behave as follows:
 
-- `SendCode` and `RequestPasswordReset` tell a caller in code what the routes hide. `sent.Sent` is false when no code went out, and `sent.Reason` is `phonenumber.ReasonNoAccount`, `ReasonNumberTaken`, `ReasonAlreadySet`, or `ReasonSendFailed`. Their only errors are a number that is not E.164, a rate limit, a hook's rejection, and a failure of the system.
+- `SendCode` and `RequestPasswordReset` tell a caller in code what the routes hide. `sent.Sent` is false when no code went out, and `sent.Reason` is `phonenumber.ReasonNoAccount`, `ReasonNumberTaken`, `ReasonAlreadySet`, `ReasonIssueFailed`, or `ReasonSendFailed`. The cause of the last two is logged. Their only errors are a number that is not E.164, a rate limit, a hook's rejection, and a failed lookup.
 - `SendCode` and `Verify` read the caller on `ctx`, as the routes do. For a caller that acts for a user they add a number to that user, and require `phonenumber.PermissionPhoneChange` (`phone:change`), which a signed-in user holds. For an anonymous caller they sign in. A caller whose session token failed gets the reason, and a system caller that names no user is a configuration error.
 - `Verify(ctx, VerifyRequest{...})` is `AddNumber` for the caller's user, and `SignInWithCode` for an anonymous caller. The route calls it.
 - `SignIn` and `SignInWithCode` return the raw session token and deliver nothing. From a route of your own, hand the result to `httpapi.WriteSignIn`.
@@ -196,7 +196,7 @@ Signing in, by code or by password, fires core's `auth.signIn.*` points, with `M
 | --- | --- | --- |
 | `auth.phoneNumber.beforeSend` (`phonenumber.HookSendBefore`) | before | `phone_number`, `purpose` (`verify`, `sign_in`, `password_reset`), and `userID` for a signed-in caller. Veto only. |
 | `auth.phoneNumber.afterSend` (`phonenumber.HookSendAfter`) | after | a `*phonenumber.SendResult`. Not the code. |
-| `auth.phoneNumber.sendFailed` (`phonenumber.HookSendFailed`) | failed | codes `no_account`, `number_taken`, `already_set`, `send_failed`, `rejected_by_hook` |
+| `auth.phoneNumber.sendFailed` (`phonenumber.HookSendFailed`) | failed | codes `no_account`, `number_taken`, `already_set`, `issue_failed`, `send_failed`, `rejected_by_hook` |
 | `auth.phoneNumber.beforeVerify` (`phonenumber.HookVerifyBefore`) | before | `phone_number`, `userID`. Veto only. |
 | `auth.phoneNumber.afterVerify` (`phonenumber.HookVerifyAfter`) | after | the `*models.User` |
 | `auth.phoneNumber.verifyFailed` (`phonenumber.HookVerifyFailed`) | failed | codes `invalid_code`, `number_mismatch`, `number_taken`, `rejected_by_hook` |
