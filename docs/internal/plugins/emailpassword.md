@@ -33,7 +33,7 @@ The plugin has these flows:
 
 Sign-up stores `email`, the password hash and three profile fields: `firstname`, `lastname`, and `image_url`. It has no username: the username plugin adds the column and fills it from its own handlers; see [`username.md`](username.md).
 
-The wrapped flows are reached through two exported methods, `Plugin.SignUp(ctx, input)` and `Plugin.SignIn(ctx, creds)`. Each builds the flow's `HookContext` (`Plugin.operation`): the `AuthContext` kept by `Init`, the request found on `ctx` or nil, and `Values` copied from the operation `ctx` belongs to, if any. The route handlers call these methods with `rctx.Ctx`, so a route, a CLI and another plugin all enter the flow the same way. Called before `Boot` has run `Init`, they return a configuration error.
+The wrapped flows are reached through two exported methods, `Plugin.SignUp(ctx, req)` and `Plugin.SignIn(ctx, creds)`. Each builds the flow's `HookContext` (`Plugin.operation`): the `AuthContext` kept by `Init`, the request found on `ctx` or nil, and `Values` copied from the operation `ctx` belongs to, if any. The route handlers call these methods with `rctx.Ctx`, so a route, a CLI and another plugin all enter the flow the same way. Called before `Boot` has run `Init`, they return a configuration error.
 
 Before entering the wrapped flow, both put the email they were called with in `Values` under `hooks.HookValueEmail`, in its stored form (`publishEmail`, which uses `store.NormalizeEmail`). A rate-limit rule on `auth.signUp.before` or `auth.signIn.before` keys on it, since a rule's `KeyFunc` does not get the payload. A call without an email leaves no entry, and `publishEmail` removes one copied from an enclosing operation, so a rule per email does not apply to that call.
 
@@ -199,7 +199,7 @@ These limits apply:
 
 ### Sign-in takes a struct with an `Extra` map
 
-**Context:** Sign-up takes a `behemoth.M`, so a field a plugin adds to the request (an invite code) reaches `auth.signUp.before`. Sign-in decoded the body into a two-field struct, so a captcha token or a device id was gone before the before chain ran. A handler could not read it from `hctx.Request` either, since the body had been consumed, and a caller of `Plugin.SignIn` had no way to pass it.
+**Context:** Sign-up took a `behemoth.M`, so a field a plugin adds to the request (an invite code) reached `auth.signUp.before`. Sign-in decoded the body into a two-field struct, so a captcha token or a device id was gone before the before chain ran. A handler could not read it from `hctx.Request` either, since the body had been consumed, and a caller of `Plugin.SignIn` had no way to pass it.
 
 **Options considered:**
 
@@ -207,9 +207,26 @@ These limits apply:
 - *Add `Extra behemoth.M` and keep the JSON round trip.* Small. Handlers get `payload["extra"]["captchaToken"]` on sign-in and `payload["inviteCode"]` on sign-up, so one captcha handler for both points needs two lookups.
 - *Add `Extra` and implement `behemoth.Serializable`.* The required input stays typed, the payload is flat, and `Plugin.SignIn` keeps its signature. It costs two methods and a rule for a key that collides with a field.
 
-**Decision:** The third. A fixed shape checked by the compiler is preferred over a map, and sign-in's shape is fixed: two required values and an open tail. Sign-up keeps its map because its profile fields are open-ended. Other plugins with a flow of fixed input are expected to follow the same shape: a struct for what the flow reads, an `Extra` map for what only handlers read, and `ToMap`/`FromMap` that keep the payload flat.
+**Decision:** The third. A fixed shape checked by the compiler is preferred over a map, and sign-in's shape is fixed: two required values and an open tail. Sign-up kept its map at first; see the next decision. Other plugins with a flow of fixed input are expected to follow the same shape: a struct for what the flow reads, an `Extra` map for what only handlers read, and `ToMap`/`FromMap` that keep the payload flat.
 
 **Revisit if:** several plugins repeat the same two methods. A helper in `core` that flattens a struct with an `Extra` field would then be worth having.
+
+### Sign-up takes a struct with an `Extra` map
+
+**Context:** `SignUp(ctx, behemoth.M{"emial": ...})` compiled, and an email of another type than a string was refused only after the before chain had run and the attempt was counted. The flow reads five fields and no others: the email, the password, and three profile fields.
+
+**Options considered:**
+
+- *Keep the `behemoth.M`.* No caller changes. Sign-up and sign-in stay two conventions, and a misspelled key is found at run time.
+- *A `SignUpRequest` with the five fields and `Extra`.* Same shape as sign-in's credentials. Every call from code changes.
+
+**Decision:** The second, before v1 makes the change more expensive. The payload stays flat, so a handler's lookups are the same. Three details follow from keeping the route's behavior:
+
+- A profile field that is not a string is ignored and not refused. It is optional, and the route signed such a client up before.
+- `ToMap` leaves out an empty profile field, so a handler can still test for the key.
+- A missing email is refused in `signUpBody`, after the before chain, so a handler can fill it in.
+
+**Revisit if:** a plugin needs the email to be optional.
 
 ### Sign-in's refusals are typed
 

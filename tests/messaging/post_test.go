@@ -21,7 +21,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"go.yaml.in/yaml/v3"
 
-	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/config"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/crypto"
@@ -174,7 +173,7 @@ sms:
 	})
 	require.NoError(t, err)
 
-	a.user, err = passwords.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "correct horse battery"})
+	a.user, err = passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "correct horse battery"})
 	require.NoError(t, err)
 	_, err = a.phones.SetPhoneNumber(identity.WithCaller(ctx, identity.System("test-admin")), a.user.ID, number)
 	require.NoError(t, err)

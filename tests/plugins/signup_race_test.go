@@ -138,9 +138,9 @@ func bootRace(t *testing.T, withUsernames bool, hookFn func(reg core.HookRegistr
 
 func (app *raceApp) signUp(t *testing.T, email, name string) (*models.User, error) {
 	t.Helper()
-	in := behemoth.M{"email": email, "password": "correct horse"}
+	in := emailpassword.SignUpRequest{Email: email, Password: "correct horse"}
 	if name != "" {
-		in["username"] = name
+		in.Extra = behemoth.M{"username": name}
 	}
 	return app.passwords.SignUp(context.Background(), in)
 }

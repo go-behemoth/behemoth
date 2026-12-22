@@ -64,7 +64,7 @@ The example follows `POST /sign-up/email` from the email/password plugin with on
 | Step | Code | Dispatch |
 | --- | --- | --- |
 | 1 | the router puts the `RequestContext` on the context (`ContextWithRequest`) | |
-| 2 | `handleSignUp` calls `Plugin.SignUp(rctx.Ctx, body)`, which builds the flow's `HookContext` and calls the wrapped flow | |
+| 2 | `handleSignUp` decodes the body into a `SignUpRequest` and calls `Plugin.SignUp(rctx.Ctx, req)`, which builds the flow's `HookContext` and calls the wrapped flow | |
 | 3 | `WithLifecycle` | `RunBefore(auth.signUp.before)` with the request fields as payload |
 | 4 | `signUpBody` validates, hashes the password, opens `Store.Transaction` | |
 | 5 | `tx.CreateUser` → `Store.create` → `dataHooks.BeforeCreate` | `RunBefore(data.user.beforeCreate)` with the user row |

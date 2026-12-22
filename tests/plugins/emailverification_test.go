@@ -89,7 +89,7 @@ func bootVerification(t *testing.T, opts emailverification.Options, configure ..
 // signUp signs a user up with a password and waits for the n-th message.
 func (app *verificationApp) signUp(t *testing.T, email string, n int) (*models.User, core.MailMessage) {
 	t.Helper()
-	user, err := app.passwords.SignUp(context.Background(), behemoth.M{"email": email, "password": "correct horse"})
+	user, err := app.passwords.SignUp(context.Background(), emailpassword.SignUpRequest{Email: email, Password: "correct horse"})
 	require.NoError(t, err)
 	return user, app.mail(t, n)
 }
@@ -116,7 +116,7 @@ func TestEmailVerificationAfterSignUp(t *testing.T) {
 	app := bootVerification(t, emailverification.Options{})
 
 	app.outbox.mu.Lock() // the sender blocks until the sign-up has returned
-	user, err := app.passwords.SignUp(ctx, behemoth.M{"email": "Ada@Example.com", "password": "correct horse"})
+	user, err := app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "Ada@Example.com", Password: "correct horse"})
 	app.outbox.mu.Unlock()
 	require.NoError(t, err, "the sign-up did not wait for the sender")
 	assert.False(t, user.EmailVerified)

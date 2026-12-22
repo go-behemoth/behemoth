@@ -125,7 +125,6 @@ Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted titl
 
 - The handlers of the link request, verification send, email change and reset request routes hide whether an account exists. "Hiding whether an account exists is done by the HTTP handlers".
 - The stages around a handler are built in `httpapi.Router.Build`, so a second transport builds its own. A plugin's handlers are in the plugin's package, which imports `net/http` and `httpapi`, so the import rule covers the packages below `httpapi` and not a plugin's flows. "The request pipeline lives in the HTTP router, and a plugin's handlers share its package".
-- The verify, confirm, and revert handlers refuse a missing token themselves, and several flows take positional arguments that no input type checks. "Some flows take loose arguments instead of a request type".
 
 ## Design decisions
 

@@ -119,7 +119,7 @@ An error response is JSON with an `error` message and, for most errors, a `code`
 | --- | --- | --- | --- |
 | `POST /sign-up/email`, `POST /sign-in/email` | the body is not valid JSON | `400` | `{"error": "request validation error", "code": "request_validation_error"}` |
 | `POST /sign-up/email` | `email` is missing, not a string, or refused by `ValidateEmail` | `400` | `{"error": "invalid email", "code": "email_invalid_input"}` |
-| `POST /sign-up/email` | `password` is missing or fails the password rules | `400` | `{"error": "invalid password", "code": "password_invalid_input"}` |
+| `POST /sign-up/email` | `password` is missing, not a string, or fails the password rules | `400` | `{"error": "invalid password", "code": "password_invalid_input"}` |
 | `POST /sign-up/email` | the email already has an account | `409` | `{"error": "an account with this email already exists", "code": "email_taken"}` |
 | `POST /sign-in/email` | unknown email, wrong password, or a user who has no password | `401` | `{"error": "invalid email or password", "code": "invalid_credentials"}` |
 | `POST /sign-out` | the request has no session token | `401` | `{"error": "missing session token", "code": "session_missing"}` |
@@ -148,9 +148,8 @@ The plugin fires the `auth.signUp.*`, `auth.signIn.*`, and `auth.signOut.*` poin
 The routes are thin wrappers around two methods on the plugin. Use them from a CLI, a job, a test, or another plugin, after `Boot`:
 
 ```go
-user, err := plugin.SignUp(ctx, behemoth.M{
-	"email":    "ada@example.com",
-	"password": "correct horse battery",
+user, err := plugin.SignUp(ctx, emailpassword.SignUpRequest{
+	Email: "ada@example.com", Password: "correct horse battery", Firstname: "Ada",
 })
 
 result, err := plugin.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{
@@ -159,7 +158,7 @@ result, err := plugin.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{
 // result.User, result.Session, result.RawToken
 ```
 
-The two flows take their input in different forms. Sign-up's fields are open-ended (the profile fields, plus whatever a plugin adds), so it takes a `behemoth.M`. Sign-in needs exactly an email and a password, so it takes a struct, with an `Extra` map for input that only hook handlers read:
+Each flow takes a struct with the fields it reads, and an `Extra` map for input that only hook handlers read:
 
 ```go
 result, err := plugin.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{
@@ -169,7 +168,7 @@ result, err := plugin.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{
 })
 ```
 
-A handler on `auth.signIn.before` reads it as `payload["captchaToken"]`, next to `payload["email"]`. The route fills `Extra` from the request body, so the same handler works for a request and for a call from code:
+A handler on `auth.signIn.before` reads it as `payload["captchaToken"]`, next to `payload["email"]`. `Extra` of a sign-up reaches `auth.signUp.before` the same way. The route fills `Extra` from the request body, so the same handler works for a request and for a call from code:
 
 ```go
 reg.OnBefore(hooks.HookSignInBefore, func(hctx *core.HookContext, payload behemoth.M) (behemoth.M, error) {
@@ -184,8 +183,8 @@ reg.OnBefore(hooks.HookSignInBefore, func(hctx *core.HookContext, payload behemo
 Both flows follow these rules:
 
 - They fire the same hook points as the routes, with the same payloads.
-- `SignUp` stores `email`, `password`, and the profile fields listed above. Other keys in the input are not stored, but handlers on `auth.signUp.before` see them, which is how a plugin accepts a field of its own (an invite code, for example).
-- `Extra` is not stored, and a key in it named `email` or `password` is ignored: the struct's fields are used.
+- `SignUp` stores the email, the password's hash, and the profile fields `Firstname`, `Lastname`, and `ImageURL`. In the payload the profile fields are `firstname`, `lastname`, and `image_url`, and one that is empty is left out.
+- `Extra` is not stored. A plugin accepts a field of its own through it, such as the username plugin's `username`: `Extra: behemoth.M{"username": "ada"}`. A key in it with the name of one of the struct's fields is ignored.
 - Pass the context of the request you are handling when there is one. Hook handlers get the request from it, and the session records its IP address and user agent. With any other context, `httpapi.RequestFrom(hctx.Ctx)` is nil and the session has neither.
 - `SignIn` returns a `*emailpassword.SignInResult`, which is `core.SignInResult`: the user, the session, the raw token, and `Method` (`"emailpassword"`). Handlers on `auth.signIn.after` receive the same value.
 - `SignIn` returns the raw session token and delivers nothing. From a route of your own, hand the result to `httpapi.WriteSignIn`, which is what the plugin's route does. See [Write a sign-in route](sessions.md#write-a-sign-in-route).
@@ -343,7 +342,7 @@ With reset on, `Options.Validate` returns a configuration error, without a datab
 | request | the body is not valid JSON, or `email` is not an address | `400` | `request_validation_error`, `email_invalid_input` |
 | request | too many requests for this email or from this client address | `429` | `rate_limited` |
 | request, confirm | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
-| confirm | `token` or `password` is missing | `400` | `token_invalid_input`, `password_invalid_input` |
+| confirm | `token` or `password` is missing or not a string | `400` | `token_invalid_input`, `password_invalid_input` |
 | confirm | the password fails the plugin's rules | `400` | `password_invalid_input`. The link stays usable. |
 | confirm | the link is unknown, expired, already used, or replaced by a newer one | `401` | `invalid_reset_token` |
 | confirm | too many attempts from this client address | `429` | `rate_limited` |
@@ -373,13 +372,13 @@ A reset has these effects:
 sent, err := plugin.RequestPasswordReset(ctx, emailpassword.ResetRequest{Email: "ada@example.com"})
 // sent.UserID, sent.TokenID, sent.ExpiresAt
 
-user, err := plugin.ResetPassword(ctx, rawToken, newPassword)
+user, err := plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token: rawToken, Password: newPassword})
 ```
 
 The flows behave as follows:
 
 - Unlike the route, `RequestPasswordReset` reports an unknown email (`emailpassword.ErrNoAccount`) and a failed send.
-- `ResetPassword` returns a typed error with the code `emailpassword.ErrorCodeInvalidResetToken` for a link it refuses, and a validation error for a refused password.
+- `ResetPassword` returns a typed error with the code `emailpassword.ErrorCodeInvalidResetToken` for a link it refuses, and a validation error for a refused password. A request without a token or a password is a validation error too, and runs no hook.
 - With reset off, both return a configuration error.
 
 ### Hooks

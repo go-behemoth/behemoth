@@ -82,7 +82,7 @@ func TestHandlerSystemErrorFiresNoFailedPoint(t *testing.T) {
 	require.ErrorIs(t, err, errDown)
 
 	failAt = hooks.HookSignUpBefore
-	_, err = app.passwords.SignUp(ctx, behemoth.M{"email": "grace@example.com", "password": "correct horse"})
+	_, err = app.passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "grace@example.com", Password: "correct horse"})
 	require.ErrorIs(t, err, errDown)
 
 	assert.Empty(t, failed, "no failed handler ran")

@@ -113,7 +113,7 @@ database:
 			require.NoError(t, inst.Ready(ctx))
 
 			const password = "correct horse battery"
-			user, err := passwords.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": password})
+			user, err := passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: password})
 			require.NoError(t, err)
 			signedIn, err := passwords.SignIn(ctx, emailpassword.EmailAndPasswordCredentials{Email: "ada@example.com", Password: password})
 			require.NoError(t, err)

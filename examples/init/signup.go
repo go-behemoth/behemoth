@@ -15,9 +15,9 @@ import (
 // session records no IP address or user agent. The command names itself
 // as the caller, so the audit log credits it by name.
 //
-// invite is passed as input, exactly like the route's "inviteCode" field.
-// The application's handler on auth.signUp.before picks it up from the
-// payload (hooks.go).
+// invite is passed in the request's Extra, where the route puts the
+// "inviteCode" field of its body. The application's handler on
+// auth.signUp.before picks it up from the payload (hooks.go).
 func signup(ctx context.Context, email, password, invite string) error {
 	obs, err := newObservability(ctx)
 	if err != nil {
@@ -32,11 +32,11 @@ func signup(ctx context.Context, email, password, invite string) error {
 	defer inst.Close(ctx) // runs before sqlDB.Close: the instance stops first
 
 	ctx = identity.WithCaller(ctx, identity.System("example-signup"))
-	input := behemoth.M{"email": email, "password": password}
+	req := emailpassword.SignUpRequest{Email: email, Password: password}
 	if invite != "" {
-		input["inviteCode"] = invite
+		req.Extra = behemoth.M{"inviteCode": invite}
 	}
-	user, err := plugs.passwords.SignUp(ctx, input)
+	user, err := plugs.passwords.SignUp(ctx, req)
 	if err != nil {
 		return fmt.Errorf("sign-up: %w", err)
 	}

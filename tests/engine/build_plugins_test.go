@@ -197,7 +197,7 @@ plugins:
 	}
 
 	passwords := built[*emailpassword.Plugin](t, plugins)
-	_, err = passwords.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": "eleven-char", "username": "ada"})
+	_, err = passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: "eleven-char", Extra: behemoth.M{"username": "ada"}})
 	var invalid *errs.DomainError
 	require.ErrorAs(t, err, &invalid)
 	assert.EqualError(t, invalid.Original, "password must be 12 to 128 characters long")
@@ -205,7 +205,7 @@ plugins:
 	// The username plugin signs in through the email/password plugin that
 	// BuildPlugins gave it, which has to be the one Boot initialized.
 	const password = "correct horse battery"
-	_, err = passwords.SignUp(ctx, behemoth.M{"email": "ada@example.com", "password": password, "username": "ada"})
+	_, err = passwords.SignUp(ctx, emailpassword.SignUpRequest{Email: "ada@example.com", Password: password, Extra: behemoth.M{"username": "ada"}})
 	require.NoError(t, err)
 	usernames := built[*username.Plugin](t, plugins)
 	_, err = usernames.SignIn(ctx, username.Credentials{Username: "ada", Password: password})

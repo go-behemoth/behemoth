@@ -452,9 +452,36 @@ func isTokenRejection(err error) bool {
 	return errs.IsCategory(err, errs.CategoryToken) || errs.IsNotFound(err)
 }
 
+// ResetPasswordRequest is the input of ResetPassword.
+type ResetPasswordRequest struct {
+	// Token is the "token" query parameter of the link. Required.
+	Token string
+	// Password is the new password. Required.
+	Password string
+}
+
+// FromMap sets the request from a request body: "token" and "password". A
+// missing value is left empty, for ResetPassword to refuse. One that is not
+// a string is a validation error.
+func (r *ResetPasswordRequest) FromMap(data map[string]any) error {
+	const op = "emailpassword.ResetPassword"
+	token, ok := data[resetTokenKey].(string)
+	if !ok && data[resetTokenKey] != nil {
+		return errs.NewInvalidInputError(op, resetTokenKey, "token must be a string", nil)
+	}
+	password, ok := data[credentialPasswordKey].(string)
+	if !ok && data[credentialPasswordKey] != nil {
+		return errs.NewInvalidInputError(op, credentialPasswordKey, "password must be a string", nil)
+	}
+	r.Token, r.Password = token, password
+	return nil
+}
+
 // ResetPassword sets a new password for the account associated with a reset
-// link and returns the updated user. rawToken is the link's "token" query
-// parameter.
+// link and returns the updated user.
+//
+// A request without a token or a password is a validation error, and fires
+// no hook point.
 //
 // The new password is validated against the same rules used at sign-up
 // (Options). Validation happens before the token is consumed, so a rejected
@@ -479,18 +506,25 @@ func isTokenRejection(err error) bool {
 //
 // Fires auth.passwordReset.before, .after, and .failed.
 // This is the flow behind POST /password-reset/confirm.
-func (p *Plugin) ResetPassword(ctx context.Context, rawToken, newPassword string) (*models.User, error) {
-	hctx, err := p.resetOperation(ctx, "emailpassword.ResetPassword")
+func (p *Plugin) ResetPassword(ctx context.Context, req ResetPasswordRequest) (*models.User, error) {
+	const op = "emailpassword.ResetPassword"
+	hctx, err := p.resetOperation(ctx, op)
 	if err != nil {
 		return nil, err
+	}
+	if req.Token == "" {
+		return nil, errs.NewInvalidInputError(op, resetTokenKey, "token is required", nil)
+	}
+	if req.Password == "" {
+		return nil, errs.NewInvalidInputError(op, credentialPasswordKey, "password is required", nil)
 	}
 
 	// Verify the token without consuming it. The before hook needs its email
 	// for the payload and rate-limit rules, and the flow uses it to check
 	// the associated user. Rejected tokens still go through the flow so it
 	// can handle the failure and fire auth.passwordReset.failed.
-	in := resetInput{token: rawToken, password: newPassword}
-	token, err := p.authContext.TokenManager.Verify(ctx, core.TokenKindPasswordReset, rawToken)
+	in := resetInput{token: req.Token, password: req.Password}
+	token, err := p.authContext.TokenManager.Verify(ctx, core.TokenKindPasswordReset, req.Token)
 	switch {
 	case err == nil:
 		in.verified = token
@@ -774,21 +808,16 @@ func (p *Plugin) handleResetRequest(rctx *httpapi.RequestContext) error {
 // No session token is issued because resetting a password does not sign
 // the user in.
 func (p *Plugin) handleResetConfirm(rctx *httpapi.RequestContext) error {
-	const op = "emailpassword.ResetPassword"
 	var body behemoth.M
 	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
-		return errs.NewValidationError(op, "request", err)
+		return errs.NewValidationError("emailpassword.ResetPassword", "request", err)
 	}
-	rawToken, _ := body[resetTokenKey].(string)
-	if rawToken == "" {
-		return errs.NewInvalidInputError(op, resetTokenKey, "token is required", nil)
-	}
-	password, ok := body[credentialPasswordKey].(string)
-	if !ok {
-		return errs.NewInvalidInputError(op, credentialPasswordKey, "password is required", nil)
+	var req ResetPasswordRequest
+	if err := req.FromMap(body); err != nil {
+		return err
 	}
 
-	if _, err := p.ResetPassword(rctx.Ctx, rawToken, password); err != nil {
+	if _, err := p.ResetPassword(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "password_reset"})
