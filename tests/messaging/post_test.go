@@ -222,8 +222,10 @@ func TestAReceiverWithAnotherSecretRefusesTheMessages(t *testing.T) {
 	r := newReceiver(t, otherSecret)
 	a := bootWithPosters(t, r)
 
-	_, err := a.links.RequestLink(ctx, magiclink.LinkRequest{Email: "ada@example.com"})
-	assert.ErrorContains(t, err, "/mail answered 401")
+	link, err := a.links.RequestLink(ctx, magiclink.LinkRequest{Email: "ada@example.com"})
+	require.NoError(t, err)
+	assert.False(t, link.Sent)
+	assert.Equal(t, magiclink.ReasonSendFailed, link.Reason)
 	code, err := a.phones.SendCode(ctx, phonenumber.SendRequest{PhoneNumber: number})
 	require.NoError(t, err)
 	assert.False(t, code.Sent)

@@ -82,10 +82,12 @@ const (
 // a user who is gone or has changed email since.
 const ErrorCodeInvalidLink = "invalid_magic_link"
 
-// ErrNoAccount is returned by RequestLink when no user has the email. The
-// route does not report it: it answers the same for every email, so the
-// response does not tell which addresses have an account.
-var ErrNoAccount = errors.New("magiclink: no account with this email")
+// Reasons a LinkResult gives for a link that was not sent.
+const (
+	ReasonNoAccount   = "no_account"   // no user has the email
+	ReasonIssueFailed = "issue_failed" // the token could not be issued
+	ReasonSendFailed  = "send_failed"  // the mail sender or its queue refused the message
+)
 
 // LinkRequest is the input of RequestLink.
 //
@@ -157,6 +159,13 @@ func stringField(op string, data map[string]any, key string) (string, error) {
 // LinkResult is what RequestLink returns and what handlers on
 // auth.magicLink.afterRequest receive. It does not hold the token.
 type LinkResult struct {
+	// Sent says whether a link was handed to the mail sender. When it is
+	// false, Reason says why (the Reason constants) and the other fields are
+	// empty. Don't pass Sent or Reason on to a client: they tell whether the
+	// email has an account.
+	Sent   bool
+	Reason string
+
 	UserID    string
 	Email     string
 	TokenID   string
@@ -166,7 +175,7 @@ type LinkResult struct {
 // AuditSubject implements [core.AuditSubject]: a link request is about the
 // user the link signs in.
 func (r *LinkResult) AuditSubject() (subjectType, subjectID string) {
-	if r == nil {
+	if r == nil || r.UserID == "" {
 		return "", ""
 	}
 	return models.UserTable, r.UserID
@@ -416,35 +425,62 @@ func (p *Plugin) Routes() []httpapi.Route {
 	}
 }
 
-// afterLookupError marks a failure of a link request that happened after
-// the user was found: the token could not be issued, or the send failed. It
-// can only happen for an email that has an account, so the route hides it
-// like ErrNoAccount. A caller from code gets it, and the error it wraps.
-type afterLookupError struct{ err error }
+// notSentError says that requestBody sent no link, and why. RequestLink turns
+// it into a LinkResult. It has to be an error inside the flow: WithLifecycle
+// fires auth.magicLink.afterRequest when requestBody returns no error, and
+// that point is for a link that went out.
+type notSentError struct {
+	reason string // one of the Reason constants
+	cause  error  // what failed; nil when no user has the email
+}
 
-func (e *afterLookupError) Error() string { return e.err.Error() }
-func (e *afterLookupError) Unwrap() error { return e.err }
+func (e *notSentError) Error() string { return "magiclink: link not sent: " + e.reason }
+func (e *notSentError) Unwrap() error { return e.cause }
 
 // RequestLink sends a sign-in link to the user with req.Email. It replaces
 // the user's earlier links: they stop working once the new one is issued.
 // It fires auth.magicLink.beforeRequest, .afterRequest and .requestFailed.
 //
-// It returns ErrNoAccount when no user has the email, and nothing is sent:
-// the plugin does not sign users up. An email of the wrong shape and a
-// redirect URL outside the trusted origins are validation errors.
+// A nil error does not mean that a link went out: check Sent in the result.
+// When it is false, Reason is one of these:
 //
-// It is the flow behind POST /sign-in/magic-link, for callers that are not
-// that route: a CLI, a job, another plugin. Unlike the route it reports
-// ErrNoAccount and a failed send. Pass the context of the request being
-// handled when there is one. The plugin must have been initialized by Boot.
+//   - ReasonNoAccount: no user has the email. The plugin does not sign users
+//     up.
+//   - ReasonIssueFailed: the token could not be issued.
+//   - ReasonSendFailed: the message could not be sent or queued.
+//
+// The cause of a failure is logged, and handlers on
+// auth.magicLink.requestFailed receive it.
+//
+// The errors do not depend on whether the email has an account, so a route
+// can return them to a client. They are a validation error for an email of
+// the wrong shape or a redirect URL outside the trusted origins, a
+// rate-limit error, a hook's rejection, and a failed lookup of the user. The
+// result does depend on it, so a route must answer the same for every
+// result.
+//
+// It is the flow behind POST /sign-in/magic-link. Pass the context of the
+// request being handled when there is one. The plugin must have been
+// initialized by Boot.
 func (p *Plugin) RequestLink(ctx context.Context, req LinkRequest) (*LinkResult, error) {
 	hctx, err := p.operation(ctx, "magiclink.RequestLink")
 	if err != nil {
 		return nil, err
 	}
 	publishEmail(hctx, req.Email)
-	return p.request(hctx, req)
+	result, err := p.request(hctx, req)
+	if notSent, ok := errors.AsType[*notSentError](err); ok {
+		if notSent.cause != nil {
+			// The result does not carry the cause, so this line reports it.
+			p.log.Error(ctx, "magic link was not sent", telemetry.ErrorFields(notSent.cause))
+		}
+		return &LinkResult{Reason: notSent.reason}, nil
+	}
+	return result, err
 }
+
+// requestBody returns a *notSentError for every outcome that depends on
+// whether the email has an account.
 
 func (p *Plugin) requestBody(hctx *core.HookContext, req LinkRequest) (*LinkResult, error) {
 	const op = "magiclink.RequestLink"
@@ -471,25 +507,25 @@ func (p *Plugin) requestBody(hctx *core.HookContext, req LinkRequest) (*LinkResu
 		}); failErr != nil {
 			return nil, failErr
 		}
-		return nil, ErrNoAccount
+		return nil, &notSentError{reason: ReasonNoAccount}
 	}
 
 	// From here on a failure is one of a known account, and its audit event
 	// says which.
-	failed := func(code string, cause error) error {
+	failed := func(reason string, cause error) error {
 		if failErr := ac.Dispatcher.Fail(hctx, HookRequestFailed, core.FailureReason{
-			Code: code, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
+			Code: reason, Cause: cause, SubjectType: models.UserTable, SubjectID: user.ID,
 		}); failErr != nil {
 			return failErr
 		}
-		return &afterLookupError{err: cause}
+		return &notSentError{reason: reason, cause: cause}
 	}
 
 	// One live link per user. The subject is the user's id and not the
 	// email, so Store.DeleteUser removes the links with the user. The email
 	// the link was sent to is kept next to it and checked at verify.
 	if err := ac.TokenManager.RevokeAllForSubject(hctx.Ctx, core.TokenKindMagicLink, user.ID); err != nil {
-		return nil, failed("issue_failed", err)
+		return nil, failed(ReasonIssueFailed, err)
 	}
 	meta := behemoth.M{keyEmail: email}
 	if req.RedirectURL != "" {
@@ -497,7 +533,7 @@ func (p *Plugin) requestBody(hctx *core.HookContext, req LinkRequest) (*LinkResu
 	}
 	token, rawToken, err := ac.TokenManager.Issue(hctx.Ctx, core.TokenKindMagicLink, user.ID, meta)
 	if err != nil {
-		return nil, failed("issue_failed", err)
+		return nil, failed(ReasonIssueFailed, err)
 	}
 
 	link := *p.linkURL
@@ -519,10 +555,10 @@ func (p *Plugin) requestBody(hctx *core.HookContext, req LinkRequest) (*LinkResu
 		if revokeErr := ac.TokenManager.Revoke(hctx.Ctx, token.ID); revokeErr != nil {
 			p.log.Warn(hctx.Ctx, "the link that could not be sent was not revoked", telemetry.ErrorFields(revokeErr))
 		}
-		return nil, failed("send_failed", fmt.Errorf("magiclink: send link: %w", err))
+		return nil, failed(ReasonSendFailed, fmt.Errorf("magiclink: send link: %w", err))
 	}
 
-	return &LinkResult{UserID: user.ID, Email: email, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
+	return &LinkResult{Sent: true, UserID: user.ID, Email: email, TokenID: token.ID, ExpiresAt: token.ExpiresAt}, nil
 }
 
 // errInvalidLink is Verify's one answer to every link it refuses, so the
@@ -683,11 +719,10 @@ func publishEmail(hctx *core.HookContext, email string) {
 	hctx.Values[hooks.HookValueEmail] = email
 }
 
-// handleRequest answers every well-formed request the same, whether or not
-// the email has an account: an unknown email, a token that could not be
-// issued and a failed send are all a 200. A validation error and a rate
-// limit are reported, since they do not depend on the account. Anything else
-// is a failure of the system and a 500 from the router.
+// handleRequest answers every well-formed request the same: the flow's
+// result says whether a link went out and why not, and none of it is passed
+// on. The flow's errors do not depend on whether the email has an account,
+// so they are reported.
 func (p *Plugin) handleRequest(rctx *httpapi.RequestContext) error {
 	var body behemoth.M
 	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {
@@ -698,13 +733,7 @@ func (p *Plugin) handleRequest(rctx *httpapi.RequestContext) error {
 		return err
 	}
 
-	_, err := p.RequestLink(rctx.Ctx, req)
-	if hidden, ok := errors.AsType[*afterLookupError](err); ok {
-		// Nothing tells the client, so this line is the only report.
-		p.log.Error(rctx.Ctx, "magic link was not sent", telemetry.ErrorFields(hidden.err))
-		err = nil
-	}
-	if err != nil && !errors.Is(err, ErrNoAccount) {
+	if _, err := p.RequestLink(rctx.Ctx, req); err != nil {
 		return err
 	}
 	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})

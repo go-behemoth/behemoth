@@ -91,7 +91,7 @@ A hook rule on the flow's before point counts every call of the flow. A route ru
 
 A request for a reset link answers the same for an email with an account and one without. That is a property of the operation. When the flow returns `ErrNoAccount` and the handler turns it into a `200`, each wrapper has to know to do the same, and one that returns the flow's error tells a client which emails are registered.
 
-A caller in code can be told more than a client. That calls for two entry points to the flow, or a result that says both, and not for a decision in the wrapper.
+A caller in code can be told more than a client. The flow puts that in its result: `magiclink.RequestLink` and `phonenumber.SendCode` return `Sent`, and a `Reason` when it is false. Their errors do not depend on the account, so a wrapper returns the error and answers every result the same.
 
 ### Learn about the caller from the context
 
@@ -123,7 +123,7 @@ A flow's guarantees are tested by calling the flow: the limit that refuses the e
 
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
-- The handlers of the link request, verification send, email change and reset request routes hide whether an account exists. "Hiding whether an account exists is done by the HTTP handlers".
+- The handlers of the verification send, email change and reset request routes hide whether an account exists. "Hiding whether an account exists is done by the HTTP handlers".
 - The stages around a handler are built in `httpapi.Router.Build`, so a second transport builds its own. A plugin's handlers are in the plugin's package, which imports `net/http` and `httpapi`, so the import rule covers the packages below `httpapi` and not a plugin's flows. "The request pipeline lives in the HTTP router, and a plugin's handlers share its package".
 
 ## Design decisions
