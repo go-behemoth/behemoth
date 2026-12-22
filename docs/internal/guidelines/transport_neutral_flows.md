@@ -98,7 +98,7 @@ A caller in code can be told more than a client. The flow puts that in its resul
 - `magiclink.RequestLink`
 - `phonenumber.SendCode` and `RequestPasswordReset`
 
-Their errors do not depend on the account, so a wrapper returns the error and answers every result the same. `TestRequestsHideAccountsDuringAnOutage` fails each database call of these flows in turn and checks that this holds. Add a new flow of this kind to it.
+Their errors do not depend on the account, so a wrapper returns the error and answers every result the same. `TestRequestsHideAccountsDuringAnOutage` checks this by failing each database call of these flows in turn. When you add a flow like these, add it to the test.
 
 ### Learn about the caller from the context
 

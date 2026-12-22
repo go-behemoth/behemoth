@@ -161,7 +161,7 @@ func stringField(op string, data map[string]any, key string) (string, error) {
 type LinkResult struct {
 	// Sent says whether a link was handed to the mail sender. When it is
 	// false, Reason says why (the Reason constants) and the other fields are
-	// empty. Don't pass Sent or Reason on to a client: they tell whether the
+	// empty. Don't pass Sent or Reason on to a client: they show whether the
 	// email has an account.
 	Sent   bool
 	Reason string
@@ -426,9 +426,9 @@ func (p *Plugin) Routes() []httpapi.Route {
 }
 
 // notSentError says that requestBody sent no link, and why. RequestLink turns
-// it into a LinkResult. It has to be an error inside the flow: WithLifecycle
-// fires auth.magicLink.afterRequest when requestBody returns no error, and
-// that point is for a link that went out.
+// it into a LinkResult. It is an error inside the flow because WithLifecycle
+// would otherwise fire auth.magicLink.afterRequest, which is for a link that
+// went out.
 type notSentError struct {
 	reason string // one of the Reason constants
 	cause  error  // what failed; nil when no user has the email
@@ -452,12 +452,11 @@ func (e *notSentError) Unwrap() error { return e.cause }
 // The cause of a failure is logged, and handlers on
 // auth.magicLink.requestFailed receive it.
 //
-// The errors do not depend on whether the email has an account, so a route
-// can return them to a client. They are a validation error for an email of
-// the wrong shape or a redirect URL outside the trusted origins, a
-// rate-limit error, a hook's rejection, and a failed lookup of the user. The
-// result does depend on it, so a route must answer the same for every
-// result.
+// The errors are a validation error for an email of the wrong shape or a
+// redirect URL outside the trusted origins, a rate-limit error, a hook's
+// rejection, and a failed lookup of the user. A route can return them to a
+// client, because none of them depends on whether the email has an account.
+// The result does, so a route has to answer the same for every result.
 //
 // It is the flow behind POST /sign-in/magic-link. Pass the context of the
 // request being handled when there is one. The plugin must have been
@@ -719,10 +718,9 @@ func publishEmail(hctx *core.HookContext, email string) {
 	hctx.Values[hooks.HookValueEmail] = email
 }
 
-// handleRequest answers every well-formed request the same: the flow's
-// result says whether a link went out and why not, and none of it is passed
-// on. The flow's errors do not depend on whether the email has an account,
-// so they are reported.
+// handleRequest answers every result of the flow with the same 200, so a
+// client can't tell whether a link went out. The flow's errors do not depend
+// on whether the email has an account, so they are returned.
 func (p *Plugin) handleRequest(rctx *httpapi.RequestContext) error {
 	var body behemoth.M
 	if err := json.NewDecoder(rctx.Request.Body).Decode(&body); err != nil {

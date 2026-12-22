@@ -181,7 +181,13 @@ number, ok, err := phonenumber.Column.Get(user)
 
 The flows behave as follows:
 
-- `SendCode` and `RequestPasswordReset` tell a caller in code what the routes hide. `sent.Sent` is false when no code went out, and `sent.Reason` is `phonenumber.ReasonNoAccount`, `ReasonNumberTaken`, `ReasonAlreadySet`, `ReasonIssueFailed`, or `ReasonSendFailed`. The cause of the last two is logged. Their only errors are a number that is not E.164, a rate limit, a hook's rejection, and a failed lookup.
+- `SendCode` and `RequestPasswordReset` return a `nil` error when no code went out, so check `sent.Sent`. When it is false, `sent.Reason` says why:
+  - `phonenumber.ReasonNoAccount`: nobody holds the number.
+  - `phonenumber.ReasonNumberTaken`: another user holds the number.
+  - `phonenumber.ReasonAlreadySet`: the user holds the number already.
+  - `phonenumber.ReasonIssueFailed`: the code could not be issued. The cause is logged.
+  - `phonenumber.ReasonSendFailed`: your sender refused the message, or it could not be queued. The cause is logged.
+- Their errors are a number that is not E.164, a rate limit, a hook's rejection, and a database failure during the lookup.
 - `SendCode` and `Verify` read the caller on `ctx`, as the routes do. For a caller that acts for a user they add a number to that user, and require `phonenumber.PermissionPhoneChange` (`phone:change`), which a signed-in user holds. For an anonymous caller they sign in. A caller whose session token failed gets the reason, and a system caller that names no user is a configuration error.
 - `Verify(ctx, VerifyRequest{...})` is `AddNumber` for the caller's user, and `SignInWithCode` for an anonymous caller. The route calls it.
 - `SignIn` and `SignInWithCode` return the raw session token and deliver nothing. From a route of your own, hand the result to `httpapi.WriteSignIn`.

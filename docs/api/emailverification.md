@@ -175,7 +175,7 @@ The flow keeps an account's old address in the core `reserved_values` table whil
 
 The change flow behaves as follows:
 
-- **The change route answers the same when the new address is taken.** It returns the `200` of a request that went through, and sends nothing to that address, so a signed-in user can't use it to find out which addresses have an account. The answer is also the same when the confirmation to a free address could not be issued or queued. The current address still gets its notice.
+- **The change route answers the same when the new address is taken.** It returns the `200` of a request that went through, and sends nothing to that address, so a signed-in user can't use it to find out which addresses have an account. The response is also the same when the confirmation to a free address could not be issued or queued. The current address still gets its notice.
 - **A new request replaces the pending one.** The earlier confirmation link stops working.
 - **Confirming leaves the user's sessions alone.**
 
@@ -234,11 +234,13 @@ user, err := verification.RevertChange(ctx, emailverification.RevertChangeReques
 ```
 
 - `RequestChange` changes the address of the user the caller on `ctx` acts for. A signed-in user needs a fresh session. Code in the process names the user with `identity.System(name).For(userID)`, which passes without a session; a system caller that names no user is a configuration error.
-- `result.Sent` says whether the confirmation went to the new address. When it is false, `result.Reason` says why:
+- `RequestChange` returns a `nil` error when the current address got its notice and the new address got no confirmation, so check `result.Sent`. When it is false, `result.Reason` says why:
   - `emailverification.ReasonEmailTaken`: the address belongs to another account, or is kept for one that changed away from it.
-  - `ReasonIssueFailed` or `ReasonSendFailed`: the confirmation could not be issued or queued. The cause is logged.
-- `result.Sent` and `result.Reason` show whether another account has the address, so don't pass them to a client. From a route of your own, return the flow's errors and answer the same for every result.
-- The errors of `RequestChange` are the same for every address. They include `emailverification.ErrNoAccount` for an unknown user, and a notice that could not be sent.
+  - `emailverification.ReasonIssueFailed`: the token of the confirmation could not be issued.
+  - `emailverification.ReasonSendFailed`: the confirmation could not be queued.
+- If the token can't be issued or the confirmation can't be queued, the cause is logged, and handlers on `auth.emailChange.requestFailed` receive it.
+- Don't pass `result.Sent` or `result.Reason` to a client, because they show whether another account has the address. In a route of your own, send the same response for every result.
+- You can return the errors of `RequestChange` to a client, because none of them depends on whether another account has the address. They include `emailverification.ErrNoAccount` for an unknown user, and the error of a notice that could not be sent.
 - `ConfirmChange` and `RevertChange` return a validation error with the code `token_invalid_input` when the token is missing, before any hook runs.
 - With the flow off, all three return a configuration error.
 
@@ -266,10 +268,15 @@ verified, err := verification.Verify(ctx, emailverification.VerifyRequest{Token:
 
 The flows behave as follows:
 
-- `SendVerification` tells you in its result what the route hides. `result.Sent` is false when no link went out, and `result.Reason` says why: `emailverification.ReasonNoAccount`, `ReasonAlreadyVerified`, `ReasonIssueFailed`, or `ReasonSendFailed`. Check `Sent`, because the error is `nil` in these cases.
-- `result.Sent` and `result.Reason` show whether an email has an account, so don't pass them to a client that sent you the email. From a route of your own, return the flow's errors and answer the same for every result.
-- The errors of `SendVerification` are the same for every email: a refused email or redirect URL, a rate limit, a hook's rejection, and a failed lookup of the user. The cause of a failed issue or send is logged, and handlers on `auth.emailVerification.sendFailed` receive it.
-- It returns once the message is queued. `Sent` does not mean that the message was delivered.
+- `SendVerification` returns a `nil` error when no link went out, so check `result.Sent`. When it is false, `result.Reason` says why:
+  - `emailverification.ReasonNoAccount`: no user has the email or the id.
+  - `emailverification.ReasonAlreadyVerified`: the email is verified already.
+  - `emailverification.ReasonIssueFailed`: the token could not be issued.
+  - `emailverification.ReasonSendFailed`: the message could not be queued.
+- If the token can't be issued or the message can't be sent, the cause is logged, and handlers on `auth.emailVerification.sendFailed` receive it.
+- Don't pass `result.Sent` or `result.Reason` to a client that sent you the email, because they show whether an email has an account. In a route of your own, send the same response for every result.
+- You can return the errors of `SendVerification` to a client. They are an invalid email or redirect URL, a rate limit, a hook's rejection, and a database failure during the lookup, and none of them depends on whether the email has an account.
+- `result.Sent` means that the message was queued. The mailer logs a send that fails later.
 - Called before `Boot`, both return a configuration error.
 
 ## Hooks

@@ -449,9 +449,9 @@ func TestEmailChangeNeedsItsNotice(t *testing.T) {
 	assert.Equal(t, "notice_failed", failed[0].Metadata["code"])
 }
 
-// Once the notice is out, a confirmation that can't be issued is a result
-// and not an error: it can only happen for an address that is free. Its
-// cause is logged, and the route answers as it does for a taken address.
+// A confirmation that can't be issued is reported in the result, because it
+// can only happen for an address that is free. Its cause is logged, and the
+// route answers as it does for a taken address.
 func TestEmailChangeReportsAnUnsentConfirmationInItsResult(t *testing.T) {
 	ctx := context.Background()
 	vetoed := errs.NewForbidden("test handler", "vetoed", "no changes today")

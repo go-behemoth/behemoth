@@ -121,7 +121,7 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 
 - **Step 1 does not use `Options.ValidateEmail`.** That option is the policy for new accounts. An account created under an older policy can still reset its password.
 - **The user needs no credential account.** A user created by a magic link gets a link too.
-- **What depends on the account is in the result, not in an error.** `RequestPasswordReset` turns a `resetNotSentError` into a `ResetRequestResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleResetRequest` ignores the result, so it answers `200` either way. The reasoning is in [`magiclink.md`](magiclink.md), under *A link that was not sent is a result*. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
+- **The result says whether a link went out.** `RequestPasswordReset` turns a `resetNotSentError` into a `ResetRequestResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleResetRequest` ignores the result and answers `200`. [`magiclink.md`](magiclink.md) has the reasoning, under *A link that was not sent is a result*. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
 
 ### Using a link
 

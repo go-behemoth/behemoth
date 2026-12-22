@@ -377,9 +377,13 @@ user, err := plugin.ResetPassword(ctx, emailpassword.ResetPasswordRequest{Token:
 
 The flows behave as follows:
 
-- `RequestPasswordReset` tells you in its result what the route hides. `sent.Sent` is false when no link went out, and `sent.Reason` says why: `emailpassword.ReasonNoAccount`, `ReasonIssueFailed`, or `ReasonSendFailed`. Check `Sent`, because the error is `nil` in these cases.
-- `sent.Sent` and `sent.Reason` show whether an email has an account, so don't pass them to a client. From a route of your own, return the flow's errors and answer the same for every result.
-- The errors of `RequestPasswordReset` are the same for every email: a refused email, a rate limit, a hook's rejection, and a failed lookup of the user. The cause of a failed issue or send is logged, and handlers on `auth.passwordReset.requestFailed` receive it.
+- `RequestPasswordReset` returns a `nil` error when no link went out, so check `sent.Sent`. When it is false, `sent.Reason` says why:
+  - `emailpassword.ReasonNoAccount`: no user has the email.
+  - `emailpassword.ReasonIssueFailed`: the token could not be issued.
+  - `emailpassword.ReasonSendFailed`: your sender refused the message, or it could not be queued.
+- If the token can't be issued or the message can't be sent, the cause is logged, and handlers on `auth.passwordReset.requestFailed` receive it.
+- Don't pass `sent.Sent` or `sent.Reason` to a client, because they show whether an email has an account. In a route of your own, send the same response for every result.
+- You can return the errors of `RequestPasswordReset` to a client. They are an invalid email, a rate limit, a hook's rejection, and a database failure during the lookup, and none of them depends on whether the email has an account.
 - By default `Sent` means that the message was queued. With `WaitForSend` it means that your sender accepted it.
 - `ResetPassword` returns a typed error with the code `emailpassword.ErrorCodeInvalidResetToken` for a link it refuses, and a validation error for a refused password. It also returns a validation error when the token or the password is missing, before any hook runs.
 - With reset off, both return a configuration error.
