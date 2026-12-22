@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/go-behemoth/behemoth v0.2.0
-	github.com/microsoft/go-mssqldb v1.11.2
+	github.com/microsoft/go-mssqldb v1.12.0
 )
 
 require (

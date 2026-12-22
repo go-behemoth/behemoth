@@ -184,6 +184,7 @@ Tags are never moved or deleted after they are pushed.
 - The two keys of `MailMessage.Data` on the email change messages are `old_email` and `new_email`. They were `oldEmail` and `newEmail`. A mail sender that reads them through `emailverification.DataOldEmail` and `DataNewEmail` needs no change.
 - When `crypto.PasswordLimit.MaxConcurrent` is zero and Go has a memory limit, set by `GOMEMLIMIT` or by `debug.SetMemoryLimit` before `Boot`, the bound on password hashes is the number that fit in half of that limit, at least 1 and at most `GOMAXPROCS`. It used to be `GOMAXPROCS` in every case, which in a container without a CPU limit can need more memory than the container has. With a 1 GiB limit and `DefaultParams`, the default is now 8. Set `MaxConcurrent` to keep the bound you had. Without a memory limit, the default is still `GOMAXPROCS`. See [Bound the password hashes that run at once](docs/api/emailpassword.md#bound-the-password-hashes-that-run-at-once).
 - `crypto.VerifyJWT`, which also checks external access tokens, refuses two kinds of malformed token with a more exact code. A token whose `exp` is 0 gets `token_expired`, and one whose `aud` is neither a string nor a list gets `invalid_claims`. Both got `missing_claim`. The change comes with `github.com/golang-jwt/jwt/v5` v5.4.0.
+- The SQLite adapter requires `github.com/mattn/go-sqlite3` v1.14.55, which compiles in SQLite 3.55.0. The minimum release of SQLite is still 3.53. See [Supported databases](docs/api/supported-databases.md).
 
 ### Removed
 
@@ -214,6 +215,7 @@ Tags are never moved or deleted after they are pushed.
 - A token's segments have to be base64url in their one encoding. A signature whose last character had its unused bits set, or with a line break in it, verified, so one token could be written as several strings that all verified. Such a token is refused with `malformed_token`.
 - `engine.Boot` refuses to start while a version of the master secret that `secret_versions` records, and that isn't retired, is missing from the secret source, with a configuration error that names every such version. Values sealed, hashed, or signed under such a version can't be opened or checked, so a start without it lost them and reported nothing. Put the version back and retire it with `Instance.RetireVersion` before you remove it, or list it in `BootConfig.AllowMissingSecretVersions`. With `PrepareConfig.SkipSecretVersions` set, `Boot` checks nothing, and now logs a warning at every start.
 - The Gin and Fiber adapters and the standalone service require `golang.org/x/net` v0.65.0. It has the fixes for CVE-2026-97044 (excessive CPU use in the processing of internationalized domain names) and CVE-2026-97047 (excessive CPU use when a reverse proxy forwards many trailers). Behemoth uses no reverse proxy.
+- The MySQL adapter requires `github.com/go-sql-driver/mysql` v1.11.0, which has the fixes for GHSA-9qjq-77h9-895w (a server's truncated handshake made the driver panic) and GHSA-4v5x-9mc8-gr98 (after a failed `LOAD DATA LOCAL INFILE`, a later caller could get the results of an earlier one).
 
 ## [0.2.0] - 2026-10-28
 

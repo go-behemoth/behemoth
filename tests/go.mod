@@ -13,11 +13,11 @@ require (
 	github.com/go-behemoth/behemoth/storage/adapters/redis v0.0.0
 	github.com/go-behemoth/behemoth/storage/adapters/sqlite v0.0.0
 	github.com/go-behemoth/behemoth/storage/adapters/sqlserver v0.0.0
-	github.com/go-sql-driver/mysql v1.10.1
+	github.com/go-sql-driver/mysql v1.11.0
 	github.com/lib/pq v1.12.3
-	github.com/mattn/go-sqlite3 v1.14.52
-	github.com/microsoft/go-mssqldb v1.11.2
-	github.com/redis/go-redis/v9 v9.23.0
+	github.com/mattn/go-sqlite3 v1.14.55
+	github.com/microsoft/go-mssqldb v1.12.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
 	github.com/testcontainers/testcontainers-go v0.44.0
 	github.com/testcontainers/testcontainers-go/modules/mongodb v0.44.0
@@ -36,7 +36,7 @@ require (
 	go.yaml.in/yaml/v3 v3.0.5
 	google.golang.org/protobuf v1.36.12
 	gorm.io/driver/mysql v1.6.0
-	gorm.io/driver/postgres v1.6.0
+	gorm.io/driver/postgres v1.6.3
 	gorm.io/driver/sqlite v1.6.0
 	gorm.io/driver/sqlserver v1.6.4
 	gorm.io/gorm v1.31.2
