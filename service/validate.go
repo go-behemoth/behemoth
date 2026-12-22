@@ -20,28 +20,29 @@ import (
 	"github.com/go-behemoth/behemoth/httpapi"
 	"github.com/go-behemoth/behemoth/secretsource"
 	"github.com/go-behemoth/behemoth/storage/database"
+	"github.com/go-behemoth/behemoth/storage/keyvalue"
 )
 
 // prepare loads the configuration file at path with the overrides of the
-// environment (environ), checks it, and builds its plugins with the factories
-// into the app that engine.Boot takes. It opens no connection and reads no
+// environment (environ), checks it, and builds its plugins into the app that
+// engine.Boot takes. It opens no connection and reads no
 // secret, so a file can be checked on a machine that has neither.
 //
-// openers are the databases that the file can name. prepare joins every
-// problem it finds in one error, each naming the file or the variable to
+// parts are the plugins and the storages that the file can name. prepare joins
+// every problem it finds in one error, each naming the file or the variable to
 // correct.
 //
 // engine.Boot checks more, such as the mail sender that a plugin needs, and
 // a cookie setting that doesn't fit the base URL.
-func prepare(path string, environ []string, factories []core.PluginFactory, openers []database.Opener) (*Config, *engine.PreparedApp, error) {
+func prepare(path string, environ []string, parts Components) (*Config, *engine.PreparedApp, error) {
 	cfg, src, err := load(path, environ)
 	if err != nil {
 		return nil, nil, err
 	}
-	found := cfg.check(openers)
+	found := cfg.check(parts)
 
 	var app *engine.PreparedApp
-	plugins, err := engine.BuildPlugins(factories, cfg.Plugins, config.With(secretsource.Decode))
+	plugins, err := engine.BuildPlugins(parts.Plugins, cfg.Plugins, config.With(secretsource.Decode))
 	if err != nil {
 		found = append(found, pluginProblems(err)...)
 	} else {
@@ -99,9 +100,9 @@ func pluginProblems(err error) []error {
 }
 
 // check returns the problems of c's sections, except the plugins': a missing
-// setting that the service needs, and a value that can't work. openers are
-// the databases that c can name.
-func (c *Config) check(openers []database.Opener) []error {
+// setting that the service needs, and a value that can't work. parts
+// holds the storages that c can name.
+func (c *Config) check(parts Components) []error {
 	var found []error
 	section := func(path string, err error) {
 		if err != nil {
@@ -119,7 +120,8 @@ func (c *Config) check(openers []database.Opener) []error {
 		found = append(found, atf("allow_missing_secret_versions", "it does nothing while skip_secret_versions is true: remove one of the two"))
 	}
 
-	found = append(found, c.checkDatabase(openers)...)
+	found = append(found, c.checkDatabase(parts.Databases)...)
+	found = append(found, c.checkKeyValue(parts.KeyValueStorages)...)
 	section("migration", c.Migration.Validate())
 	found = append(found, c.checkServer()...)
 	if _, ok := c.Log.level(); !ok {
@@ -151,19 +153,13 @@ func (c *Config) check(openers []database.Opener) []error {
 
 // checkDatabase returns the problems of the database section. database.Open
 // refuses the same ones, after it needs the secret that holds the DSN.
+// openers are the databases that c can name.
 func (c *Config) checkDatabase(openers []database.Opener) []error {
-	var found []error
 	names := make([]string, len(openers))
 	for i, o := range openers {
 		names[i] = o.Name
 	}
-	slices.Sort(names)
-	switch known := strings.Join(names, ", "); {
-	case c.Database.Adapter == "":
-		found = append(found, atf("database.adapter", "it is required: name the database (known: %s)", known))
-	case !slices.Contains(names, c.Database.Adapter):
-		found = append(found, atf("database.adapter", "no database is named %q (known: %s)", c.Database.Adapter, known))
-	}
+	found := checkAdapter("database", "database", c.Database.Adapter, names)
 	if c.Database.DSN == nil {
 		found = append(found, atf("database.dsn", "it is required: name the place of the connection string, such as {file: /run/secrets/database-dsn}"))
 	}
@@ -171,6 +167,38 @@ func (c *Config) checkDatabase(openers []database.Opener) []error {
 		found = append(found, at("database", err))
 	}
 	return found
+}
+
+// checkKeyValue returns the problems of the key_value section, when the file
+// has one. keyvalue.Open refuses the same ones, after it needs the secret
+// that holds the URL. openers are the storages that c can name.
+func (c *Config) checkKeyValue(openers []keyvalue.Opener) []error {
+	if c.KeyValue == nil {
+		return nil
+	}
+	names := make([]string, len(openers))
+	for i, o := range openers {
+		names[i] = o.Name
+	}
+	found := checkAdapter("key_value", "key-value storage", c.KeyValue.Adapter, names)
+	if c.KeyValue.URL == nil {
+		found = append(found, atf("key_value.url", "it is required: name the place of the storage's URL, such as {file: /run/secrets/redis-url}"))
+	}
+	return found
+}
+
+// checkAdapter returns the problem of the adapter key in section, whose value
+// is adapter, or nothing when adapter is one of names. kind says in the
+// message what the key names.
+func checkAdapter(section, kind, adapter string, names []string) []error {
+	slices.Sort(names)
+	switch known := strings.Join(names, ", "); {
+	case adapter == "":
+		return []error{atf(section+".adapter", "it is required: name the %s (known: %s)", kind, known)}
+	case !slices.Contains(names, adapter):
+		return []error{atf(section+".adapter", "no %s is named %q (known: %s)", kind, adapter, known)}
+	}
+	return nil
 }
 
 // checkServer returns the problems of the server section: an address without

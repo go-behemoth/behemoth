@@ -32,7 +32,9 @@ const runAsProgram = "BEHEMOTH_TEST_RUN_SERVICE"
 // plugin notes added, as a custom build adds one.
 func TestMain(m *testing.M) {
 	if os.Getenv(runAsProgram) != "" {
-		service.Main(append(service.Factories(), notesFactory()), service.Openers())
+		parts := service.Builtin()
+		parts.Plugins = append(parts.Plugins, notesFactory())
+		service.Main(parts)
 	}
 	os.Exit(m.Run())
 }

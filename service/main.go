@@ -14,11 +14,9 @@ import (
 	"strings"
 	"syscall"
 
-	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/internal/migratecmd"
 	"github.com/go-behemoth/behemoth/internal/secretcmd"
-	"github.com/go-behemoth/behemoth/storage/database"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
@@ -37,14 +35,14 @@ const program = "behemothd"
 const defaultConfigPath = "/etc/behemoth/config.yaml"
 
 // Main runs the command that os.Args names, and exits the process with 0, 1
-// when the command failed, or 2 when it was called wrong. The configuration
-// file can use the plugins that factories builds and the databases that
-// openers opens:
+// when the command failed, or 2 when it was called wrong. parts are the
+// plugins, the databases, and the key-value storages that the configuration
+// file can name:
 //
-//	func main() { service.Main(service.Factories(), service.Openers()) }
+//	func main() { service.Main(service.Builtin()) }
 //
-// That is the program behemothd. A build of your own adds its plugins and
-// databases to the two lists.
+// That is the program behemothd. A build of your own adds its parts to those
+// of [Builtin].
 //
 // The commands:
 //
@@ -55,7 +53,8 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 //     OTEL_EXPORTER_OTLP_ENDPOINT, ask for them.
 //   - "config validate" checks a configuration file, and the variables of
 //     OpenTelemetry that serve reads. With -database, it also checks
-//     whether the service can start with the file's secrets and database.
+//     whether the service can start with the file's secrets, database, and
+//     key-value storage.
 //   - "migrate" shows the next migration of the file's database, and applies
 //     it with -confirm.
 //   - "generate" writes the next migration to a folder, for a file that
@@ -65,9 +64,9 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 //
 // An interrupt and SIGTERM, which a container's platform sends to stop it,
 // cancel the command. serve then stops within server.shutdown_timeout.
-func Main(factories []core.PluginFactory, openers []database.Opener) {
+func Main(parts Components) {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Environ(), os.DirFS("/"), os.Stdin, os.Stdout, os.Stderr, factories, openers)
+	code := run(ctx, os.Args[1:], os.Environ(), os.DirFS("/"), os.Stdin, os.Stdout, os.Stderr, parts)
 	stop()
 	os.Exit(code)
 }
@@ -78,23 +77,23 @@ func Main(factories []core.PluginFactory, openers []database.Opener) {
 // where serve reads the container's memory limit. "generate" reads the
 // answers to its questions from stdin when that is a terminal. Results and
 // the usage that was asked for go to stdout, and everything else to stderr.
-func run(ctx context.Context, args, environ []string, root fs.FS, stdin io.Reader, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+func run(ctx context.Context, args, environ []string, root fs.FS, stdin io.Reader, stdout, stderr io.Writer, parts Components) int {
 	if len(args) > 0 && isHelp(args[0]) {
 		usage(stdout)
 		return exitOK
 	}
 	if len(args) > 0 && args[0] == "serve" {
-		return serve(ctx, args[1:], environ, root, stdout, stderr, factories, openers)
+		return serve(ctx, args[1:], environ, root, stdout, stderr, parts)
 	}
 	if len(args) > 1 && args[0] == "config" && args[1] == "validate" {
-		return configValidate(ctx, args[2:], environ, stdout, stderr, factories, openers)
+		return configValidate(ctx, args[2:], environ, stdout, stderr, parts)
 	}
 	if len(args) > 0 && args[0] == "secret" {
 		return secretcmd.Run(program, args[1:], rand.Reader, stdout, stderr)
 	}
 	for _, cmd := range migratecmd.Commands() {
 		if len(args) > 0 && args[0] == cmd.Name {
-			return runMigration(ctx, cmd, args[1:], environ, stdin, stdout, stderr, factories, openers)
+			return runMigration(ctx, cmd, args[1:], environ, stdin, stdout, stderr, parts)
 		}
 	}
 	if len(args) > 0 {
@@ -114,7 +113,7 @@ func isHelp(arg string) bool {
 	return false
 }
 
-const validateSummary = "Check the configuration file. With -database, also check its secrets and its database."
+const validateSummary = "Check the configuration file. With -database, also check its secrets, its database, and its key-value storage."
 
 func usage(w io.Writer) {
 	fmt.Fprintf(w, "Usage: %s <command> [flags]\n\nCommands:\n", program)
@@ -136,13 +135,13 @@ func configFlag(flags *flag.FlagSet, path *string) {
 // configValidate runs "config validate" with the arguments after it (args).
 // It checks the variables of OpenTelemetry in environ too (planExport), as
 // serve does. Its other parameters are those of run.
-func configValidate(ctx context.Context, args, environ []string, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+func configValidate(ctx context.Context, args, environ []string, stdout, stderr io.Writer, parts Components) int {
 	name := program + " config validate"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	var path string
 	configFlag(flags, &path)
-	withDatabase := flags.Bool("database", false, "also check whether the service can start with the file's secrets and database, without changing the database")
+	withDatabase := flags.Bool("database", false, "also check whether the service can start with the file's secrets, database, and key-value storage, without changing the database")
 	flags.Usage = func() {
 		fmt.Fprintf(stderr, "Usage: %s [-config file] [-database]\n\n%s\nA variable named %s and a key's path, such as\n%sDATABASE__ADAPTER, overrides the key.\n\nFlags:\n",
 			name, validateSummary, overridePrefix, overridePrefix)
@@ -160,7 +159,7 @@ func configValidate(ctx context.Context, args, environ []string, stdout, stderr 
 		return exitUsage
 	}
 
-	cfg, app, err := prepare(path, environ, factories, openers)
+	cfg, app, err := prepare(path, environ, parts)
 	_, exportProblems := planExport(environ)
 	if err := errors.Join(append([]error{err}, exportProblems...)...); err != nil {
 		fmt.Fprintln(stderr, err)
@@ -172,11 +171,11 @@ func configValidate(ctx context.Context, args, environ []string, stdout, stderr 
 	}
 	if !*withDatabase {
 		fmt.Fprintf(stdout, "%s: no problem found. Plugins: %s.\n"+
-			"Not checked: the secrets, the database, and what the service checks when it starts, such as whether a plugin has the mail sender it needs. Add -database to check them.\n",
+			"Not checked: the secrets, the database, the key-value storage, and what the service checks when it starts, such as whether a plugin has the mail sender it needs. Add -database to check them.\n",
 			path, plugins)
 		return exitOK
 	}
-	if err := checkStart(ctx, cfg, app, openers, stderr); err != nil {
+	if err := checkStart(ctx, cfg, app, parts, stderr); err != nil {
 		fmt.Fprintf(stderr, "%s: the file has no problem, and the service can't start with it: %v\n", path, err)
 		return exitFailure
 	}
@@ -185,18 +184,17 @@ func configValidate(ctx context.Context, args, environ []string, stdout, stderr 
 }
 
 // checkStart reports whether the service can start with the secrets, the
-// certificate and the database of a configuration file, without changing the
-// database. cfg and app
-// are the results of prepare for the file, and openers are the databases it
-// could name. Warnings about the settings go to stderr.
-func checkStart(ctx context.Context, cfg *Config, app *engine.PreparedApp, openers []database.Opener, stderr io.Writer) error {
+// certificate, the database, and the key-value storage of a configuration
+// file, without changing the database. cfg and app are the results of prepare
+// for the file and parts. Warnings about the settings go to stderr.
+func checkStart(ctx context.Context, cfg *Config, app *engine.PreparedApp, parts Components, stderr io.Writer) error {
 	tel := telemetry.New(telemetry.NewTextLogger(stderr, slog.LevelWarn), nil, nil)
 	if cfg.Server.TLS.on() {
 		if _, err := loadCertificates(ctx, cfg.Server.TLS, tel.Logger); err != nil {
 			return err
 		}
 	}
-	svc, err := start(ctx, cfg, app, openers, nil, tel)
+	svc, err := start(ctx, cfg, app, parts, nil, tel)
 	if err != nil {
 		return err
 	}

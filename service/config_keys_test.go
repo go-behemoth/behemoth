@@ -33,6 +33,8 @@ func TestConfigKeys(t *testing.T) {
 		"jwt.issuer",
 		"jwt.jwks_path",
 		"jwt.ttl.*",
+		"key_value.adapter",
+		"key_value.url",
 		"log.level",
 		"mail.secret",
 		"mail.timeout",
@@ -114,6 +116,7 @@ func TestEveryLibrarySettingHasAKeyOrAReason(t *testing.T) {
 	const noKey = "no key: "
 	settings := map[string]string{
 		"BootConfig.Crypto":                     "secrets, password, password_limit",
+		"BootConfig.KV":                         "key_value",
 		"BootConfig.RateLimit":                  "rate_limit",
 		"BootConfig.Session":                    "session",
 		"BootConfig.Token":                      "token",
@@ -128,7 +131,6 @@ func TestEveryLibrarySettingHasAKeyOrAReason(t *testing.T) {
 		"PrepareConfig.Migration":               "migration",
 		"PrepareConfig.SkipSecretVersions":      "skip_secret_versions",
 
-		"BootConfig.KV":                         noKey + "the service has no key-value storage yet, so the database holds the sessions and counters",
 		"BootConfig.CheckOnly":                  noKey + "config validate -database sets it",
 		"BootConfig.Telemetry":                  "log",
 		"BootConfig.HTTP":                       noKey + "the service builds it",

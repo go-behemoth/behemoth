@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/redis/go-redis/v9"
+
+	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/httpapi"
@@ -13,24 +16,30 @@ import (
 	"github.com/go-behemoth/behemoth/migration"
 	"github.com/go-behemoth/behemoth/schema"
 	"github.com/go-behemoth/behemoth/storage/database"
+	"github.com/go-behemoth/behemoth/storage/keyvalue"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
-// running is a service that start has started: a booted instance on an open
-// database. The caller closes it with close.
+// logRedisFailed is the message of the lines that redisLog writes.
+const logRedisFailed = "go-redis reported a problem"
+
+// running is a service that start has started: a booted instance on the
+// storages that it opened. The caller closes it with close.
 type running struct {
 	instance *engine.Instance
 	database *database.Opened
+	keyValue *keyvalue.Opened // nil when the file has no key_value section
 	// flush, when set, sends the traces and metrics that are left. close
-	// calls it once the instance has stopped, before the database closes.
+	// calls it once the instance has stopped, before the storages close.
 	flush func(context.Context)
 }
 
-// start opens the database of a configuration file and boots the service on
-// it. cfg and app are the results of prepare for that file, and openers are
-// the databases it could name. The steps:
+// start opens the storages of a configuration file and boots the service on
+// them. cfg and app are the results of prepare for that file and parts. The
+// steps:
 //
-//  1. It opens the database.
+//  1. It opens the database, and then the key-value storage when the file
+//     names one (openKeyValue).
 //  2. It checks that the database has every declared table and column. A
 //     service that started without one would fail at the first request that
 //     needs it.
@@ -45,42 +54,76 @@ type running struct {
 //
 // ctx bounds start alone. When a step fails, start closes what it opened
 // before it returns.
-func start(ctx context.Context, cfg *Config, app *engine.PreparedApp, openers []database.Opener, driver httpapi.FrameworkDriver, tel *telemetry.Telemetry) (*running, error) {
-	opened, err := database.Open(ctx, openers, cfg.Database, app.Resolver, tel.Logger)
-	if err != nil {
+func start(ctx context.Context, cfg *Config, app *engine.PreparedApp, parts Components, driver httpapi.FrameworkDriver, tel *telemetry.Telemetry) (*running, error) {
+	svc := &running{}
+	var err error
+	if svc.database, err = database.Open(ctx, parts.Databases, cfg.Database, app.Resolver, tel.Logger); err != nil {
 		return nil, err
 	}
-	instance, err := bootOn(ctx, opened, cfg, app, driver, tel)
-	if err != nil {
-		return nil, errors.Join(err, closeDatabase(opened))
+	if svc.keyValue, err = openKeyValue(ctx, parts.KeyValueStorages, cfg.KeyValue, tel.Logger); err != nil {
+		return nil, errors.Join(err, svc.closeStorages())
 	}
-	return &running{instance: instance, database: opened}, nil
+	if svc.instance, err = bootOn(ctx, svc.database, svc.keyValue, cfg, app, driver, tel); err != nil {
+		return nil, errors.Join(err, svc.closeStorages())
+	}
+	return svc, nil
+}
+
+// openKeyValue opens the key-value storage that cfg chooses, or returns nil
+// when cfg is nil. The messages of go-redis go to logger from then on
+// (redisLog).
+func openKeyValue(ctx context.Context, openers []keyvalue.Opener, cfg *keyvalue.Config, logger telemetry.Logger) (*keyvalue.Opened, error) {
+	if cfg == nil {
+		return nil, nil
+	}
+	redis.SetLogger(redisLog{telemetry.Named(logger, "go-redis")})
+	return keyvalue.Open(ctx, openers, *cfg)
+}
+
+// redisLog is the logger of go-redis. go-redis reports some problems to it
+// besides returning them, such as a connection it couldn't open, and by
+// default writes them to standard error as text. redisLog writes them to the
+// service's log, so that the log stays one stream of JSON lines. go-redis has
+// one logger for the whole process.
+type redisLog struct{ logger telemetry.Logger }
+
+// Printf writes a message of go-redis at Warn, since go-redis passes no level.
+func (l redisLog) Printf(ctx context.Context, format string, args ...any) {
+	l.logger.Warn(ctx, logRedisFailed, behemoth.M{telemetry.FieldError: fmt.Sprintf(format, args...)})
 }
 
 // close stops the service, runs flush when it is set, and then closes the
-// database. A purge that is running, or a rotation of the master secret that
+// storages. A purge that is running, or a rotation of the master secret that
 // is being recorded, uses the database until the instance has stopped. close
 // waits for them and for the queued messages until ctx is done, and closes
-// the database in any case. The caller stops the HTTP server first.
+// the storages in any case. The caller stops the HTTP server first.
 func (r *running) close(ctx context.Context) error {
 	err := r.instance.Close(ctx)
 	if r.flush != nil {
 		r.flush(ctx)
 	}
-	return errors.Join(err, closeDatabase(r.database))
+	return errors.Join(err, r.closeStorages())
 }
 
-func closeDatabase(opened *database.Opened) error {
-	if err := opened.Close(); err != nil {
-		return fmt.Errorf("close the database: %w", err)
+// closeStorages closes the key-value storage, when there is one, and the
+// database.
+func (r *running) closeStorages() error {
+	var found []error
+	if r.keyValue != nil {
+		if err := r.keyValue.Close(); err != nil {
+			found = append(found, fmt.Errorf("close the key-value storage: %w", err))
+		}
 	}
-	return nil
+	if err := r.database.Close(); err != nil {
+		found = append(found, fmt.Errorf("close the database: %w", err))
+	}
+	return errors.Join(found...)
 }
 
-// bootOn does the steps of start that follow the opening of the database
-// (opened). Its other parameters are those of start. It leaves the database
-// open when it fails.
-func bootOn(ctx context.Context, opened *database.Opened, cfg *Config, app *engine.PreparedApp, driver httpapi.FrameworkDriver, tel *telemetry.Telemetry) (*engine.Instance, error) {
+// bootOn does the steps of start that follow the opening of the storages. kv
+// is nil without a key-value storage. Its other parameters are those of
+// start. It leaves the storages open when it fails.
+func bootOn(ctx context.Context, opened *database.Opened, kv *keyvalue.Opened, cfg *Config, app *engine.PreparedApp, driver httpapi.FrameworkDriver, tel *telemetry.Telemetry) (*engine.Instance, error) {
 	missing, err := migration.MissingTables(ctx, app.Declared(), opened.Migration)
 	if err != nil {
 		return nil, err
@@ -93,6 +136,9 @@ func bootOn(ctx context.Context, opened *database.Opened, cfg *Config, app *engi
 	boot.HTTP = driver
 	boot.CheckOnly = driver == nil
 	boot.Telemetry = tel
+	if kv != nil {
+		boot.KV = kv.Storage
+	}
 	if boot.Crypto.Secrets, err = cfg.Secrets.Source(tel); err != nil {
 		return nil, fmt.Errorf("secrets: %w", err)
 	}
@@ -121,8 +167,8 @@ func bootOn(ctx context.Context, opened *database.Opened, cfg *Config, app *engi
 }
 
 // bootConfig returns the part of engine.Boot's settings that c holds as plain
-// values. bootOn adds the master secret, the senders, the HTTP driver, and
-// the telemetry.
+// values. bootOn adds the master secret, the key-value storage, the
+// senders, the HTTP driver, and the telemetry.
 func (c *Config) bootConfig() engine.BootConfig {
 	var boot engine.BootConfig
 	boot.Crypto.Password = c.Password

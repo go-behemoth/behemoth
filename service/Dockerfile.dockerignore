@@ -1,6 +1,6 @@
 # The build context is the repository root. The image needs the root module,
-# the PostgreSQL, MySQL, and OpenTelemetry adapters, the service, and the
-# license. The modules it doesn't import are left out, so a change there
+# the PostgreSQL, MySQL, Redis, and OpenTelemetry adapters, the service, and
+# the license. The modules it doesn't import are left out, so a change there
 # doesn't rebuild it. plugins/adapters/nethttp is in the root module.
 .git
 .github
@@ -15,7 +15,6 @@ plugins/adapters/gin
 storage/adapters/bun
 storage/adapters/gorm
 storage/adapters/mongo
-storage/adapters/redis
 storage/adapters/sqlite
 storage/adapters/sqlserver
 **/*.db

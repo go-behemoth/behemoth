@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/internal/migratecmd"
 	"github.com/go-behemoth/behemoth/migration"
@@ -17,16 +16,17 @@ import (
 // the arguments after its name (args). Its other parameters are those of run.
 //
 // Of the secrets that the configuration file names, it reads only the
-// database's connection string. The job that migrates a database doesn't need
-// the master secret.
-func runMigration(ctx context.Context, cmd migratecmd.Command, args, environ []string, stdin io.Reader, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+// database's connection string, and it doesn't open the key-value storage. The
+// job that migrates a database needs neither the master secret nor that
+// storage.
+func runMigration(ctx context.Context, cmd migratecmd.Command, args, environ []string, stdin io.Reader, stdout, stderr io.Writer, parts Components) int {
 	var path string // set by the -config flag, which is parsed before prepareApp runs
 	var cfg *Config // set by prepareApp, which runs before openBackend and Leave
 
 	prepareApp := func() (*engine.PreparedApp, error) {
 		var app *engine.PreparedApp
 		var err error
-		if cfg, app, err = prepare(path, environ, factories, openers); err != nil {
+		if cfg, app, err = prepare(path, environ, parts); err != nil {
 			// On lines of their own, so that each problem starts with the
 			// place to correct.
 			return nil, fmt.Errorf("the configuration can't be used:\n%w", err)
@@ -34,7 +34,7 @@ func runMigration(ctx context.Context, cmd migratecmd.Command, args, environ []s
 		return app, nil
 	}
 	openBackend := func(ctx context.Context, app *engine.PreparedApp) (migration.Backend, error) {
-		opened, err := database.Open(ctx, openers, cfg.Database, app.Resolver, nil)
+		opened, err := database.Open(ctx, parts.Databases, cfg.Database, app.Resolver, nil)
 		if err != nil {
 			return migration.Backend{}, err
 		}

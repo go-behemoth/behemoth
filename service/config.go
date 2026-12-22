@@ -15,6 +15,7 @@ import (
 	"github.com/go-behemoth/behemoth/outbound"
 	"github.com/go-behemoth/behemoth/secretsource"
 	"github.com/go-behemoth/behemoth/storage/database"
+	"github.com/go-behemoth/behemoth/storage/keyvalue"
 )
 
 // Config is the configuration file. Each field is a section of the file, or
@@ -53,8 +54,14 @@ type Config struct {
 	SkipSecretVersions bool `config:"skip_secret_versions"`
 
 	// Database chooses the database. Its adapter is the name of an opener,
-	// such as one of [Openers]. Required.
+	// such as "postgres". Required.
 	Database database.Config `config:"database"`
+	// KeyValue chooses the key-value storage, which then keeps the rate-limit
+	// counters and a copy of each session. Its adapter is the name of an
+	// opener, such as "redis". Nil means none: the counters are in the
+	// database, and each request reads its session there. It is
+	// engine.BootConfig.KV.
+	KeyValue *keyvalue.Config `config:"key_value"`
 	// Migration says how the database gets its tables.
 	Migration Migration `config:"migration"`
 

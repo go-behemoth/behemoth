@@ -8,8 +8,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/go-behemoth/behemoth/storage/database"
 )
 
 // validateOn runs config validate with the flags against db, with the
@@ -21,7 +19,7 @@ func validateOn(t *testing.T, db *testDatabase, content string, flags ...string)
 	path = writeFile(t, content)
 	var out, errOut bytes.Buffer
 	args := append([]string{"config", "validate", "-config", path}, flags...)
-	code = run(t.Context(), args, nil, noCgroup, nil, &out, &errOut, Factories(), []database.Opener{db.opener()})
+	code = run(t.Context(), args, nil, noCgroup, nil, &out, &errOut, db.parts())
 	return path, code, out.String(), errOut.String()
 }
 
@@ -41,8 +39,29 @@ func TestValidateWithTheDatabase(t *testing.T) {
 	db = &testDatabase{openErr: errors.New("the database was opened")}
 	_, code, stdout, stderr = validateOn(t, db, file)
 	require.Equal(t, 0, code, stderr)
-	assert.Contains(t, stdout, "Not checked: the secrets, the database,")
+	assert.Contains(t, stdout, "Not checked: the secrets, the database, the key-value storage,")
 	assert.Contains(t, stdout, "Add -database to check them.")
+}
+
+// With -database, the command opens the key-value storage of the file too.
+func TestValidateWithTheDatabaseOpensTheKeyValueStorage(t *testing.T) {
+	dir := secretFiles(t)
+	file := startFile(dir, "https://m.example.com", map[string]string{"key_value": keyValueSection(dir)})
+	db := &testDatabase{}
+	_, code, _, stderr := validateOn(t, db, file, "-database")
+	require.Equal(t, 0, code, stderr)
+	assert.Equal(t, []string{"key-value storage closed", "database closed"}, db.events.all())
+
+	db = &testDatabase{keyValue: testKeyValue{openErr: errors.New("connection refused for the-url")}}
+	path, code, stdout, stderr := validateOn(t, db, file, "-database")
+	assert.Equal(t, 1, code)
+	assert.Empty(t, stdout)
+	assert.Contains(t, stderr, path+": the file has no problem, and the service can't start with it: keyvalue.Open: open the test storage: connection refused")
+	assert.NotContains(t, stderr, "the-url")
+
+	// Without the flag, it isn't opened.
+	_, code, _, stderr = validateOn(t, db, file)
+	require.Equal(t, 0, code, stderr)
 }
 
 // With -database, the command loads the certificate of server.tls too.

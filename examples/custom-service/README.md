@@ -1,6 +1,6 @@
 # Custom build example
 
-This example builds `behemothd`, Behemoth's standalone service, with a plugin that the official image doesn't ship. Go links a program statically, so a plugin of your own needs a build of your own: a `main.go` that adds the plugin's factory to the plugins of `behemothd` and passes the list to `service.Main`. The build keeps the configuration file and the commands of `behemothd`, which [The service](../../docs/api/service.md) describes.
+This example builds `behemothd`, Behemoth's standalone service, with a plugin that the official image doesn't ship. Go links a program statically, so a plugin of your own needs a build of your own: a `main.go` that adds the plugin's factory to the parts of `behemothd` and passes them to `service.Main`. The build keeps the configuration file and the commands of `behemothd`, which [The service](../../docs/api/service.md) describes.
 
 ## What is in the example
 

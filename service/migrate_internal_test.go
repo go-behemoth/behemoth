@@ -10,8 +10,6 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/go-behemoth/behemoth/storage/database"
 )
 
 // runOn runs the program with args against db. The tests in tests/service run
@@ -20,12 +18,13 @@ func runOn(t *testing.T, db *testDatabase, args ...string) (code int, stdout, st
 	t.Helper()
 	db.events = &events{}
 	var out, errOut bytes.Buffer
-	code = run(t.Context(), args, nil, noCgroup, nil, &out, &errOut, Factories(), []database.Opener{db.opener()})
+	code = run(t.Context(), args, nil, noCgroup, nil, &out, &errOut, db.parts())
 	return code, out.String(), errOut.String()
 }
 
 // migrationFile is a file whose database section names the connection string
-// in dir. None of its other secrets exist: a migration doesn't need them.
+// in dir. None of its other secrets exist, the URL of the key-value storage
+// included: a migration doesn't need them.
 func migrationFile(t *testing.T, dir, migration string) string {
 	t.Helper()
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "dsn"), []byte("the-dsn"), 0o600))
@@ -33,6 +32,7 @@ func migrationFile(t *testing.T, dir, migration string) string {
 		"secrets":   "{dir: " + dir + "/nowhere}",
 		"mail":      "{url: https://m.example.com, secret: {file: " + dir + "/nowhere}}",
 		"database":  "{adapter: test, dsn: {file: " + dir + "/dsn}}",
+		"key_value": "{adapter: test, url: {file: " + dir + "/nowhere}}",
 		"migration": migration,
 	}))
 }

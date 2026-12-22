@@ -8,8 +8,8 @@ The code lives in:
 - `service/load.go`: `load`, which reads the file into a `Config`
 - `service/overrides.go`: the environment variables that override keys, and `source`, which says where a value came from
 - `service/validate.go`: `prepare`, which loads the file, checks it, builds the plugins, and calls `engine.Prepare`
-- `service/start.go`: `start`, which opens the database and boots the service, and `running.close`, which stops both
-- `service/builtin.go`: `Factories` and `Openers`, the plugins and databases that come with the service
+- `service/start.go`: `start`, which opens the database and the key-value storage and boots the service, and `running.close`, which stops the service and closes both
+- `service/builtin.go`: `Components`, the parts that a file chooses by name, and `Builtin`, the ones that come with the service
 - `service/main.go`: `Main`, the list of commands, and `config validate`
 - `service/serve.go`: `serve`, the command that runs the service, and `serveUntil`, which serves and then stops in order
 - `service/probes.go`: `/healthz` and `/readyz`, which a container's platform checks
@@ -26,7 +26,7 @@ The code lives in:
 - `examples/custom-service/`: a custom build, the program with a plugin of its own
 - [`../../api/service.md`](../../api/service.md): the page for the people who write the file
 
-`[Status]` Built, and experimental: the file's keys can still change. Step 4 of the standalone service in `docs/plans.md` was done on 2026-12-22. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. The CI job `test-image` builds that image and checks the example's file with it. Not built yet: hook handlers over the network (step 5) and a key-value storage that the file chooses by name (step 3e).
+`[Status]` Built, and experimental: the file's keys can still change. Step 4 of the standalone service in `docs/plans.md` was done on 2026-12-22. The commands are `serve`, `config validate`, `migrate`, `generate`, and `secret generate`, which is the `behemoth` command line's own ([`internal/secretcmd`](../migrations/cli.md)). `service/Dockerfile` builds the image, and `tests/image` runs it on PostgreSQL and MySQL. `examples/service` runs it under Docker Compose and on Kubernetes, and `scripts/kubernetes_example.sh` runs the manifests in kind. `examples/custom-service` builds the program with a plugin of its own, `emaildomains`, and its Dockerfile builds the image from the example's folder. The CI job `test-image` builds that image and checks the example's file with it. Not built yet: hook handlers over the network (step 5).
 
 ## From the file to a prepared app
 
@@ -52,15 +52,16 @@ The version is checked first, so a file in a newer format gets one error instead
 ```
 start
   database.Open             reads the DSN, and connects once
+  keyvalue.Open             the same for the key-value storage, when the file has one
   migration.MissingTables   refuses a database that needs a migration
   messaging.NewMailPoster   and NewSMSPoster, for the sections the file has
     CheckSecret             so that a missing secret stops the start
   engine.Boot               reads the master secret
 ```
 
-`start` takes the HTTP driver and the telemetry from its caller. Without a driver, it only checks: it sets `BootConfig.CheckOnly`, so `Boot` builds and checks the routes, writes nothing, and starts nothing. A step that fails closes the database before `start` returns, and a `Boot` that fails stops what it started itself.
+`start` takes the HTTP driver and the telemetry from its caller. Without a driver, it only checks: it sets `BootConfig.CheckOnly`, so `Boot` builds and checks the routes, writes nothing, and starts nothing. A step that fails closes what `start` opened before it returns, and a `Boot` that fails stops what it started itself.
 
-`running.close` closes the instance, runs `flush` when `serve` set it, and then closes the database. A purge that is running, or a rotation of the master secret that is being recorded, uses the database until the instance has stopped. The instance also sends the messages that are still queued. When its context ends first, it closes the database all the same and reports what didn't finish. Stopping the HTTP server before it is up to the caller.
+`running.close` closes the instance, runs `flush` when `serve` set it, and then closes the key-value storage and the database. A purge that is running, or a rotation of the master secret that is being recorded, uses the database until the instance has stopped. The instance also sends the messages that are still queued. When its context ends first, it closes both all the same and reports what didn't finish. Stopping the HTTP server before it is up to the caller.
 
 `Config.bootConfig` copies the sections into `engine.BootConfig`. `TestBootConfigHasEverySetting` loads a file that sets every key, and fails for a field of `BootConfig` that stays zero.
 
@@ -148,12 +149,12 @@ An override that isn't valid YAML is reported without its value, and without the
 
 - Every field of `engine.BootConfig` and `engine.PrepareConfig` has a section, or a reason for having none. `TestEveryLibrarySettingHasAKeyOrAReason` fails for a field that has neither. Without it, a new setting could be missing from the service and nobody would notice.
 - A key that has shipped keeps its name. `TestConfigKeys` compares the keys with a saved list.
-- `Factories` has every plugin under `plugins/` that has a `factory.go`. `TestFactoriesHoldsEveryPluginOfTheRepository` compares the two.
+- `Builtin` has every plugin under `plugins/` that has a `factory.go`. `TestBuiltinHasEveryPluginOfTheRepository` compares the two.
 - `config validate -database` changes nothing in the database. `tests/service` runs it over a read-only connection, so a write by any later check fails there.
 - The example file and the variables on the API page work. `TestDocumentedFile` reads them from the page.
 - The probes answer at their paths, whatever the file mounts. A route at `GET /healthz` or `GET /readyz` fails the start, which `TestServeRefusesARouteAtTheProbesPath` checks.
 - A certificate whose files change is served without a restart, and a new pair that can't be used leaves the served one in place. `TestCertificatesReload` and `TestServeTLS` check both.
-- A stop closes the database last: the server stops taking requests and finishes those in progress, then the instance stops, then the database closes. A step that ran early would fail the requests or lose the queued messages. `TestServeUntilFinishesTheRequestsBeforeTheStop` and `tests/service` check the order.
+- A stop closes the storages last: the server stops taking requests and finishes those in progress, then the instance stops, then the key-value storage and the database close. A step that ran early would fail the requests or lose the queued messages. `TestServeUntilFinishesTheRequestsBeforeTheStop` and `tests/service` check the order.
 
 ## Design decisions
 
@@ -193,7 +194,7 @@ An override that isn't valid YAML is reported without its value, and without the
 
 **Context:** `behemothd` can open the databases that have an opener (`storage/database`). Step 3d built two.
 
-**Decision:** PostgreSQL through pgx, and MySQL through go-sql-driver, chosen by the user. Both drivers are pure Go, so the image stays a static binary built with `CGO_ENABLED=0`. pgx masks the password in its errors, while lib/pq quotes a URL that it can't parse, password included, as step 3d found. There is no key-value storage until step 3e of the standalone service in `docs/plans.md`, so sessions and rate-limit counters are in the database. A database without an opener, such as SQLite or SQL Server, needs an opener and a custom build: see *The openers are an argument of `Main`*.
+**Decision:** PostgreSQL through pgx, and MySQL through go-sql-driver, chosen by the user. Both drivers are pure Go, so the image stays a static binary built with `CGO_ENABLED=0`. pgx masks the password in its errors, while lib/pq quotes a URL that it can't parse, password included, as step 3d found. Redis is the one key-value storage, through go-redis, which is pure Go too. go-redis links the code of every Redis command, and the stripped binary grew from 25.7 MB to 36.2 MB with it. A database without an opener, such as SQLite or SQL Server, needs an opener and a custom build: see *The parts are an argument of `Main`*.
 
 ### No address guard on the file's URLs
 
@@ -507,11 +508,23 @@ The service reads its file at the start, and Compose recreates a container only 
 - CI builds the image in the job `test-image`, after `go mod vendor`, and runs `config validate` on the example's file with it, chosen by the user on 2026-12-22. That fails when the plugin isn't in the binary or its section doesn't decode. A sign-up through the plugin, in `tests/image`, would also show that its hook runs, for the cost of another container test. The plugin's tests cover the hook, and a run by hand on PostgreSQL showed the 403.
 - The build in CI has no layer cache: its context holds the vendored modules, so a change anywhere in Behemoth compiles it again.
 
-### The openers are an argument of `Main`
+### The parts are an argument of `Main`
 
-**Context:** `Factories` is an argument, so that a custom build can add a plugin.
+**Context:** a custom build adds a plugin, or a storage that `behemothd` doesn't ship, without a change here. With an argument of `Main` for each kind of part, a new kind, such as the key-value storages of step 3e, stops every custom build from compiling.
 
-**Decision:** the databases are an argument too. A custom build can then add a database that `behemothd` doesn't ship, without a change here. `behemothd` has the dialects that have an opener, PostgreSQL and MySQL.
+**Decision:** `Main` takes one struct, `Components`, chosen by the user on 2026-12-22. A later kind of part is a new field. `Builtin` returns the parts of `behemothd` in one value, and a custom build adds to that value, so it gets the new kind along with `behemothd`.
+
+### A key-value storage that is down stops the start
+
+**Context:** with a `key_value` section, the rate-limit counters and the copies of the sessions are in Redis. Under the default settings, the service refuses a request that a rate limit covers while Redis is down.
+
+**Decision:** `start` fails when the storage doesn't answer, as it does for the database, chosen by the user on 2026-12-22. A service without its counters refuses every sign-in, and a wrong URL then shows at the first start. `migrate` and `generate` don't open the storage, so their job needs no secret for it.
+
+### go-redis writes to the service's log
+
+**Context:** go-redis reports some problems to a logger of its own besides returning them, such as a connection it can't open. By default the logger writes text to standard error.
+
+**Decision:** `openKeyValue` sets go-redis's logger to `redisLog`, which writes to the service's log at Warn, with the component `go-redis`. The logger holds for the whole process, so the composition root sets it, and `redis.Opener` doesn't. go-redis passes no level with a message, so every line is at Warn.
 
 ### `behemothd` is in the service's module
 

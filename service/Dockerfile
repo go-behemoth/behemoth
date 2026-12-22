@@ -22,6 +22,7 @@ WORKDIR /src
 COPY go.mod go.sum ./
 COPY storage/adapters/mysql/go.mod storage/adapters/mysql/go.sum storage/adapters/mysql/
 COPY storage/adapters/postgres/go.mod storage/adapters/postgres/go.sum storage/adapters/postgres/
+COPY storage/adapters/redis/go.mod storage/adapters/redis/go.sum storage/adapters/redis/
 COPY telemetry/adapters/otel/go.mod telemetry/adapters/otel/go.sum telemetry/adapters/otel/
 COPY service/go.mod service/go.sum service/
 RUN --mount=type=cache,target=/go/pkg/mod \

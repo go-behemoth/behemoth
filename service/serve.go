@@ -16,9 +16,7 @@ import (
 	"time"
 
 	"github.com/go-behemoth/behemoth"
-	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
-	"github.com/go-behemoth/behemoth/storage/database"
 	"github.com/go-behemoth/behemoth/telemetry"
 	behemothotel "github.com/go-behemoth/behemoth/telemetry/adapters/otel"
 )
@@ -63,7 +61,7 @@ const (
 //
 // A line written while a span is active has the IDs of its trace and span,
 // trace_id and span_id.
-func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stderr io.Writer, factories []core.PluginFactory, openers []database.Opener) int {
+func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stderr io.Writer, parts Components) int {
 	name := program + " serve"
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(stderr)
@@ -94,7 +92,7 @@ func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stde
 	// net/http logs a few errors of its own, such as a failed accept.
 	errorLog := slog.NewLogLogger(handler.WithAttrs([]slog.Attr{slog.String(telemetry.FieldComponent, "net/http")}), slog.LevelWarn)
 
-	cfg, app, err := prepare(path, environ, factories, openers)
+	cfg, app, err := prepare(path, environ, parts)
 	var problems []error
 	if err != nil {
 		problems = problemsOf(err)
@@ -134,7 +132,7 @@ func serve(ctx context.Context, args, environ []string, root fs.FS, stdout, stde
 	health := &probes{logger: logger}
 	health.register(mux)
 	driver := &routeMethods{FrameworkDriver: nethttp.New(mux)}
-	svc, err := start(ctx, cfg, app, openers, driver, tel)
+	svc, err := start(ctx, cfg, app, parts, driver, tel)
 	if err != nil {
 		_ = listener.Close() // nothing has used it
 		logger.Error(ctx, "the service can't start", behemoth.M{telemetry.FieldError: err.Error()})
@@ -193,8 +191,8 @@ func problemsOf(err error) []error {
 //  2. The server stops taking connections, and waits for the requests in
 //     progress. When the time runs out first, it closes their connections.
 //  3. stop runs, which closes the instance, sends the traces and metrics
-//     that are left, and closes the database. The instance sends the
-//     messages that are still queued.
+//     that are left, and closes the key-value storage and the database. The
+//     instance sends the messages that are still queued.
 //
 // Steps 2 and 3 share settings.ShutdownTimeout. A listener that fails skips
 // step 1, or ends its delay. logger receives the line that says the stop

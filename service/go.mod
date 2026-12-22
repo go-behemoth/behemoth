@@ -6,6 +6,7 @@ replace (
 	github.com/go-behemoth/behemoth => ../
 	github.com/go-behemoth/behemoth/storage/adapters/mysql => ../storage/adapters/mysql
 	github.com/go-behemoth/behemoth/storage/adapters/postgres => ../storage/adapters/postgres
+	github.com/go-behemoth/behemoth/storage/adapters/redis => ../storage/adapters/redis
 	github.com/go-behemoth/behemoth/telemetry/adapters/otel => ../telemetry/adapters/otel
 )
 
@@ -13,9 +14,11 @@ require (
 	github.com/go-behemoth/behemoth v0.2.0
 	github.com/go-behemoth/behemoth/storage/adapters/mysql v0.0.0
 	github.com/go-behemoth/behemoth/storage/adapters/postgres v0.0.0
+	github.com/go-behemoth/behemoth/storage/adapters/redis v0.0.0
 	github.com/go-behemoth/behemoth/telemetry/adapters/otel v0.0.0
 	github.com/go-logr/logr v1.4.4
 	github.com/jackc/pgx/v5 v5.13.0
+	github.com/redis/go-redis/v9 v9.24.1
 	github.com/stretchr/testify v1.12.1
 	go.opentelemetry.io/contrib/instrumentation/runtime v0.73.0
 	go.opentelemetry.io/otel v1.48.0
@@ -50,6 +53,7 @@ require (
 	go.opentelemetry.io/otel/metric v1.48.0 // indirect
 	go.opentelemetry.io/otel/metric/x v0.70.0 // indirect
 	go.opentelemetry.io/proto/slim/otlp v1.11.1 // indirect
+	go.uber.org/atomic v1.12.0 // indirect
 	golang.org/x/crypto v0.62.0 // indirect
 	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect

@@ -12,7 +12,7 @@ The image isn't published yet. Build it from a clone of the repository, at its r
 docker build -f service/Dockerfile -t behemothd .
 ```
 
-It holds `behemothd` alone, as a static binary on a distroless base, which has no shell. The image is about 27 MB. It runs as user 65532, and `serve` on port 8080 is its default command. A command that reads the configuration file looks for it at `/etc/behemoth/config.yaml`, unless `-config` names another. The commands on this page run in the image as they do on a machine:
+It holds `behemothd` alone, as a static binary on a distroless base, which has no shell. The image is about 38 MB. It runs as user 65532, and `serve` on port 8080 is its default command. A command that reads the configuration file looks for it at `/etc/behemoth/config.yaml`, unless `-config` names another. The commands on this page run in the image as they do on a machine:
 
 ```bash
 docker run --rm behemothd secret generate
@@ -71,6 +71,7 @@ Every other key keeps its default when you leave it out. The sections are:
 | --- | --- |
 | `secrets` | [The master secret](configuration-files.md#the-master-secret) |
 | `database` | [The database and its connection pool](configuration-files.md#open-the-database). `adapter` is `postgres` or `mysql`. |
+| `key_value` | [A Redis server](#keep-counters-and-sessions-in-redis) for the rate-limit counters and copies of the sessions. Without the section, everything is in the database. |
 | `migration` | [How the database gets its tables](#choose-a-migration-path) |
 | `server` | [The listener](#set-the-listener): its address, its timeouts, and the time a stop may take |
 | `log` | [The level of the log](#read-the-log) |
@@ -140,7 +141,7 @@ Without `-config`, it reads `/etc/behemoth/config.yaml`. When the file has no pr
 
 ```text
 config.yaml: no problem found. Plugins: emailpassword, magiclink.
-Not checked: the secrets, the database, and what the service checks when it starts, such as whether a plugin has the mail sender it needs. Add -database to check them.
+Not checked: the secrets, the database, the key-value storage, and what the service checks when it starts, such as whether a plugin has the mail sender it needs. Add -database to check them.
 ```
 
 Otherwise it prints every problem it finds, one per line. Each line starts with the file or the variable to correct, and then names the key:
@@ -171,6 +172,7 @@ behemothd config validate -config config.yaml -database
 The command needs every secret that the file names, and checks these points:
 
 - whether the secrets can be read, and whether the database can be reached
+- whether the Redis server of `key_value` can be reached
 - whether the certificate and the key of `server.tls` can be read, and make a pair
 - whether the database has the tables and columns that the service needs
 - whether the source of the master secret still has every version that [values can depend on](secrets.md#the-check-at-start)
@@ -294,6 +296,35 @@ volumes:
 - Kubernetes updates the files of a running pod within the kubelet's sync period, one minute by default, plus the delay of its cache. A renewed certificate reaches the service after that, and up to one `interval` later. cert-manager renews a certificate when a third of its lifetime is left, by default, so the delay doesn't matter.
 - Set `scheme: HTTPS` in the pod's probes. The kubelet doesn't verify the certificate of a probe.
 
+### Keep counters and sessions in Redis
+
+Without a `key_value` section, the service counts rate-limited attempts in the database, and reads the session there for each request that has one. With the section, the counters are in Redis, and so is [a copy of each session](sessions.md#the-session-cache) that most requests are checked against:
+
+```yaml
+key_value:
+  adapter: redis
+  url:
+    file: /run/secrets/redis-url
+```
+
+The file `redis-url` holds a URL such as `redis://:PASSWORD@redis:6379/0`:
+
+- `rediss://` connects over TLS. The service checks the server's certificate against the system's authorities, or against the file that the variable `SSL_CERT_FILE` names.
+- The number at the end is the database number. Give each service that shares a Redis server a number of its own. Two services with the same number would add their rate-limit counts together.
+- Percent-encode the special characters of the password, such as `%2F` for `/` and `%23` for `#`.
+- The query sets options of the client, such as `?pool_size=20`, under the names that [go-redis](https://pkg.go.dev/github.com/redis/go-redis/v9#ParseURL) gives them.
+
+The service connects to one server. It doesn't support Redis Cluster or Sentinel.
+
+The sessions stay in the database, so nobody is signed out when Redis loses its data. The rate limits then count from zero.
+
+The service needs Redis while the section is there:
+
+- It doesn't start when Redis doesn't answer.
+- While Redis is down, `/readyz` answers 503. A request that a rate limit covers, such as a sign-in, gets 503 too, and so does a sign-out. `rate_limit.failure_mode` and `session.cache_failure_mode` can let them through instead: see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) and [When the session cache is down](sessions.md#when-the-session-cache-is-down).
+
+Change the section on every replica at once. A replica without Redis doesn't update the copy of a session that it revokes, so a replica with Redis can accept that session for up to `session.versioned_cache_ttl`, 5 minutes by default.
+
 ### Limit the size of a request body
 
 A request whose `Content-Length` is over `server.max_body_bytes` gets `413`, and the route doesn't see it:
@@ -347,7 +378,7 @@ Two routes answer a container's platform. They are at the root of the listener, 
 | Route | Answer |
 | --- | --- |
 | `GET /healthz` | `200` with `{"status": "ok"}`, whenever the service serves. |
-| `GET /readyz` | `200` with `{"status": "ok"}` when the service can read its database. `503` with `{"error": "the service isn't ready", "code": "not_ready"}` when it can't, and once a stop has begun. |
+| `GET /readyz` | `200` with `{"status": "ok"}` when the service can read its database, and its Redis server when it has one. `503` with `{"error": "the service isn't ready", "code": "not_ready"}` when it can't, and once a stop has begun. |
 
 ```yaml
 livenessProbe:
@@ -370,7 +401,7 @@ readinessProbe:
 2. It stops taking connections, and finishes the requests in progress.
 3. It waits for the mail and SMS messages that are still queued to be sent.
 4. It sends the traces and metrics that it still holds, when it [sends them](#send-traces-and-metrics).
-5. It closes the database.
+5. It closes its connections to Redis and to the database.
 
 Steps 2 to 5 share `shutdown_timeout`, which starts once the delay has ended. When it runs out, the service closes the connections that are left, the messages that are still queued are lost, and the exit code is 1.
 
@@ -410,6 +441,7 @@ At the `INFO` level, these lines report the start, the stop, the certificate, an
 | `certificate reload failed` | At the `WARN` level, the files of `server.tls` changed, and the new pair can't be used. The `error` field says why. The service keeps the pair it has. |
 | `stopping` | A signal started the stop. |
 | `stopped` | Every step of the stop finished. The exit code is 0. |
+| `go-redis reported a problem` | At the `WARN` level, the Redis client met a problem, such as a connection that it couldn't open. The `error` field says which. The `component` field is `go-redis`. |
 | `opentelemetry failed` | At the `WARN` level, OpenTelemetry couldn't do something in the background, such as a send of traces or metrics. The `error` field says why. The `component` field is `opentelemetry`. |
 | `the traces and metrics weren't all sent` | At the `WARN` level, the stop couldn't send what was left. The `error` field says why. The exit code doesn't change. |
 
@@ -494,7 +526,7 @@ A rollback follows the same rule: the previous image starts on the migrated data
 
 ## Add a plugin or a database of your own
 
-`service.Main` is the whole program. It takes the plugins and the databases that a file can name, so a program of your own can add to the lists:
+`service.Main` is the whole program. It takes the plugins, the databases, and the key-value storages that a file can name. `service.Builtin` returns those of `behemothd`, and a program of your own adds to them:
 
 ```go
 package main
@@ -506,8 +538,9 @@ import (
 )
 
 func main() {
-	factories := append(service.Factories(), webhooks.Factory())
-	service.Main(factories, service.Openers())
+	parts := service.Builtin()
+	parts.Plugins = append(parts.Plugins, webhooks.Factory())
+	service.Main(parts)
 }
 ```
 
@@ -517,4 +550,4 @@ func main() {
 
 Don't write to the database in your plugin's `Init`. `config validate -database` calls it too, and is meant to change nothing.
 
-To set an option that only code can set, replace the plugin's entry in the list with a factory that sets it. [Options a file can't set](configuration-files.md#options-a-file-cant-set) lists these options.
+To set an option that only code can set, replace the plugin's entry in `parts.Plugins` with a factory that sets it. [Options a file can't set](configuration-files.md#options-a-file-cant-set) lists these options.

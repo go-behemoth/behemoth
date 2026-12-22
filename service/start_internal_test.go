@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -27,6 +28,7 @@ import (
 	"github.com/go-behemoth/behemoth/migration"
 	"github.com/go-behemoth/behemoth/schema"
 	"github.com/go-behemoth/behemoth/storage/database"
+	"github.com/go-behemoth/behemoth/storage/keyvalue"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
@@ -51,6 +53,44 @@ type testDatabase struct {
 	logger   telemetry.Logger
 	adapter  *testAdapter
 	events   *events
+	keyValue testKeyValue // opened when the file has the section of keyValueSection
+}
+
+// parts returns the plugins of Behemoth with db as the only database, and with
+// db.keyValue as the only key-value storage. Both are named "test".
+func (db *testDatabase) parts() Components {
+	return Components{
+		Plugins:          Builtin().Plugins,
+		Databases:        []database.Opener{db.opener()},
+		KeyValueStorages: []keyvalue.Opener{db.keyValue.opener(&db.events)},
+	}
+}
+
+// testKeyValue is a key-value storage without a server, for the steps of
+// start. It holds no key.
+type testKeyValue struct {
+	behemoth.KeyValueStorage // nil: its other methods panic
+
+	openErr, closeErr error
+	url               string // what the opener was given
+}
+
+func (kv *testKeyValue) Get(context.Context, string) (string, error) {
+	return "", errs.NewKeyNotFound("Get", nil)
+}
+
+// opener returns the opener of kv. Its Close is an event in *happened.
+func (kv *testKeyValue) opener(happened **events) keyvalue.Opener {
+	return keyvalue.Opener{Name: "test", Open: func(_ context.Context, in keyvalue.OpenInput) (*keyvalue.Opened, error) {
+		kv.url = in.URL
+		if kv.openErr != nil {
+			return nil, kv.openErr
+		}
+		return &keyvalue.Opened{
+			Storage: kv,
+			Close:   func() error { (*happened).add("key-value storage closed"); return kv.closeErr },
+		}, nil
+	}}
 }
 
 // testAdapter is the Database of a testDatabase.
@@ -148,7 +188,7 @@ func secretFiles(t *testing.T) string {
 	require.NoError(t, os.Mkdir(filepath.Join(dir, "master"), 0o700))
 	for name, content := range map[string]string{
 		"master/1": masterSecret, "master/current": "1",
-		"dsn": "the-dsn", "mail": webhookSecret, "sms": webhookSecret,
+		"dsn": "the-dsn", "kv": "the-url", "mail": webhookSecret, "sms": webhookSecret,
 	} {
 		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte(content+"\n"), 0o600))
 	}
@@ -173,13 +213,18 @@ func startFile(dir, receiver string, changes map[string]string) string {
 	return fileWith(sections)
 }
 
+// keyValueSection returns the key_value section that chooses the storage of a
+// testDatabase, with its URL in dir, the directory of secretFiles.
+func keyValueSection(dir string) string {
+	return "{adapter: test, url: {file: " + dir + "/kv}}"
+}
+
 // startWith prepares the configuration file and starts the service on db.
 func startWith(t *testing.T, file string, db *testDatabase, driver httpapi.FrameworkDriver) (*running, error) {
 	t.Helper()
-	openers := []database.Opener{db.opener()}
-	cfg, app, err := prepare(writeFile(t, file), nil, Factories(), openers)
+	cfg, app, err := prepare(writeFile(t, file), nil, db.parts())
 	require.NoError(t, err)
-	return start(t.Context(), cfg, app, openers, driver, quiet())
+	return start(t.Context(), cfg, app, db.parts(), driver, quiet())
 }
 
 func quiet() *telemetry.Telemetry {
@@ -187,7 +232,7 @@ func quiet() *telemetry.Telemetry {
 }
 
 // The whole life of a service: it serves the routes, it sends through the two
-// URLs of the file, and it closes the database after the messages that were
+// URLs of the file, and it closes the storages after the messages that were
 // still queued.
 func TestStartAndClose(t *testing.T) {
 	happened := &events{}
@@ -200,12 +245,15 @@ func TestStartAndClose(t *testing.T) {
 
 	db := &testDatabase{events: happened}
 	driver := &routes{}
-	svc, err := startWith(t, startFile(secretFiles(t), receiver.URL, nil), db, driver)
+	dir := secretFiles(t)
+	svc, err := startWith(t, startFile(dir, receiver.URL, map[string]string{"key_value": keyValueSection(dir)}), db, driver)
 	require.NoError(t, err)
 	assert.Equal(t, "the-dsn", db.dsn)
 	assert.NotNil(t, db.logger)
 	assert.Same(t, db.logger, svc.instance.Auth.Telemetry.Logger)
 	assert.Same(t, db.adapter, svc.instance.Auth.DB)
+	assert.Equal(t, "the-url", db.keyValue.url)
+	assert.Same(t, &db.keyValue, svc.instance.Auth.KV)
 	assert.Contains(t, driver.paths, "/api/auth/sign-in/email")
 
 	require.NoError(t, svc.instance.Auth.Mailer.SendAsync(t.Context(), core.MailMessage{Kind: core.MailPasswordChanged, To: "ada@example.com"}))
@@ -215,9 +263,42 @@ func TestStartAndClose(t *testing.T) {
 	require.NoError(t, svc.close(t.Context()))
 
 	all := happened.all()
-	require.Len(t, all, 3)
+	require.Len(t, all, 4)
 	assert.ElementsMatch(t, []string{"received /mail", "received /sms"}, all[:2])
-	assert.Equal(t, "database closed", all[2])
+	assert.Equal(t, []string{"key-value storage closed", "database closed"}, all[2:])
+}
+
+// A file without a key_value section opens no key-value storage.
+func TestStartWithoutAKeyValueStorage(t *testing.T) {
+	db := &testDatabase{events: &events{}, keyValue: testKeyValue{openErr: errors.New("the storage was opened")}}
+	svc, err := startWith(t, startFile(secretFiles(t), "https://m.example.com", nil), db, nil)
+	require.NoError(t, err)
+	assert.True(t, svc.instance.Auth.KV == nil, "Boot got a key-value storage: %v", svc.instance.Auth.KV)
+	require.NoError(t, svc.close(t.Context()))
+	assert.Equal(t, []string{"database closed"}, db.events.all())
+}
+
+// A key-value storage that can't be opened stops the start, and the database
+// doesn't stay open. The error doesn't show the URL.
+func TestStartWithAKeyValueStorageThatIsDown(t *testing.T) {
+	db := &testDatabase{events: &events{}, keyValue: testKeyValue{openErr: errors.New("connection refused for the-url")}}
+	dir := secretFiles(t)
+	svc, err := startWith(t, startFile(dir, "https://m.example.com", map[string]string{"key_value": keyValueSection(dir)}), db, nil)
+	assert.Nil(t, svc)
+	assert.ErrorContains(t, err, "open the test storage: connection refused")
+	assert.NotContains(t, err.Error(), "the-url")
+	assert.Equal(t, []string{"database closed"}, db.events.all())
+}
+
+// A failed Close of one storage doesn't keep the other open, and both
+// problems are reported.
+func TestCloseReportsBothStorages(t *testing.T) {
+	db := &testDatabase{events: &events{}, closeErr: errors.New("the pool is stuck"), keyValue: testKeyValue{closeErr: errors.New("the client is stuck")}}
+	dir := secretFiles(t)
+	svc, err := startWith(t, startFile(dir, "https://m.example.com", map[string]string{"key_value": keyValueSection(dir)}), db, nil)
+	require.NoError(t, err)
+	assert.EqualError(t, svc.close(t.Context()), "close the key-value storage: the client is stuck\nclose the database: the pool is stuck")
+	assert.Equal(t, []string{"key-value storage closed", "database closed"}, db.events.all())
 }
 
 // A file without a mail or an SMS section gives the service no sender, which
@@ -253,9 +334,9 @@ func TestCloseAfterItsDeadline(t *testing.T) {
 	assert.Equal(t, []string{"database closed"}, db.events.all())
 }
 
-// Each step of start can fail. The error says what to correct, and the
-// database doesn't stay open.
-func TestStartClosesTheDatabaseWhenAStepFails(t *testing.T) {
+// Each step of start can fail. The error says what to correct, and neither
+// storage stays open.
+func TestStartClosesTheStoragesWhenAStepFails(t *testing.T) {
 	dir := secretFiles(t)
 	for name, tc := range map[string]struct {
 		db      testDatabase
@@ -278,12 +359,14 @@ func TestStartClosesTheDatabaseWhenAStepFails(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			db := tc.db
 			db.events, db.closeErr = &events{}, errors.New("the pool is stuck")
-			svc, err := startWith(t, startFile(dir, "https://m.example.com", tc.changes), &db, nil)
+			changes := map[string]string{"key_value": keyValueSection(dir)}
+			maps.Copy(changes, tc.changes)
+			svc, err := startWith(t, startFile(dir, "https://m.example.com", changes), &db, nil)
 			assert.Nil(t, svc)
 			assert.ErrorContains(t, err, tc.want)
 			assert.ErrorContains(t, err, "close the database: the pool is stuck")
 			assert.NotContains(t, err.Error(), masterSecret)
-			assert.Equal(t, []string{"database closed"}, db.events.all())
+			assert.Equal(t, []string{"key-value storage closed", "database closed"}, db.events.all())
 		})
 	}
 }
@@ -298,11 +381,10 @@ func TestStartChecksItsSections(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			db := &testDatabase{events: &events{}}
-			openers := []database.Opener{db.opener()}
-			cfg, app, err := prepare(writeFile(t, startFile(secretFiles(t), "https://m.example.com", nil)), nil, Factories(), openers)
+			cfg, app, err := prepare(writeFile(t, startFile(secretFiles(t), "https://m.example.com", nil)), nil, db.parts())
 			require.NoError(t, err)
 			breakIt(cfg)
-			_, err = start(t.Context(), cfg, app, openers, nil, quiet())
+			_, err = start(t.Context(), cfg, app, db.parts(), nil, quiet())
 			require.Error(t, err)
 			assert.True(t, strings.HasPrefix(err.Error(), name), err)
 			assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), err)
@@ -339,7 +421,7 @@ func TestBootConfigHasEverySetting(t *testing.T) {
 	boot := cfg.bootConfig()
 
 	elsewhere := map[string]string{
-		"KV":                         "the service has none yet",
+		"KV":                         "start adds it",
 		"Telemetry":                  "start adds it",
 		"HTTP":                       "start adds it",
 		"Mail":                       "start adds it",
