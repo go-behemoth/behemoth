@@ -105,10 +105,11 @@ func (cd *ChiDriver) handle(rt httpapi.Route) (err error) {
 // middleware gave it another path, and leaves them as they were sent.
 //
 // The middleware CleanPath and StripSlashes can shorten the undecoded path,
-// so the parameters are also compared with its clean form. Not covered: when
-// URLFormat removes an extension from an undecoded path, which it does below
-// another router or middleware that set the path, the parameters of that
-// request stay as they were sent.
+// so the parameters are also compared with its clean form.
+//
+// Known gap: below a router or a middleware that has set the path already,
+// URLFormat removes the extension from the undecoded path. The parameters of
+// such a request stay as they were sent.
 func buildRequestContext(r *http.Request, pattern string) *httpapi.RequestContext {
 	params := map[string]string{}
 	if rc := chi.RouteContext(r.Context()); rc != nil {
@@ -129,10 +130,10 @@ func buildRequestContext(r *http.Request, pattern string) *httpapi.RequestContex
 	}
 }
 
-// lastSegments returns the end of path that has as many segments as pattern.
-// The driver's router can be a group or a subrouter, whose prefix is in the
-// request's path and not in the pattern. A parameter of chi is never longer
-// than its segment.
+// lastSegments returns the end of path, with as many segments as pattern has,
+// or "" when path has fewer. The driver's router can be a subrouter, whose
+// prefix is in the request's path but missing from the pattern. Counting
+// segments works because a chi parameter never spans more than one.
 func lastSegments(path, pattern string) string {
 	start := len(path)
 	for range strings.Count(pattern, "/") {

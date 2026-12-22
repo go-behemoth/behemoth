@@ -17,11 +17,12 @@ import (
 	"github.com/go-behemoth/behemoth/crypto"
 )
 
-// Contract tests of golang-jwt: what the code of this package relies on it
-// to do. They call the library alone, so that a failure after an update says
-// what the library does differently, and each names the code that relies on
-// it. When one fails, read that code before you change the test: the change
-// may alter which tokens are refused, or the error code of a refusal.
+// These are contract tests of golang-jwt. They check the behavior that this
+// package relies on, and each names the code that relies on it. They call the
+// library directly, so a failure after an update shows what the library does
+// differently. When one fails, read the named code before you change the test:
+// the update may alter which tokens are refused, or the error code of a
+// refusal.
 //
 // token_refusals_test.go checks the outcome: which tokens VerifyJWT and the
 // provider refuse, and with which code.
@@ -58,9 +59,9 @@ func TestLibraryKnowsEveryAlgorithm(t *testing.T) {
 	assert.Nil(t, jwt.GetSigningMethod("XYZ"), "signWith refuses an algorithm that has no method")
 }
 
-// VerifyJWT tries every key that may have signed a token. A key that the
-// method can't use, or that doesn't fit the signature, has to be an error,
-// not a panic and not a pass.
+// VerifyJWT tries every key that may have signed a token. For a key that the
+// method can't use, or that doesn't fit the signature, the method has to
+// return an error without panicking.
 func TestLibraryRefusesAKeyThatDoesNotFit(t *testing.T) {
 	_, ed, err := ed25519.GenerateKey(rand.Reader)
 	require.NoError(t, err)
@@ -108,7 +109,7 @@ func TestLibraryWritesDatesAndAudiences(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, `{"aud":"api","exp":1900000000}`, string(written), "whole seconds, rounded down, and text")
 
-	// Why payload builds a map, and not RegisteredClaims.
+	// This is why payload builds a map instead of using RegisteredClaims.
 	written, err = json.Marshal(jwt.RegisteredClaims{Audience: jwt.ClaimStrings{"api"}})
 	require.NoError(t, err)
 	assert.Equal(t, `{"aud":["api"]}`, string(written))

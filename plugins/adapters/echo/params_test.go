@@ -48,8 +48,8 @@ func pathRouters() map[string]routertest.App {
 }
 
 // removeTrailingSlash rewrites both forms of the path before the routing, as
-// Echo's middleware of that name does. Echo's own is not used, because its
-// package needs a module that the adapter doesn't.
+// Echo's middleware of that name does. Importing Echo's own would add a module
+// to the adapter's go.mod.
 func removeTrailingSlash(next echo.HandlerFunc) echo.HandlerFunc {
 	return func(c *echo.Context) error {
 		u := c.Request().URL

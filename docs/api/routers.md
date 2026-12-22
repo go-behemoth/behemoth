@@ -276,9 +276,9 @@ func (p *Plugin) Routes() []httpapi.Route {
 
 Each adapter translates the syntax for its router. `rctx.Param` returns the value decoded, so don't decode it again: the client's `ada%40example.com` is `ada@example.com`, and `%2540` is the text `%40`.
 
-There is one exception. When chi's `middleware.URLFormat` runs in a subrouter and removes an extension from the path, a value in which the client escaped a character without need, such as `%2C` for a comma, stays as it was sent.
+On chi, a value can stay as it was sent when `middleware.URLFormat` runs in a subrouter and removes an extension from the path. This happens when the client escaped a character that needs no escape, such as `%2C` for a comma.
 
-The routers don't treat every request the same way. A plugin that has to work on all of them can't rely on the answers below. They are for a plugin with the route `GET /users/{id}`:
+The routers answer some requests differently, and a plugin that has to work on all of them can't rely on those answers. For a plugin with the route `GET /users/{id}`, they are:
 
 | Request | `net/http` | Gin | Echo | chi | Fiber |
 | --- | --- | --- | --- | --- | --- |
@@ -290,7 +290,7 @@ The routers don't treat every request the same way. A plugin that has to work on
 | `POST /users/42` | 405 | 404 | 405 | 405 | 405 |
 | `GET /users/me`, with a route of its own mounted after `/users/{id}` | the route `/users/me` | the route `/users/me` | the route `/users/me` | the route `/users/me` | the route `/users/{id}` |
 
-A value in the table is what `rctx.Param("id")` returns. The answers are for routers with their default settings. To avoid the differences:
+A value in the table is what `rctx.Param("id")` returns. Every router has its default settings. To avoid the differences:
 
 - Put a value that can hold a slash in the query or the body.
 - Check the parameter's form in the handler, and refuse a value with a slash.
