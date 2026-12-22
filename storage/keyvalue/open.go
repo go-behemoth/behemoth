@@ -97,8 +97,8 @@ func (c Config) Validate() error {
 //
 // Open returns a configuration error for a problem with cfg or openers, an
 // adapter no opener has, or a URL that can't be read or is empty. The error
-// for an unknown adapter lists the openers' names. Open makes one attempt to
-// connect: when the storage doesn't answer within ctx, it returns the opener's
+// for an unknown adapter lists the openers' names. Open calls the opener
+// once: when the storage doesn't answer within ctx, it returns the opener's
 // error.
 //
 // No error of Open holds the URL or its password. When the text of the

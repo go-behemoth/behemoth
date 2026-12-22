@@ -65,7 +65,18 @@ L86 in `docs/ongoing.md` records that a password of one or two characters also r
 
 `max_open_conns`, `max_idle_conns`, `conn_max_lifetime`, and `conn_max_idle_time`, under a `pool` key. `config.Decode` has no embedded structs, and the nested key lets `Config` and `OpenInput` share one `Pool` type. A zero keeps the default of `database/sql`. `Pool.Apply` doesn't pass a zero `MaxIdleConns` on, since `SetMaxIdleConns(0)` keeps no idle connection, where the default keeps 2. A negative value is a configuration error. Each replica has its own pool, so the limits count per replica.
 
+## The key-value storage
+
+`keyvalue.Open` in `storage/keyvalue/open.go` does the same for `BootConfig.KV`, from a section with the keys `adapter` and `url`. It has one opener, `redis.Opener` in `storage/adapters/redis/open.go`, tested against a real server in `tests/storage/open_redis_test.go`. What differs from the database openers:
+
+- The section has no `pool` key. go-redis reads the pool settings from the URL's query, such as `?pool_size=20`.
+- The opener sets `ContextTimeoutEnabled`, which go-redis leaves off. Without it, a call to a server that hangs lasts until the read timeout, 5 seconds by default, even when the deadline of the call's context is earlier.
+- The opener refuses a URL whose password has an unescaped `/`, `?`, or `#`, and says how to encode them. `redis.ParseURL` reads `redis://:12#34@host` as port 12 of localhost, with no password. With a slash or a question mark, its error quotes a piece of the password, which `Redact` can't recognize. For the same reason, the opener leaves out the text of `net/url` errors.
+- The ping can dial more than once. go-redis dials up to five times, 100 ms apart, before the ping fails.
+
+A `rediss://` URL can't name a certificate authority, so the client checks the server against the system's authorities. On Linux, `SSL_CERT_FILE` names another file for Go to read them from.
+
 ## Not covered
 
 - SQLite, SQL Server, MongoDB, GORM, and Bun have no opener. Each gets one when the service ships it.
-- The key-value storage is step 3e of the standalone service.
+- Redis Cluster and Sentinel. `redis.Opener` connects to one server.
