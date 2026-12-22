@@ -89,9 +89,9 @@ var tokenRequests = []tokenRequest{
 	},
 }
 
-// A flow called from code refuses a request without a token itself, as a
-// validation error and before any handler runs. A token that is there but
-// unknown is an invalid link, which handlers hear about.
+// A flow called from code returns a validation error when the token is
+// missing, before any handler runs. An unknown token is an invalid link, and
+// the failed point fires for it.
 func TestFlowsRefuseAMissingToken(t *testing.T) {
 	app := bootFaultApp(t)
 	for _, req := range tokenRequests {
@@ -103,7 +103,7 @@ func TestFlowsRefuseAMissingToken(t *testing.T) {
 
 			app.handlerFaults.failCall(0)
 			err = req.run(app, "not-a-token")
-			assert.NotZero(t, app.handlerFaults.stop(), "the failure is reported to handlers")
+			assert.NotZero(t, app.handlerFaults.stop(), "the failed point fires")
 			assert.True(t, errs.IsCategory(err, errs.CategoryUnauthorized), "%v", err)
 		})
 	}
@@ -181,14 +181,15 @@ func TestPhoneNumberRequestsFromMap(t *testing.T) {
 			assert.Equal(t, tc.empty, tc.req)
 		})
 	}
-	// Metadata the application built has the named map type.
+	// A decoded body holds a map[string]any, and an application's code may
+	// pass a behemoth.M.
 	var req phonenumber.SendRequest
 	require.NoError(t, req.FromMap(behemoth.M{"metadata": metadata}))
 	assert.Equal(t, metadata, req.Metadata)
 }
 
-// A reset without a password is refused before any handler runs, and the
-// request type reads the password as it reads the token.
+// A reset without a password is refused before any handler runs. FromMap
+// leaves a missing password empty and refuses one that is not a string.
 func TestPasswordResetRefusesAMissingPassword(t *testing.T) {
 	app := bootFaultApp(t)
 	app.handlerFaults.failCall(0)
@@ -226,7 +227,8 @@ func TestSignUpRequestAsAPayload(t *testing.T) {
 	payload["username"] = "grace"
 	assert.Equal(t, "ada", full.Extra["username"], "the payload is a copy")
 
-	// The fields win over keys of Extra with their names, also when empty.
+	// A key of Extra never replaces a field of the same name, even an empty
+	// one.
 	payload, err = (&emailpassword.SignUpRequest{Email: "ada@example.com", Extra: behemoth.M{
 		"email": "eve@example.com", "password": "eve's", "firstname": "Eve", "lastname": "Eve", "image_url": "eve.png",
 	}}).ToMap()

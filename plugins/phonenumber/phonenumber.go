@@ -954,8 +954,8 @@ func (v *signInInput) ToMap() (map[string]any, error) {
 
 func (v *signInInput) FromMap(map[string]any) error { return nil }
 
-// SignInWithCode signs in the user who holds the number, once the code is
-// the one SendCode sent to it. The session is pending instead of active when
+// SignInWithCode signs in the user who holds the number, if the code is the
+// one SendCode sent to that number. The session is pending instead of active when
 // a handler on auth.signIn.credentialsVerified asked for a second factor.
 //
 // A number nobody holds and a code that is wrong, expired, used or out of
@@ -1080,7 +1080,7 @@ func metadataField(op string, data map[string]any) (behemoth.M, error) {
 	switch v := data[keyMetadata].(type) {
 	case nil:
 		return nil, nil
-	case behemoth.M: // a map the application built
+	case behemoth.M: // a map from the application's code
 		return v, nil
 	case map[string]any: // a decoded request body
 		return v, nil
@@ -1128,7 +1128,10 @@ type ResetRequest struct {
 	Metadata behemoth.M
 }
 
-// FromMap sets the request from a request body, as SendRequest.FromMap does.
+// FromMap sets the request from a request body: "phone_number" and the
+// optional "metadata". A missing number is left empty, for
+// RequestPasswordReset to refuse. A value of the wrong type is a validation
+// error.
 func (r *ResetRequest) FromMap(data map[string]any) error {
 	const op = "phonenumber.RequestPasswordReset"
 	number, err := stringField(op, data, HookValuePhoneNumber)
@@ -1204,8 +1207,9 @@ func (r *ResetPasswordRequest) FromMap(data map[string]any) error {
 	return nil
 }
 
-// ResetPassword sets a new password on the user who holds the number, once
-// the code is the one RequestPasswordReset sent to it. It returns the user.
+// ResetPassword sets a new password on the user who holds the number, if the
+// code is the one RequestPasswordReset sent to that number. It returns the
+// user.
 //
 // The password is the email/password plugin's to set
 // (emailpassword.Plugin.SetPassword): its rules apply, every session of the
