@@ -271,3 +271,109 @@ func TestPosterWithTheDefaultClient(t *testing.T) {
 	require.NoError(t, p.Post(context.Background(), []byte(messageBody)))
 	assert.Equal(t, outbound.DefaultUserAgent, agent)
 }
+
+// Two attempts of one message carry its id, and each is signed with the time
+// it was made.
+func TestPosterSendsAMessageAgainUnderItsID(t *testing.T) {
+	r := newReceiver(t, status(http.StatusOK))
+	source := &changingSource{secret: secretOf(1)}
+	p := r.poster(t, source)
+	id := webhook.NewID()
+
+	for i := range 2 {
+		if i > 0 {
+			time.Sleep(1100 * time.Millisecond) // the timestamp is in whole seconds
+			source.secret = secretOf(2)
+		}
+		code, _, err := p.Send(context.Background(), id, []byte(messageBody), 0)
+		require.NoError(t, err)
+		assert.Equal(t, http.StatusOK, code)
+	}
+
+	got := r.requests()
+	require.Len(t, got, 2)
+	for i, req := range got {
+		assert.Equal(t, http.MethodPost, req.method)
+		assert.Equal(t, "application/json", req.header.Get("Content-Type"))
+		assert.Equal(t, messageBody, string(req.body))
+		assert.Equal(t, id, req.header.Get("webhook-id"))
+		assert.NoError(t, webhook.Verify(req.header, req.body, time.Now(), secretOf(byte(i+1))), "attempt %d", i+1)
+	}
+	assert.NotEqual(t, got[0].header.Get("webhook-timestamp"), got[1].header.Get("webhook-timestamp"))
+}
+
+// Send returns the answer with its status, whatever the status is, and
+// follows no redirect.
+func TestPosterSendReturnsTheAnswer(t *testing.T) {
+	for _, code := range []int{200, 202, 307, 400, 429, 503} {
+		r := newReceiver(t, func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Location", "/elsewhere")
+			w.WriteHeader(code)
+			_, _ = io.WriteString(w, `{"action":"continue"}`)
+		})
+		got, answer, err := r.poster(t, oneSecret()).Send(context.Background(), webhook.NewID(), []byte(messageBody), 0)
+		require.NoError(t, err, code)
+		assert.Equal(t, code, got)
+		assert.Equal(t, `{"action":"continue"}`, string(answer), code)
+		assert.Len(t, r.requests(), 1, "one attempt")
+	}
+}
+
+// An answer as long as the limit is returned. One byte more is an error, which
+// keeps the status and holds nothing of the answer.
+func TestPosterSendLimitsTheAnswer(t *testing.T) {
+	const limit = 20
+	size := limit
+	r := newReceiver(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusAccepted)
+		_, _ = io.WriteString(w, strings.Repeat("a", size))
+	})
+	p := r.poster(t, oneSecret())
+
+	code, answer, err := p.Send(context.Background(), webhook.NewID(), []byte(messageBody), limit)
+	require.NoError(t, err)
+	assert.Equal(t, http.StatusAccepted, code)
+	assert.Len(t, answer, limit)
+
+	size = limit + 1
+	code, answer, err = p.Send(context.Background(), webhook.NewID(), []byte(messageBody), limit)
+	assert.ErrorIs(t, err, outbound.ErrTooLarge)
+	assert.Equal(t, http.StatusAccepted, code, "the receiver did answer")
+	assert.Nil(t, answer)
+	assert.EqualError(t, err, "webhook.Poster: POST "+r.srv.URL+"/mail: "+outbound.ErrTooLarge.Error())
+}
+
+// Send refuses an id that Verify would refuse, before it loads the secret. The
+// error isn't a rejection: errs.IsRejection would make a failed call look like
+// the receiver's decision.
+func TestPosterSendRefusesAnUnusableID(t *testing.T) {
+	r := newReceiver(t, status(http.StatusOK))
+	source := &changingSource{secret: secretOf(1)}
+	for _, id := range []string{"", ".", "msg_a.b"} {
+		code, answer, err := r.poster(t, source).Send(context.Background(), id, []byte(messageBody), 0)
+		assert.ErrorContains(t, err, "the message id is empty or holds a dot", id)
+		assert.False(t, errs.IsRejection(err))
+		assert.Zero(t, code)
+		assert.Nil(t, answer)
+	}
+	assert.Zero(t, source.loads)
+	assert.Empty(t, r.requests())
+}
+
+// Without an answer, or without a usable secret, the status is 0, and the
+// error holds neither the query nor the body.
+func TestPosterSendWithoutAnAnswer(t *testing.T) {
+	r := newReceiver(t, status(http.StatusOK))
+	r.srv.Close()
+	code, answer, err := r.poster(t, oneSecret()).Send(context.Background(), webhook.NewID(), []byte(messageBody), 0)
+	assert.ErrorContains(t, err, "webhook.Poster: POST "+r.srv.URL+"/mail: ")
+	assert.NotContains(t, err.Error(), "in-query")
+	assert.NotContains(t, err.Error(), "t0ken")
+	assert.Zero(t, code)
+	assert.Nil(t, answer)
+
+	code, _, err = r.poster(t, secrets(1, map[int]string{1: "pasted-s3cret"})).Send(context.Background(), webhook.NewID(), []byte(messageBody), 0)
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	assert.NotContains(t, err.Error(), "s3cret")
+	assert.Zero(t, code)
+}

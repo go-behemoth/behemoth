@@ -3,6 +3,7 @@ package webhook
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -76,32 +77,58 @@ func (p *Poster) CheckSecret(ctx context.Context) error {
 // holds, the current one first. A receiver that knows any of them accepts the
 // request, so the two sides can change to a new version at different times.
 //
-// Post doesn't retry. Not built: a way to send a message again under its
-// first id, which a retry would need.
+// Post doesn't retry. A program that sends a message again uses Send, which
+// takes the message's id.
 func (p *Poster) Post(ctx context.Context, body []byte) error {
-	keys, err := p.keys(ctx)
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url, bytes.NewReader(body))
-	if err != nil {
-		return fmt.Errorf("webhook.Poster: %w", err)
-	}
-	id, now := NewID(), time.Now()
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set(HeaderID, id)
-	req.Header.Set(HeaderTimestamp, strconv.FormatInt(now.Unix(), 10))
-	req.Header.Set(HeaderSignature, Sign(id, now, body, keys...))
-
-	status, _, err := outbound.Do(p.client, req, 0)
+	status, _, err := p.Send(ctx, NewID(), body, 0)
 	switch {
 	case status/100 == 2:
 		// Delivered, even when the rest of the answer can't be read.
 		return nil
 	case err != nil:
-		return fmt.Errorf("webhook.Poster: %w", err)
+		return err
 	}
 	return fmt.Errorf("webhook.Poster: POST %s answered %d", p.name, status)
+}
+
+// Send makes one attempt to deliver the message named id, and returns the
+// status and the body of the receiver's answer. body is the message as JSON.
+// Pass the same id at every attempt to deliver one message, so that the
+// receiver can drop a repeated one. NewID makes the id of a new message. An
+// empty id, or one with a dot, is an error, since Verify refuses it.
+//
+// An answer with any status is returned without an error, a redirect
+// included, and the caller decides what the status means. Send reads up to
+// limit bytes of the answer's body, and zero means outbound.DefaultMaxBody.
+// When the body is longer, the error is outbound.ErrTooLarge. When the answer
+// arrived and its body couldn't be read, Send returns the status with the
+// error. Without an answer, the status is 0.
+//
+// Send signs like Post, with the time of the attempt. No error holds any part
+// of body, of the answer or of the secret.
+func (p *Poster) Send(ctx context.Context, id string, body []byte, limit int64) (status int, answer []byte, err error) {
+	if !validID(id) {
+		return 0, nil, errors.New("webhook.Poster: the message id is empty or holds a dot")
+	}
+	keys, err := p.keys(ctx)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.url, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, fmt.Errorf("webhook.Poster: %w", err)
+	}
+	now := time.Now()
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set(HeaderID, id)
+	req.Header.Set(HeaderTimestamp, strconv.FormatInt(now.Unix(), 10))
+	req.Header.Set(HeaderSignature, Sign(id, now, body, keys...))
+
+	status, answer, err = outbound.Do(p.client, req, limit)
+	if err != nil {
+		return status, nil, fmt.Errorf("webhook.Poster: %w", err)
+	}
+	return status, answer, nil
 }
 
 // keys loads the secret and returns the key of each version, the current one
