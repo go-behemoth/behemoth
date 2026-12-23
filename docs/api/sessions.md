@@ -51,8 +51,8 @@ With a key-value storage in `BootConfig.KV`, the session manager keeps a copy of
 
 Two requests can write copies of one session at nearly the same time. One of them may be a request that read the session just before another request revoked it. Its copy is older, and must not replace the revoked one. Behemoth orders the copies by the session's `version` column, which every update of the session raises by one:
 
-- **A storage that implements `core.VersionedCache` keeps the latest copy.** It writes a copy only when the copy's version is later than the one it holds, whatever order the copies arrive in. A revoked session stays revoked in the cache until it would have expired. A session that is not revoked stays in the cache for `VersionedCacheTTL` at most. After that, the next request reads it from the database and caches it again. The Redis adapter implements `core.VersionedCache`.
-- **A storage that implements only `behemoth.KeyValueStorage` keeps the last copy written.** The session manager then keeps each copy for `UnversionedCacheTTL` at most. A revoke that races a request's cache write can leave the session valid from the cache for that long.
+- A storage that implements `core.VersionedCache` keeps the latest copy. It writes a copy only when the copy's version is later than the one it holds, whatever order the copies arrive in. A revoked session stays revoked in the cache until it would have expired. A session that is not revoked stays in the cache for `VersionedCacheTTL` at most. After that, the next request reads it from the database and caches it again. The Redis adapter implements `core.VersionedCache`.
+- A storage that implements only `behemoth.KeyValueStorage` keeps the last copy written. The session manager then keeps each copy for `UnversionedCacheTTL` at most. A revoke that races a request's cache write can leave the session valid from the cache for that long.
 
 If you bring your own key-value storage, implement `core.VersionedCache` on it. `SetIfNewer` must compare the versions and write the value as one atomic step, as the Redis adapter does with a Lua script. A comparison followed by a separate write leaves the race open.
 
@@ -64,8 +64,8 @@ When the key-value storage fails, the session manager uses the database. A reque
 
 A revoke updates the row first. It then writes the revoked copy to the cache, or deletes the copy with a storage that has no versions. When that write fails, the cache can still hold the active copy. A replica that reads the copy accepts the token until the copy expires. `CacheFailureMode` says what the revoke does then:
 
-- **`core.FailClosed`**, the default, returns an unavailable error with the code `server_busy`. A route answers `503` with `{"error": "the server is busy, please try again later", "code": "server_busy"}` and a `Retry-After` header of one second. By then the row is revoked, and the `auth.session.afterRevoke` point has fired.
-- **`core.FailOpen`** logs a warning and succeeds. The active copy can keep the session valid for `VersionedCacheTTL`, or for `UnversionedCacheTTL` with a storage that has no versions.
+- `core.FailClosed`, the default, returns an unavailable error with the code `server_busy`. A route answers `503` with `{"error": "the server is busy, please try again later", "code": "server_busy"}` and a `Retry-After` header of one second. By then the row is revoked, and the `auth.session.afterRevoke` point has fired.
+- `core.FailOpen` logs a warning and succeeds. The active copy can keep the session valid for `VersionedCacheTTL`, or for `UnversionedCacheTTL` with a storage that has no versions.
 
 A failure of the database is an error in both modes.
 
@@ -92,9 +92,9 @@ The delivery names where the token travels in both directions: how a sign-in han
 | `httpapi.DeliveryBody` | the JSON body, under `token` | `Authorization: Bearer <token>` |
 | `httpapi.DeliveryBoth` | the cookie and `Set-Auth-Token` | either |
 
-**Cookie.** The browser stores the token and sends it by itself. By default the cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, with the path `/` and no `Domain`, and expires with the session. See [Cookie attributes](#cookie-attributes) to change the domain, `SameSite`, or `Secure`. When [rolling expiration](#rolling-expiration) extends the session, the cookie is set again with the new date. Scripts on the page can't read it, and can't delete it either: the sign-out response removes it. See [Sign out](#sign-out). This is the choice for a browser application served from the same site as the API. Behemoth checks where each state-changing request comes from under this delivery. See [Cross-site requests](#cross-site-requests).
+With the cookie delivery, the browser stores the token and sends it by itself. By default the cookie is `HttpOnly`, `Secure`, `SameSite=Lax`, with the path `/` and no `Domain`, and expires with the session. See [Cookie attributes](#cookie-attributes) to change the domain, `SameSite`, or `Secure`. When [rolling expiration](#rolling-expiration) extends the session, the cookie is set again with the new date. Scripts on the page can't read it, and can't delete it either: the sign-out response removes it. See [Sign out](#sign-out). This is the choice for a browser application served from the same site as the API. Behemoth checks where each state-changing request comes from under this delivery. See [Cross-site requests](#cross-site-requests).
 
-**Header.** The client reads the token from `Set-Auth-Token`, keeps it, and sends it as a bearer token. This suits mobile apps, command-line tools, and other servers.
+With the header delivery, the client reads the token from `Set-Auth-Token`, keeps it, and sends it as a bearer token. This suits mobile apps, command-line tools, and other servers.
 
 ```bash
 curl -i -X POST localhost:8080/api/auth/sign-in/email -H 'Content-Type: application/json' \
@@ -108,13 +108,13 @@ curl -X POST localhost:8080/api/auth/sign-out -H 'Authorization: Bearer r8_x6fau
 
 A browser script on another origin can read a response header only when your CORS configuration exposes it. With the header delivery and a browser client, add `Set-Auth-Token` to `Access-Control-Expose-Headers`. Without it the sign-in succeeds and the script sees no token.
 
-**Body.** The token is a field of the sign-in response's JSON. The client sends it back the same way as with the header delivery, as a bearer token. Only the way the sign-in hands it over differs. Choose it when reading a response header is awkward for your client, for example a cross-origin browser script.
+With the body delivery, the token is a field of the sign-in response's JSON. The client sends it back the same way as with the header delivery, as a bearer token. Only the way the sign-in hands it over differs. Choose it when reading a response header is awkward for your client, for example a cross-origin browser script.
 
 ```json
 {"user": {"id": "8b41...", "email": "ada@example.com"}, "token": "r8_x6fau4053kWPOukmnuUFxoY8iz..."}
 ```
 
-**Both.** A sign-in sets the cookie and the header, and a request may carry either. It is for an application with browser and non-browser clients, or one moving from one to the other.
+With `httpapi.DeliveryBoth`, a sign-in sets the cookie and the header, and a request may carry either. It is for an application with browser and non-browser clients, or one moving from one to the other.
 
 There is no combination with the body. A token is never read from a request's body.
 
@@ -206,9 +206,9 @@ Session: core.SessionConfig{
 },
 ```
 
-A session is "used" by any request to one of Behemoth's routes that carries its token: the router authenticates every request before the route runs, and that is where the extension happens. A request that carries no token extends nothing.
+A session is "used" by any request to one of Behemoth's routes that carries its token: the router authenticates every request before the route runs, and extends the session then. A request that carries no token extends nothing.
 
-Only the request that crosses the threshold writes to the database. The others cost nothing extra: with a session cache (`BootConfig.KV`), a request whose session is not due is checked without a database query.
+Only the request that crosses the threshold writes to the database. The other requests add no write: with a session cache (`BootConfig.KV`), a request whose session is not due is checked without a database query.
 
 What the client sees depends on the delivery:
 
@@ -229,7 +229,7 @@ curl -i localhost:8080/api/auth/me --cookie 'session_token=r8_x6fau4053kWPOukmnu
 
 The extension behaves as follows:
 
-- **The response that sets the cookie is marked `Cache-Control: no-store`**, also when your handler set another value. It carries the session token, and a cache that stored it could hand the token to someone else. This affects one response per extension, not every response of the route.
+- The response that sets the cookie is marked `Cache-Control: no-store`, also when your handler set another value. It carries the session token, and a cache that stored it could hand the token to someone else. This affects one response per extension, not every response of the route.
 - The token does not change. Only the cookie's date does.
 - `FreshAge` is not affected. An extended session is no fresher than before. See [Fresh sessions](#fresh-sessions).
 
@@ -458,7 +458,7 @@ if err != nil {
 return httpapi.WriteSignIn(rctx, result, nil) // the body above, and the token by the configured delivery
 ```
 
-`WriteSignIn` is what makes the token arrive. If you write the response yourself, call `rctx.TokenCarrier.Write(rctx, rawToken, session.ExpiresAt)`. It sets the cookie or the header. It returns `true` when the delivery is the body, and then putting the token in your JSON is up to you.
+`WriteSignIn` delivers the token. If you write the response yourself, call `rctx.TokenCarrier.Write(rctx, rawToken, session.ExpiresAt)`. It sets the cookie or the header. It returns `true` when the delivery is the body, and then putting the token in your JSON is up to you.
 
 A flow called from code, such as `emailpassword.Plugin.SignIn`, returns the raw token in its result and delivers nothing. The caller decides what to do with it.
 

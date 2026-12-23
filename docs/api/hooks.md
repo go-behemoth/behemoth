@@ -16,7 +16,7 @@ This page covers the whole hook system: the two tiers of hooks, the three phases
 
 ## The two tiers
 
-The tier decides what a handler may safely do, so pick the point by the tier first.
+The tier decides what a handler may safely do, so choose the tier first, then the point.
 
 | | Tier 1: data hooks | Tier 2: flow hooks |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ The tier decides what a handler may safely do, so pick the point by the tier fir
 | After-handler error | fails the write and rolls it back | is logged; the operation still succeeds |
 | Use it for | data that belongs with the row: extra columns, rows in other tables | everything else: emails, webhooks, calls to other systems |
 
-A short way to choose: if a rollback of the database transaction would undo everything your handler did, it fits Tier 1. If not, it belongs in Tier 2.
+As a rule, if a rollback of the database transaction would undo everything your handler did, it fits Tier 1. If not, it belongs in Tier 2.
 
 Tier 1 also has after-commit points (`data.user.created`), which fire for every committed write and behave like Tier 2 after handlers. See [After-commit data points](#after-commit-data-points).
 
@@ -231,7 +231,7 @@ type HookOptions struct {
 }
 ```
 
-1. **Priority first.** Lower values run earlier.
+1. Priority comes first. Lower values run earlier.
 
    | Constant | Value | Meant for |
    | --- | --- | --- |
@@ -241,8 +241,8 @@ type HookOptions struct {
    | `PriorityLow` | 50 | |
    | `PriorityLowest` | 100 | observers that should see the final state: logging, analytics |
 
-2. **Then `Before` and `After`**, among handlers of the same priority. They name owners, not functions: `After: []string{"geoip"}` means "after the `geoip` plugin's handler on this point", and the application's name (`"app"` by default) names the application's handler.
-3. **Then boot order**, for handlers with no constraint between them. Plugins boot in dependency order and the application comes last, so its handlers run after the plugins' unless a priority or constraint says otherwise.
+2. `Before` and `After` come next, among handlers of the same priority. They name owners, not functions: `After: []string{"geoip"}` means "after the `geoip` plugin's handler on this point", and the application's name (`"app"` by default) names the application's handler.
+3. Boot order comes last, for handlers with no constraint between them. Plugins boot in dependency order and the application comes last, so its handlers run after the plugins' unless a priority or constraint says otherwise.
 
 Rules to know:
 
@@ -298,13 +298,13 @@ func (p *ProfilePlugin) createProfile(hctx *core.HookContext, result any) error 
 }
 ```
 
-In both cases, return the error. It is what rolls the user back when your row can't be written.
+In both cases, return the error, so that the user is rolled back when your row can't be written.
 
 `hctx.Tx.DB()` is a `behemoth.Database`, the same interface as `hctx.Auth.DB`, bound to the open transaction. It has the full adapter API: `Create`, `FindOne`, `FindMany`, `UpdateOne`, `DeleteOne`, and `Count`.
 
 ### Rules for the adapter
 
-**By convention, Behemoth's tables go through the store.** Nothing enforces it, so consider what the adapter skips. The adapter writes the row and nothing else. The store's methods add all of this, and the adapter skips it:
+By convention, Behemoth's tables go through the store. Nothing enforces it. The adapter writes the row and nothing else, so it skips everything the store's methods add:
 
 | Skipped | What goes wrong |
 | --- | --- |
@@ -319,15 +319,15 @@ Reading Behemoth's tables through the adapter is supported. A dashboard that lis
 
 [Write Behemoth's tables from a plugin](core-tables.md) lists every skipped step per table, including what the session and token managers add.
 
-**Pass `hctx.Ctx` to every call.** On MongoDB the transaction travels in the context, not in the adapter: a call made with another context is written outside the transaction and stays after a rollback. On the SQL adapters it is the adapter that carries the transaction. Using `hctx.Tx.DB()` together with `hctx.Ctx` is correct on every database.
+Pass `hctx.Ctx` to every call. On MongoDB the transaction travels in the context, not in the adapter: a call made with another context is written outside the transaction and stays after a rollback. On the SQL adapters, the adapter carries the transaction. Using `hctx.Tx.DB()` together with `hctx.Ctx` is correct on every database.
 
-**Don't keep the adapter.** It is valid until your handler returns. After that its transaction is committed or rolled back. Later calls on it fail on the SQL adapters and run outside any transaction on MongoDB. Don't store it on the plugin, and don't use it from a goroutine that outlives the handler.
+Don't keep the adapter. It is valid until your handler returns. After that its transaction is committed or rolled back. Later calls on it fail on the SQL adapters and run outside any transaction on MongoDB. Don't store it on the plugin, and don't use it from a goroutine that outlives the handler.
 
-**`Transaction` on it joins the open transaction.** You may call `hctx.Tx.DB().Transaction(...)`, for example from a helper that also runs outside hooks. Inside a hook it starts nothing new: your function runs in the transaction that is already open, and nothing is committed until the outer write commits. If your function returns an error, return that error from the handler too. Catching it and carrying on has different results per adapter: on the plain SQL adapters and MongoDB the inner writes stay in the transaction, while GORM and bun undo them through a savepoint.
+`Transaction` on it joins the open transaction. You may call `hctx.Tx.DB().Transaction(...)`, for example from a helper that also runs outside hooks. Inside a hook it starts nothing new: your function runs in the transaction that is already open, and nothing is committed until the outer write commits. If your function returns an error, return that error from the handler too. Catching it and carrying on has different results per adapter: on the plain SQL adapters and MongoDB the inner writes stay in the transaction, while GORM and bun undo them through a savepoint.
 
-**On Postgres, a failed statement ends the transaction.** After any statement fails, Postgres rejects every later statement in the same transaction. A handler can't try an insert, catch a duplicate-key error, and continue: the user's write is lost as well. Check first with a `FindOne`, or let the error fail the write.
+On Postgres, a failed statement ends the transaction. After any statement fails, Postgres rejects every later statement in the same transaction. A handler can't try an insert, catch a duplicate-key error, and continue: the user's write is lost as well. Check first with a `FindOne`, or let the error fail the write.
 
-**Writing outside the transaction is a choice you can make.** `hctx.Auth.DB` and `hctx.Auth.Store` use a different connection. What you write through them stays when the transaction rolls back, which is what a record of a rejected attempt needs. From inside a data hook they have limits:
+You can also write outside the transaction. `hctx.Auth.DB` and `hctx.Auth.Store` use a different connection. What you write through them stays when the transaction rolls back, so use them to record a rejected attempt. From inside a data hook they have limits:
 
 - They can't see the row being written, so a foreign key from your row to the new user fails.
 - On SQLite they can block on the lock the transaction holds.
@@ -338,12 +338,12 @@ An after handler runs before commit. The row it receives can be rolled back afte
 
 A data hook should only do work that the rollback undoes. A rollback does not undo:
 
-- **Key-value writes.** Anything written to `KeyValueStorage`, such as Redis, stays.
-- **Writes through `hctx.Auth.Store` or `hctx.Auth.DB`.**
-- **Adapter calls made with a context other than `hctx.Ctx`**, on MongoDB.
-- **Outside side effects.** Emails, webhooks, and calls to other systems can't be recalled.
-- **Rate-limit counters.** A rate limit attached to a before point counts the attempt even when the write is rolled back.
-- **In-memory state.** `hctx.Values`, and the model the caller passed in, keep what was set on them.
+- Key-value writes: anything written to `KeyValueStorage`, such as Redis, stays.
+- Writes through `hctx.Auth.Store` or `hctx.Auth.DB`.
+- Adapter calls made with a context other than `hctx.Ctx`, on MongoDB.
+- Outside side effects: emails, webhooks, and calls to other systems can't be recalled.
+- Rate-limit counters: a rate limit attached to a before point counts the attempt even when the write is rolled back.
+- In-memory state: `hctx.Values`, and the model the caller passed in, keep what was set on them.
 
 ### After-commit data points
 
@@ -364,12 +364,12 @@ reg.OnAfter(hooks.HookUserCreated, func(hctx *core.HookContext, result any) erro
 }, nil)
 ```
 
-- **They wait for the outermost transaction.** Sign-up creates the user and its credential account in one transaction. `data.user.created` fires after both are committed, and not at all if the account insert fails.
-- **They run before the write returns to its caller**, in the same goroutine, in the order the writes happened. A slow handler delays the response. Start a goroutine or queue a job for slow work.
-- **A handler can't fail or undo the write.** Its error and its panic are logged.
-- **Delivery is best effort.** The notifications are held in memory until the commit. If the process stops between the commit and the handler, the handler never runs for that row. Most uses (a welcome email, a counter, a cache entry) can accept that.
-- **For work that must not be lost, write an outbox row.** In `data.user.afterCreate`, insert a row describing the work into a table of your own through `hctx.Tx.DB()`. It commits with the user or not at all. A worker of yours reads the table, does the work, and marks the row done. Make the work safe to repeat, because a worker that stops halfway does it again.
-- **Your own after-commit work.** Inside a data hook or a `Store.Transaction`, `tx.AfterCommit(ctx, fn)` queues `fn` the same way, with the same best-effort limit. `fn` runs before `Transaction` returns. If it panics, the panic is logged and the remaining callbacks still run. `Transaction` returns nil because the write is committed.
+- They wait for the outermost transaction. Sign-up creates the user and its credential account in one transaction. `data.user.created` fires after both are committed, and not at all if the account insert fails.
+- They run before the write returns to its caller, in the same goroutine, in the order the writes happened. A slow handler delays the response. Start a goroutine or queue a job for slow work.
+- A handler can't fail or undo the write. Its error and its panic are logged.
+- Delivery is best effort. The notifications are held in memory until the commit. If the process stops between the commit and the handler, the handler never runs for that row. Most uses (a welcome email, a counter, a cache entry) can accept that.
+- For work that must not be lost, write an outbox row. In `data.user.afterCreate`, insert a row describing the work into a table of your own through `hctx.Tx.DB()`. It commits with the user or not at all. A worker of yours reads the table, does the work, and marks the row done. Make the work safe to repeat, because a worker that stops halfway does it again.
+- To queue after-commit work of your own, call `tx.AfterCommit(ctx, fn)` inside a data hook or a `Store.Transaction`. It queues `fn` the same way, with the same best-effort limit. `fn` runs before `Transaction` returns. If it panics, the panic is logged and the remaining callbacks still run. `Transaction` returns nil because the write is committed.
 
 ### Delete a user
 
@@ -387,9 +387,9 @@ reg.OnAfter(hooks.HookUserCreated, func(hctx *core.HookContext, result any) erro
 | 8 | `auth.session.afterRevoke` fires for each session that was live, with reason `user_deleted` | react. Errors are logged. |
 | 9 | `data.user.deleted` fires | react. Errors are logged. |
 
-- **The result does not depend on foreign keys.** The store deletes the rows itself. It works the same on MongoDB, which has no foreign keys, and on SQLite, which ignores them unless the connection turns them on.
-- **Cached sessions are removed.** With a key-value storage configured, a session is served from the cache without a read of the database. The delete clears the user's entries, so the user's tokens stop working at once.
-- **Delete your own rows in `data.user.beforeDelete`.** A plugin with a table that references users removes its rows there, through `hctx.Tx`. They go in the same transaction, before the user row, so a foreign key of yours without a cascade does not block the delete.
+- The result does not depend on foreign keys. The store deletes the rows itself. It works the same on MongoDB, which has no foreign keys, and on SQLite, which ignores them unless the connection turns them on.
+- Cached sessions are removed. With a key-value storage configured, a session is served from the cache without a read of the database. The delete clears the user's entries, so the user's tokens stop working at once.
+- Delete your own rows in `data.user.beforeDelete`. A plugin with a table that references users removes its rows there, through `hctx.Tx`. They go in the same transaction, before the user row, so a foreign key of yours without a cascade does not block the delete.
 
 ```go
 reg.OnBefore(hooks.HookUserBeforeDelete, func(hctx *core.HookContext, row behemoth.M) (behemoth.M, error) {
@@ -401,24 +401,24 @@ reg.OnBefore(hooks.HookUserBeforeDelete, func(hctx *core.HookContext, row behemo
 }, nil)
 ```
 
-- **`auth.session.beforeRevoke` does not fire.** A session can't outlive its user, so there is nothing for it to refuse. The point that can stop a delete is `data.user.beforeDelete`.
-- **The session a handler gets in step 8 is not in the database.** It is the deleted row, marked revoked with the time and the reason. Sessions that were already revoked are not reported again.
-- **Steps 8 and 9 are best effort**, like the other after-commit points.
+- `auth.session.beforeRevoke` does not fire. A session can't outlive its user, so there is nothing for it to refuse. The point that can stop a delete is `data.user.beforeDelete`.
+- The session a handler gets in step 8 is not in the database. It is the deleted row, marked revoked with the time and the reason. Sessions that were already revoked are not reported again.
+- Steps 8 and 9 are best effort, like the other after-commit points.
 
 What it does not remove:
 
-- **Tokens kept in a key-value storage.** They can't be found by their subject, and expire on their own.
-- **Tokens issued to something other than the user's id**, for example an email address. The plugin that issues them deletes them in `data.user.beforeDelete`.
-- **Audit events.** They record what happened and keep the user's id.
-- **Sessions in which the user is the impersonator.**
+- Tokens kept in a key-value storage: they can't be found by their subject, and expire on their own.
+- Tokens issued to something other than the user's id, for example an email address: the plugin that issues them deletes them in `data.user.beforeDelete`.
+- Audit events: they record what happened and keep the user's id.
+- Sessions in which the user is the impersonator.
 
 ### Other things to know
 
-- **A handler can run more than once on MongoDB.** The MongoDB driver retries a transaction on a transient error, and the hooks are inside it. Writes through `hctx.Tx` and `hctx.Tx.DB()` are rolled back between attempts. Anything else the handler does is repeated.
-- **MongoDB needs a replica set.** A hooked write always opens a transaction, and a standalone MongoDB server has none. `Boot` returns a configuration error on a standalone server. A single-node replica set is enough: start `mongod` with `--replSet rs0` and run `rs.initiate()` once. A sharded cluster also works. [MongoDB](mongodb.md) lists what else it needs.
-- **A slow handler holds the transaction open.** It keeps its locks for as long as it runs. On SQLite that blocks every other writer.
-- **To react to a committed row, use the after-commit points.** See [After-commit data points](#after-commit-data-points).
-- **`afterCreate` and `afterUpdate` write their audit event in the same transaction.** See [Audit](#audit).
+- A handler can run more than once on MongoDB. The MongoDB driver retries a transaction on a transient error, and the hooks are inside it. Writes through `hctx.Tx` and `hctx.Tx.DB()` are rolled back between attempts. Anything else the handler does is repeated.
+- MongoDB needs a replica set. A hooked write always opens a transaction, and a standalone MongoDB server has none. `Boot` returns a configuration error on a standalone server. A single-node replica set is enough: start `mongod` with `--replSet rs0` and run `rs.initiate()` once. A sharded cluster also works. [MongoDB](mongodb.md) lists what else it needs.
+- A slow handler holds the transaction open. It keeps its locks for as long as it runs. On SQLite that blocks every other writer.
+- To react to a committed row, use the after-commit points. See [After-commit data points](#after-commit-data-points).
+- `afterCreate` and `afterUpdate` write their audit event in the same transaction. See [Audit](#audit).
 
 ## What each data point carries
 
@@ -438,11 +438,11 @@ Data points exist for the `users` table.
 
 Rules for rewriting the payload:
 
-- **Setting a column.** A before handler may set any column the table has, including columns contributed by other plugins. This is how a plugin fills its own column on create.
-- **Unknown columns.** A key that is not a column of the table is a validation error and stops the write. It is not silently ignored.
-- **Primary key.** `beforeUpdate` can't change the primary key, and the id is not in the payload.
-- **Email normalization.** On update, the store lowercases and trims an email after the handlers run, so a handler's value is normalized too. On create it normalizes before the handlers run, so an email set by a `beforeCreate` handler is stored as given.
-- **Timestamps.** On update, `updated_at` is set by the store after the handlers and can't be overridden.
+- Setting a column: a before handler may set any column the table has, including columns contributed by other plugins. This is how a plugin fills its own column on create.
+- Unknown columns: a key that is not a column of the table is a validation error and stops the write. It is not silently ignored.
+- Primary key: `beforeUpdate` can't change the primary key, and the id is not in the payload.
+- Email normalization: on update, the store lowercases and trims an email after the handlers run, so a handler's value is normalized too. On create it normalizes before the handlers run, so an email set by a `beforeCreate` handler is stored as given.
+- Timestamps: on update, `updated_at` is set by the store after the handlers and can't be overridden.
 
 ## Rate limits on hook points
 
@@ -487,10 +487,10 @@ func (p *Plugin) RouteRateLimitRules() []httpapi.RouteRateLimitRule {
 }
 ```
 
-- **`Path` is relative to `RouterConfig.BasePath`** and includes the plugin's `MountPath`. A segment `*` matches one segment, and a last segment `**` any number.
-- **Of the rules that match a route, the most specific applies**, where every hook rule of a point applies. A rule declared with `Disabled` exempts its paths from a broader rule.
-- **`KeyFunc` gets the request and the client's address**, resolved with `RouterConfig.TrustedProxies`.
-- **The rule holds for the route only.** An operation with a before point gets a hook rule instead.
+- `Path` is relative to `RouterConfig.BasePath` and includes the plugin's `MountPath`. A segment `*` matches one segment, and a last segment `**` any number.
+- Of the rules that match a route, the most specific applies, where every hook rule of a point applies. A rule declared with `Disabled` exempts its paths from a broader rule.
+- `KeyFunc` gets the request and the client's address, resolved with `RouterConfig.TrustedProxies`.
+- The rule holds for the route only. An operation with a before point gets a hook rule instead.
 
 ### What a rule can key on
 
@@ -547,13 +547,13 @@ KeyFunc: func(hctx *core.HookContext) (string, bool) {
 
 Published entries follow these rules:
 
-- **The entry is the value the caller sent.** A before handler that rewrites the payload's email does not change it, so the attempt stays on the count of the email that was typed.
-- **An operation inside another one also sees the outer entries.** A session created by a sign-in has the sign-in's email next to its own user id. A session created by a direct call to `SessionManager.Create` has no email.
-- **The client address is the caller's.** A transport puts it on the context when it authenticates the call: over HTTP, the address resolved with `RouterConfig.TrustedProxies`. A call from a CLI or a job has none. Key on a published entry when the limit has to hold there too.
-- **An entry without a value is not published.** A sign-in without an email has no `HookValueEmail`, and a token without a subject has no `HookValueTokenSubject`. A rule built with `KeyByValues` does not apply to those calls.
-- **A key returned with `true` is counted as it is.** `return "", true` is one count shared by every caller, which is how to write a limit on the operation as a whole. Return `false` when there is nothing to count per.
-- **A skipped rule is counted in the metrics**, as `behemoth.ratelimit.checks` with `result="skipped"`. A rule that is skipped on every call is attached to a point that does not publish what it reads.
-- **A limit per account lets anyone use up an account's attempts** and keep its owner out for the window. The built-in sign-in limit is per client address for that reason. Weigh the two before keying on the email.
+- The entry is the value the caller sent. A before handler that rewrites the payload's email does not change it, so the attempt stays on the count of the email that was typed.
+- An operation inside another one also sees the outer entries. A session created by a sign-in has the sign-in's email next to its own user id. A session created by a direct call to `SessionManager.Create` has no email.
+- The client address is the caller's. A transport puts it on the context when it authenticates the call: over HTTP, the address resolved with `RouterConfig.TrustedProxies`. A call from a CLI or a job has none. Key on a published entry when the limit has to hold there too.
+- An entry without a value is not published. A sign-in without an email has no `HookValueEmail`, and a token without a subject has no `HookValueTokenSubject`. A rule built with `KeyByValues` does not apply to those calls.
+- A key returned with `true` is counted as it is. `return "", true` is one count shared by every caller, which is how to write a limit on the operation as a whole. Return `false` when there is nothing to count per.
+- A skipped rule is counted in the metrics, as `behemoth.ratelimit.checks` with `result="skipped"`. A rule that is skipped on every call is attached to a point that does not publish what it reads.
+- A limit per account lets anyone use up an account's attempts and keep its owner out for the window. The built-in sign-in limit is per client address for that reason. Weigh the two before keying on the email.
 
 ### Change a rule by its name
 
@@ -571,9 +571,9 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-- **The key, the point, and the algorithm stay.** Only the limit changes.
-- **`Boot` fails on a name no rule has**, and on a limit that is set without a positive `Max` and `Window`. A misspelled name is found at startup.
-- **A disabled route rule leaves its routes without a limit.** `Boot` logs a warning that names every rule you turned off.
+- The key, the point, and the algorithm stay. Only the limit changes.
+- `Boot` fails on a name no rule has, and on a limit that is set without a positive `Max` and `Window`. A misspelled name is found at startup.
+- A disabled route rule leaves its routes without a limit. `Boot` logs a warning that names every rule you turned off.
 
 Behemoth's own rules are `engine.RuleSignInAddress` and `engine.RuleSignUpAddress`, 10 attempts a minute per client address and method, and `engine.RuleSessionTokenAddress`, 30 a minute per client address. Each plugin's page lists its rules.
 
@@ -581,8 +581,8 @@ Behemoth's own rules are `engine.RuleSignInAddress` and `engine.RuleSignUpAddres
 
 A rule counts attempts in the key-value storage of `BootConfig.KV` when it can count atomically, as the Redis adapter does, and otherwise in the `rate_limits` table. When that storage fails to count an attempt, or takes longer than the rule's timeout, the rule's failure mode decides what happens to the request:
 
-- **`core.FailClosed`** is the default. Behemoth refuses the request with `503` and `{"error": "the server is busy, please try again later", "code": "server_busy"}`, and a `Retry-After` header of one second. Called from code, a flow returns an `*errs.DomainError` of category `errs.CategoryUnavailable` with the code `errs.CodeServerBusy`. The refusal is not a rejection, so the flow's failed point does not fire: an outage is not recorded as failed sign-ins.
-- **`core.FailOpen`** lets the request through without a count. An outage of the storage turns the rule off while it lasts.
+- `core.FailClosed` is the default. Behemoth refuses the request with `503` and `{"error": "the server is busy, please try again later", "code": "server_busy"}`, and a `Retry-After` header of one second. Called from code, a flow returns an `*errs.DomainError` of category `errs.CategoryUnavailable` with the code `errs.CodeServerBusy`. The refusal is not a rejection, so the flow's failed point does not fire: an outage is not recorded as failed sign-ins.
+- `core.FailOpen` lets the request through without a count. An outage of the storage turns the rule off while it lasts.
 
 With either mode, behemoth logs a warning and counts the check in `behemoth.ratelimit.checks` as `result="error"` or `result="timeout"`.
 

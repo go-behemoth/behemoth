@@ -14,7 +14,7 @@ Sessions and tokens also have managers, which sit above the store: `ac.SessionMa
 - Your own tables: use the adapter. The store has no operations for them.
 - Behemoth's tables (`users`, `accounts`, `sessions`, `tokens`, `verification_codes`, `reserved_values`, `rate_limits`, `secret_versions`): use the store, and for sessions, tokens, and one-time codes the managers (`ac.Codes` for codes; see [SMS and one-time codes](sms.md)).
 
-Nothing enforces this. The adapter accepts any declared model, and a write to a core table through it succeeds. The adapter writes the row you give it and nothing else, so every step listed below becomes your job. The rest of this page lists those steps per table. If you write directly, do it knowing which ones you are taking over.
+Nothing enforces this. The adapter accepts any declared model, and a write to a core table through it succeeds. The adapter writes the row you give it and nothing else, so every step the store would take becomes your job. Before you write directly, check which of those steps you are taking over. The sections below list them per table.
 
 ## What a direct write skips, on every core table
 
@@ -39,7 +39,7 @@ Nothing enforces this. The adapter accepts any declared model, and a write to a 
 
 ### What a client sees of a user
 
-Every route that returns a user answers with the user's **public columns** and nothing else. Core's own eight columns are public. A column you add to `users` is private until you mark it public where you declare it:
+Every route that returns a user answers with the user's public columns and nothing else. Core's own eight columns are public. A column you add to `users` is private until you mark it public where you declare it:
 
 ```go
 var Plan = schema.Field[string]{Table: models.UserTable, Name: "plan"}
@@ -63,12 +63,12 @@ A sign-in then answers with:
 
 The flag follows these rules:
 
-- **Private is the default**, so a column reaches a client only because its plugin said so. Forgetting the flag hides a column and never exposes one.
-- **The flag is about responses only.** Your plugin, every hook handler, and the store see all the columns. Read yours with the field: `note, ok, err := RiskNote.Get(user)`.
-- **A public column sits next to core's**, under its column name. There is no nesting.
-- **Values have their declared type.** A boolean column is `true` or `false` in the JSON on every database, although SQLite stores it as `1` or `0`.
-- **It is not a database property.** Marking a column plans no migration.
-- **It is the same for every viewer.** The flag can't make a column visible to one client and hidden from another.
+- Private is the default, so a column reaches a client only because its plugin said so. Forgetting the flag hides a column and never exposes one.
+- The flag affects responses only. Your plugin, every hook handler, and the store see all the columns. Read yours with the field: `note, ok, err := RiskNote.Get(user)`.
+- A public column sits next to core's, under its column name. There is no nesting.
+- Values have their declared type. A boolean column is `true` or `false` in the JSON on every database, although SQLite stores it as `1` or `0`.
+- It is not a database property. Marking a column plans no migration.
+- It is the same for every viewer. The flag can't make a column visible to one client and hidden from another.
 
 In a route of your own, answer with the view and not with the model:
 
@@ -101,11 +101,11 @@ func (p *Plugin) Declare(ic *core.PluginInitContext) error {
 
 The answer follows these rules:
 
-- **It covers a race.** Check the value in your flow or in a `data.user.beforeCreate` handler, to answer with a message of your own, as the username plugin does. Two writes can both pass that check. The database then refuses the second, and the store answers it with the same code.
-- **The message is generic:** "handle is already taken". The code is what a client branches on.
-- **It is a conflict that holds the duplicate key.** `errs.IsCategory(err, errs.CategoryConflict)` and `errs.IsDuplicateKey(err)` are both true, and `errs.DuplicateKeyColumns(err)` names the column.
-- **It is for one column.** A unique index of several columns keeps the duplicate key error, with the table's code (`users_already_exists`).
-- **It is not a database property.** Setting `ConflictCode` plans no migration.
+- It covers a race. Check the value in your flow or in a `data.user.beforeCreate` handler, to answer with a message of your own, as the username plugin does. Two writes can both pass that check. The database then refuses the second, and the store answers it with the same code.
+- The message is generic: "handle is already taken". The code is what a client branches on.
+- It is a conflict that holds the duplicate key. `errs.IsCategory(err, errs.CategoryConflict)` and `errs.IsDuplicateKey(err)` are both true, and `errs.DuplicateKeyColumns(err)` names the column.
+- It is for one column. A unique index of several columns keeps the duplicate key error, with the table's code (`users_already_exists`).
+- It is not a database property. Setting `ConflictCode` plans no migration.
 
 ## Accounts
 
@@ -176,11 +176,11 @@ Use the store:
 
 A reservation behaves as follows:
 
-- **It refuses only where it is checked.** The store does not check reservations on every write. Call `CheckReservedValue` on `hctx.Tx` from your handlers on `data.user.beforeCreate` and `data.user.beforeUpdate`, for the column whose values you reserve. A reserved value then fails the write as a taken one does, and sign-up answers it as it answers a taken email.
-- **`column` is the column's canonical name**, and `value` is in the form the column stores.
-- **It goes with its user.** `Store.DeleteUser` removes the user's reservations.
-- **An expired reservation refuses nothing**, and its row stays until a purge removes it. See [Remove old rows](#remove-old-rows).
-- **The table is new in core.** Generate and apply a migration before you deploy a version that has it, whether or not you use the email change flow, because deleting a user clears the user's reservations from it.
+- It refuses only where it is checked. The store does not check reservations on every write. Call `CheckReservedValue` on `hctx.Tx` from your handlers on `data.user.beforeCreate` and `data.user.beforeUpdate`, for the column whose values you reserve. A reserved value then fails the write as a taken one does, and sign-up answers it as it answers a taken email.
+- `column` is the column's canonical name, and `value` is in the form the column stores.
+- It goes with its user. `Store.DeleteUser` removes the user's reservations.
+- An expired reservation refuses nothing, and its row stays until a purge removes it. See [Remove old rows](#remove-old-rows).
+- The table is new in core. Generate and apply a migration before you deploy a version that has it, whether or not you use the email change flow, because deleting a user clears the user's reservations from it.
 
 ## Secret versions
 
@@ -217,11 +217,11 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 
 The timer behaves as follows:
 
-- **Every replica runs its own.** That is safe, and you don't have to choose one replica for it.
-- **The first purge comes in the second half of the first interval,** at a random time, so that replicas you start together rarely purge at the same moment. A process that runs for less than half an interval never purges. Choose an interval that is shorter than the time between your deployments.
-- **A purge that fails is logged at Warn,** as `purge of old rows failed; trying again at the next interval`, and the next one tries again.
-- **`Instance.Close` stops it.** It interrupts a purge that is running, and leaves the rest of its rows to the next one.
-- **`Boot` refuses a value that can't work**, with a configuration error: a negative duration, or a retention without `Interval`.
+- Every replica runs its own. That is safe, and you don't have to choose one replica for it.
+- The first purge comes in the second half of the first interval, at a random time, so that replicas you start together rarely purge at the same moment. A process that runs for less than half an interval never purges. Choose an interval that is shorter than the time between your deployments.
+- A purge that fails is logged at Warn, as `purge of old rows failed; trying again at the next interval`, and the next one tries again.
+- `Instance.Close` stops it. It interrupts a purge that is running, and leaves the rest of its rows to the next one.
+- `Boot` refuses a value that can't work, with a configuration error: a negative duration, or a retention without `Interval`.
 
 If your tables have grown for a long time, run `Store.Purge` once at a quiet time before you turn the timer on. The first purge removes all of their old rows, each table's in one statement.
 
@@ -253,12 +253,12 @@ Each run removes the following:
 
 `Purge` behaves as follows:
 
-- **A zero cutoff leaves its table alone.** Without `AuditEventsBefore`, no audit event is removed. The last three tables take no cutoff, because an expired row there already acts as a missing one, and every run purges them.
-- **A cutoff later than now is taken as now.** A session or token that can still be used is never removed, and neither is a token with no expiry that was neither used nor revoked, such as an API key.
-- **The cutoff sets how long a client can tell why its token stopped working.** While its row exists, a revoked session's token is refused with `session_revoked` and an expired one's with `session_expired`. Once the row is removed, the token is refused with `session_invalid`. Tokens are reported as expired, revoked, or already used until their rows go, and as not found after. A revoked session or token keeps its expiry and is removed when that expiry is before the cutoff.
-- **It is safe to run from several processes at once.** Each purge deletes rows and nothing else, so a second run finds nothing to remove. Run it in every replica, or once from a job, such as a Kubernetes CronJob. On MySQL and SQL Server, two purges at the same moment can deadlock. The database then undoes the delete of one, and that purge runs its delete again, up to three times. Don't call a purge inside `Store.Transaction`: a deadlock there ends the whole transaction, and the purge returns the error.
-- **A purge that fails does not stop the others.** The error joins the failures, and each one names its table.
-- **Rows kept in the key-value storage are not touched.** A token kind kept there, and rate-limit counters in Redis, expire in the storage.
+- A zero cutoff leaves its table alone. Without `AuditEventsBefore`, no audit event is removed. The last three tables take no cutoff, because an expired row there already acts as a missing one, and every run purges them.
+- A cutoff later than now is taken as now. A session or token that can still be used is never removed, and neither is a token with no expiry that was neither used nor revoked, such as an API key.
+- The cutoff sets how long a client can tell why its token stopped working. While its row exists, a revoked session's token is refused with `session_revoked` and an expired one's with `session_expired`. Once the row is removed, the token is refused with `session_invalid`. Tokens are reported as expired, revoked, or already used until their rows go, and as not found after. A revoked session or token keeps its expiry and is removed when that expiry is before the cutoff.
+- It is safe to run from several processes at once. Each purge deletes rows and nothing else, so a second run finds nothing to remove. Run it in every replica, or once from a job, such as a Kubernetes CronJob. On MySQL and SQL Server, two purges at the same moment can deadlock. The database then undoes the delete of one, and that purge runs its delete again, up to three times. Don't call a purge inside `Store.Transaction`: a deadlock there ends the whole transaction, and the purge returns the error.
+- A purge that fails does not stop the others. The error joins the failures, and each one names its table.
+- Rows kept in the key-value storage are not touched. A token kind kept there, and rate-limit counters in Redis, expire in the storage.
 
 Run it often enough that each run has few rows to remove, for example every hour. The first run on a table that has grown for a long time removes all of its old rows in one statement.
 
@@ -279,4 +279,4 @@ The same choices apply, with one addition: use `hctx.Tx` and `hctx.Tx.DB()`, not
 
 ## Choose between the store and a direct write
 
-Going through the store is the default because every step above is one that some other part of the system relies on. Write directly only when you know which steps matter for your case and handle them yourself. Examples are a migration script that backfills a column, an import that sets its own ids and timestamps, and a maintenance job that must not trigger other plugins' hooks. The steps that are hard to redo by hand are sealing account tokens and hashing session and token secrets. For those, use the store and the managers.
+Use the store by default, since other parts of the system rely on the steps above. Write directly only when you know which steps matter for your case and handle them yourself. Examples are a migration script that backfills a column, an import that sets its own ids and timestamps, and a maintenance job that must not trigger other plugins' hooks. The steps that are hard to redo by hand are sealing account tokens and hashing session and token secrets. For those, use the store and the managers.

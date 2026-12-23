@@ -75,10 +75,10 @@ In a configuration file, the plugin's section is `emailverification`, and `email
 
 Sending behaves as follows:
 
-- **Sending never holds the request up.** The link is handed to your mail sender in the background, so a sign-up returns without waiting for it. If the send fails, the failure is logged and the user asks for another link.
-- **Asking again is harmless.** A new link replaces the earlier one, and a request for an address that is verified already sends nothing.
-- **A failed automatic send does not undo the sign-up.** The user exists. The failure is logged, and the send route is how the user gets a link.
-- **A magic link verifies the address too.** Following a sign-in link sets `EmailVerified`, so a user who signs in that way needs no verification link.
+- Sending never holds the request up. The link is handed to your mail sender in the background, so a sign-up returns without waiting for it. If the send fails, the failure is logged and the user asks for another link.
+- Asking again is harmless. A new link replaces the earlier one, and a request for an address that is verified already sends nothing.
+- A failed automatic send does not undo the sign-up. The user exists. The failure is logged, and the send route is how the user gets a link.
+- A magic link verifies the address too. Following a sign-in link sets `EmailVerified`, so a user who signs in that way needs no verification link.
 
 ## Routes
 
@@ -89,7 +89,7 @@ The routes sit directly under the router's base path. Neither needs a session.
 | `POST /email/send-verification` | `email`, and optionally `redirect_url` and `metadata` (an object) | `200` with `{"status": "ok"}` |
 | `POST /email/verify` | `token` | `200` with `{"user": ..., "redirect_url": "..."}` |
 
-**The send route answers the same for every email.** An unknown address, one that is verified already, and one that is sent a link all get a `200` with the same body, so the response does not show which addresses are registered.
+The send route answers the same for every email. An unknown address, one that is verified already, and one that is sent a link all get a `200` with the same body, so the response does not show which addresses are registered.
 
 Verifying does not sign the user in. No session is created.
 
@@ -124,8 +124,8 @@ A user's address is how they sign in, and where sign-in links and future passwor
 | Step | Who | What happens |
 | --- | --- | --- |
 | 1 | user, signed in recently | posts the new address to `POST /email/change`. The account does not change. |
-| 2 | plugin | sends the **current** address a notice with a link that undoes the change |
-| 3 | plugin | sends the **new** address a link that confirms it |
+| 2 | plugin | sends the current address a notice with a link that undoes the change |
+| 3 | plugin | sends the new address a link that confirms it |
 | 4 | new address | opens the link; your page posts the token to `POST /email/change/confirm`. The account now has the new address, marked verified. |
 | at any time | old address | opens the notice's link; your page posts the token to `POST /email/change/revert`. The change is dropped or undone, and the user is signed out everywhere. |
 
@@ -175,15 +175,15 @@ The flow keeps an account's old address in the core `reserved_values` table whil
 
 The change flow behaves as follows:
 
-- **The change route answers the same when the new address is taken.** It returns the `200` of a request that went through, and sends nothing to that address, so a signed-in user can't use it to find out which addresses have an account. The response is also the same when the confirmation to a free address could not be issued or queued. The current address still gets its notice.
-- **A new request replaces the pending one.** The earlier confirmation link stops working.
-- **Confirming leaves the user's sessions alone.**
+- The change route answers the same when the new address is taken. It returns the `200` of a request that went through, and sends nothing to that address, so a signed-in user can't use it to find out which addresses have an account. The response is also the same when the confirmation to a free address could not be issued or queued. The current address still gets its notice.
+- A new request replaces the pending one. The earlier confirmation link stops working.
+- Confirming leaves the user's sessions alone.
 
 ### A recent sign-in is required
 
 `RequestChange`, the flow behind `POST /email/change`, requires the permission `emailverification.PermissionEmailChange` (`email:change`) with a fresh session: the session has to be valid and has to have signed in, or passed its second factor, within `SessionConfig.FreshAge` (15 minutes by default). A session that is older gets `401` with the code `session_not_fresh`. Your client asks the user to sign in again and retries. The flow checks it, so it holds however the flow is reached.
 
-This is what stops someone who got hold of a long-lived session, for example from a shared computer, from moving the account to their own address. Nothing refreshes a session in place, so signing in again is the only way to get a fresh one.
+This stops someone who got hold of a long-lived session, for example from a shared computer, from moving the account to their own address. Nothing refreshes a session in place, so signing in again is the only way to get a fresh one.
 
 You can put a fresh-session check on a route of your own ([Sessions](sessions.md#fresh-sessions) has more):
 
@@ -209,15 +209,15 @@ The link in the notice works from the moment the change is requested until `Reve
 - Every session of the user ends, because the change was requested from one of them.
 - Revert links from later requests stop working.
 
-The last point matters after several changes in sequence. Suppose the account goes from `a@` to `b@` to `c@`, and `a@` never asked for any of it. The link in `a@`'s mailbox puts `a@` back, whatever happened since, and then the link in `b@`'s mailbox no longer works. If `b@`'s link is used first, `a@`'s link still works afterwards. The older address takes precedence.
+The last rule matters when the address changes several times in a row. Suppose the account goes from `a@` to `b@` to `c@`, and `a@` never asked for any of it. The link in `a@`'s mailbox puts `a@` back, whatever happened since, and then the link in `b@`'s mailbox no longer works. If `b@`'s link is used first, `a@`'s link still works afterwards. The older address takes precedence.
 
 ### What to know about the revert link
 
-- **The old mailbox can still affect the account for `RevertTTL`.** That is the purpose: the owner can take the account back. It also means that a user who changed address because the old mailbox was compromised can have the change undone from that mailbox. Shorten `RevertTTL` if that is the likelier case for your users.
-- **The old address is kept for the account while the link works.** No other account can take it in that time. A sign-up with it, a change to it, and a write of it through the store are refused as for a taken address, with `409` and `email_taken`. The account itself can change back to it. The reservation ends when `RevertTTL` has passed, when the link puts the address back, when a revert by an older link stops the link, and when the user is deleted.
-- **A write that bypasses the reservation can still take the old address.** A write to the `users` table that does not go through the store is not checked. The revert can't put such an address back: it ends the sessions and answers `409` with `email_taken`. Handle that code by sending the user to your support channel.
-- **The request waits for the notice.** If your mail sender returns an error for it, the change does not start. The confirmation to the new address is sent in the background, like a verification link.
-- **A direct write still bypasses all of this.** `Store.UpdateUser` with a new `email` takes effect at once. Use `RequestChange` in your own code.
+- The old mailbox can still affect the account for `RevertTTL`. That is the purpose: the owner can take the account back. It also means that a user who changed address because the old mailbox was compromised can have the change undone from that mailbox. Shorten `RevertTTL` if that is the likelier case for your users.
+- The old address is kept for the account while the link works. No other account can take it in that time. A sign-up with it, a change to it, and a write of it through the store are refused as for a taken address, with `409` and `email_taken`. The account itself can change back to it. The reservation ends when `RevertTTL` has passed, when the link puts the address back, when a revert by an older link stops the link, and when the user is deleted.
+- A write that bypasses the reservation can still take the old address. A write to the `users` table that does not go through the store is not checked. The revert can't put such an address back: it ends the sessions and answers `409` with `email_taken`. Handle that code by sending the user to your support channel.
+- The request waits for the notice. If your mail sender returns an error for it, the change does not start. The confirmation to the new address is sent in the background, like a verification link.
+- A direct write still bypasses all of this. `Store.UpdateUser` with a new `email` takes effect at once. Use `RequestChange` in your own code.
 
 ### Call the change flow from code
 
@@ -248,9 +248,9 @@ user, err := verification.RevertChange(ctx, emailverification.RevertChangeReques
 
 A verification link has these properties:
 
-- **It works once**, and a new link replaces the old one.
-- **It is tied to the address it was sent to.** If the user's email changes before the link is used, the link is refused.
-- **It goes with the user.** `Store.DeleteUser` removes a user's links.
+- It works once, and a new link replaces the old one.
+- It is tied to the address it was sent to. If the user's email changes before the link is used, the link is refused.
+- It goes with the user. `Store.DeleteUser` removes a user's links.
 
 ## Call the flows from code
 
@@ -302,7 +302,7 @@ With the change flow on, it declares nine more, three per step:
 | `auth.emailChange.beforeConfirm`, `.afterConfirm`, `.confirmFailed` | before: payload `email`, veto only. After: the `*models.User` with its new address. Failed: codes `invalid_link`, `user_not_found`, `email_changed`, `email_taken`, `rejected_by_hook`. |
 | `auth.emailChange.beforeRevert`, `.afterRevert`, `.revertFailed` | before: payload `email` (the address to put back), veto only. After: the `*models.User`. Failed: codes `invalid_link`, `user_not_found`, `email_taken`, `rejected_by_hook`. |
 
-Their constants are `emailverification.HookChangeRequestBefore`, `HookChangeConfirmAfter` and so on. The after and failed points are audited, so the audit log shows who asked for a change, when it was applied, and whether it was undone. `auth.emailChange.afterRevert` is a signal worth alerting on: someone said a change to their account was not theirs.
+Their constants are `emailverification.HookChangeRequestBefore`, `HookChangeConfirmAfter` and so on. The after and failed points are audited, so the audit log shows who asked for a change, when it was applied, and whether it was undone. Alert on `auth.emailChange.afterRevert`: it means that someone said a change to their account was not theirs.
 
 The plugin also registers handlers of its own on `data.user.created`, `data.user.beforeUpdate`, and `data.user.updated`, with the change flow on `data.user.beforeCreate`, and with `RequireVerified` on `auth.signIn.credentialsVerified`. Use `emailverification.PluginName` in `HookOptions.Before`/`After` to order a handler around them.
 
@@ -324,6 +324,6 @@ The rule per email is attached to `auth.emailVerification.beforeSend`, so it cou
 
 The plugin has these limits:
 
-- **Verifying does not sign the user in.** It sets the flag and creates no session.
-- **A revert of a pending change does not stop a confirmation that is already running.** When the revert link is used before the change was confirmed, and the confirmation link is used at the same moment, the confirmation can still apply the change after the revert has answered. After a change was confirmed, a revert always wins over a confirmation or a newer revert that runs at the same moment.
-- **A session is not refreshed in place.** A user whose session is no longer fresh signs in again before changing their address.
+- Verifying does not sign the user in. It sets the flag and creates no session.
+- A revert of a pending change does not stop a confirmation that is already running. When the revert link is used before the change was confirmed, and the confirmation link is used at the same moment, the confirmation can still apply the change after the revert has answered. After a change was confirmed, a revert always wins over a confirmation or a newer revert that runs at the same moment.
+- A session is not refreshed in place. A user whose session is no longer fresh signs in again before changing their address.

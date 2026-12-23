@@ -16,7 +16,7 @@ A user signs up by email and adds a number while signed in. Sign-up with a numbe
 | 4 | signed-in client | posts the number and the code to `POST /phone-number/verify` |
 | 5 | plugin | writes the number to the user |
 
-The number is written at step 5 and not before, so a number on a user is always one that was confirmed. Changing a number is the same five steps with the new number.
+The number is written only at step 5, so a number on a user is always one that was confirmed. Changing a number is the same five steps with the new number.
 
 ## Setup
 
@@ -94,10 +94,10 @@ Body keys are snake case.
 | `POST /phone-number/request-password-reset` | `phone_number`, optionally `metadata` | `200` with `{"status": "ok"}`. Mounted with `PasswordReset`. |
 | `POST /phone-number/reset-password` | `phone_number`, `code`, `password` | `200` with `{"status": "password_reset"}`. No session token. Mounted with `PasswordReset`. |
 
-**`send-otp` and `verify` do one of two things, decided by the session token on the request:**
+The session token on the request decides which of two things `send-otp` and `verify` do:
 
-- **With a session**, they add the number to the caller. The code is tied to that user and that number.
-- **Without one**, they sign in the user who holds the number.
+- With a session, they add the number to the caller. The code is tied to that user and that number.
+- Without one, they sign in the user who holds the number.
 - A code sent for one purpose does not work for the other.
 - A request that carries a session token that is expired or revoked is refused with `401`. It is not treated as a request without a session.
 
@@ -116,7 +116,7 @@ Body keys are snake case.
 | any | the storage of a rate limit failed or was too slow to count the request; see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) | `503` with `Retry-After` | `server_busy` |
 | `sign-in/phone-number`, `reset-password` | too many passwords are being hashed at once; see [Bound the password hashes that run at once](emailpassword.md#bound-the-password-hashes-that-run-at-once) | `503` with `Retry-After` | `server_busy` |
 
-**What the responses do not show:**
+What the responses do not show:
 
 - `send-otp` and `request-password-reset` answer `{"status": "ok"}` whether or not a code went out. Whether nobody holds the number, another user holds it, the caller holds it already, the code could not be issued, or the sender failed, the answer is the same.
 - `verify` and `reset-password` give one error for a wrong code and for a number nobody holds.
@@ -126,11 +126,11 @@ Body keys are snake case.
 
 A code has these properties:
 
-- **It works once**, and for five tries. A wrong guess costs a try, also when several arrive at the same moment. After the last try the code is dead and the user asks for another.
-- **A new code replaces the old one** for the same user and purpose.
-- **Only a keyed hash is stored**, in `verification_codes`.
-- **It is tied to the number it was sent to.** A code sent to one number does not confirm another.
-- **A user's codes are deleted with the user.**
+- It works once and allows five tries. A wrong guess costs a try, also when several arrive at the same moment. After the last try the code is dead and the user asks for another.
+- A new code replaces the old one for the same user and purpose.
+- Only a keyed hash is stored, in `verification_codes`.
+- It is tied to the number it was sent to. A code sent to one number does not confirm another.
+- A user's codes are deleted with the user.
 
 ## Direct writes are refused
 
@@ -233,6 +233,6 @@ Guessing a code is bounded by the code itself: 5 tries per code and 3 codes per 
 
 The plugin has these limits:
 
-- **No sign-up with a phone number and no email.** `users.email` is required.
-- **No national number formats.** Format the number as E.164 on the client.
-- **No text message notice** when a number is changed or a password is reset.
+- No sign-up with a phone number and no email: `users.email` is required.
+- No national number formats: format the number as E.164 on the client.
+- No text message is sent as a notice when a number is changed or a password is reset.

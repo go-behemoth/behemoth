@@ -1,6 +1,6 @@
 # Callers and permissions
 
-Every call of a Behemoth flow runs for a caller: the user, service, or code it acts for, and what the transport knows about where it came from. This page covers how to read the caller, how your own code names itself, how a transport other than HTTP authenticates its calls, and how flows require permissions.
+Every call of a Behemoth flow runs for a caller. The caller holds who the call acts for (a user, a service, or code) and what the transport knows about where the call came from. This page covers how to read the caller, how your own code names itself, how a transport other than HTTP authenticates its calls, and how flows require permissions.
 
 ## The caller
 
@@ -88,10 +88,10 @@ Flows fall into three groups:
 | `identity.System(name).For(userID)` | yes | yes, for that user | `403` with `insufficient_scope` |
 | `identity.System(name)` | yes | a configuration error: name the user with `For` | yes |
 
-- **Public flows** need no caller: sign-up, sign-in, the requests for links and codes, and every verify by token or code. A token or code grants its one action.
-- **Self-service flows** act on the caller's own account, and take the account from the caller, never from their input.
-- **Admin operations** act on an account named in their input. Only a system caller passes them.
-- **A failed lookup** of the session, such as a database that is down, is returned unchanged and answered with `500`.
+- Public flows need no caller: sign-up, sign-in, the requests for links and codes, and every verify by token or code. A token or code grants its one action.
+- Self-service flows act on the caller's own account, and take the account from the caller, never from their input.
+- Admin operations act on an account named in their input. Only a system caller passes them.
+- A failed lookup of the session, such as a database that is down, is returned unchanged and answered with `500`.
 
 ## Built-in permissions
 
@@ -143,10 +143,10 @@ func (p *Plugin) Invite(ctx context.Context, email string) error {
 
 The catalog enforces these rules:
 
-- **A name is `resource:action`** in lowercase snake case, such as `team:invite`.
-- **A name has one owner.** Declaring a name another plugin declared fails `Prepare`.
-- **Kind and description are required.** The kind is `core.PermissionSelf` for the caller's own account or `core.PermissionAdmin` for an account named in the input.
-- **The catalog is frozen after `Prepare`.**
+- A name is `resource:action` in lowercase snake case, such as `team:invite`.
+- A name has one owner. Declaring a name another plugin declared fails `Prepare`.
+- Kind and description are required. The kind is `core.PermissionSelf` for the caller's own account or `core.PermissionAdmin` for an account named in the input.
+- The catalog is frozen after `Prepare`.
 
 `Access` has one method per requirement:
 

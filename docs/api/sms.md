@@ -1,6 +1,6 @@
 # SMS and one-time codes
 
-Plugins that send text messages hand them to an SMS sender you give Behemoth at `Boot`. Behemoth writes no message text and talks to no provider. The [phone number](phonenumber.md) plugin uses it.
+Plugins that send text messages hand them to an SMS sender you give Behemoth at `Boot`. Behemoth writes no message text and talks to no provider. The [phone number](phonenumber.md) plugin uses it, and so does the [two-factor](twofactor.md) plugin when it offers the `sms` method.
 
 It works like the [mail sender](mail.md), with a code where a mail has a link.
 

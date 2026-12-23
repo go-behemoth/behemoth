@@ -106,7 +106,7 @@ The user in a response has the `username` and `display_username` keys next to th
 
 ## Check availability
 
-A sign-up form can ask whether a username is free before the user submits. The route is off until you set `Options.AvailabilityRoute`, because it tells anyone who asks which usernames exist. Sign-up's `409` tells the same, one account-creating request at a time. This route makes it cheap, so it has a rate limit of its own.
+A sign-up form can ask whether a username is free before the user submits. The route is off until you set `Options.AvailabilityRoute`, because it tells anyone who asks which usernames exist. Sign-up's `409` reveals the same, but each check there costs a request that creates an account. This route makes checking cheap, so it has a rate limit of its own.
 
 | Route | Body | Result |
 | --- | --- | --- |
@@ -185,5 +185,5 @@ The plugin declares no such rule itself: a limit per username lets anyone keep a
 
 The plugin has these limits:
 
-- **No route to change a username or its spelling.** A route of your own that lets a user change their own checks the caller, then calls `SetUsername` with a system caller for that user's id.
-- **No holding period for released usernames.** Another user can take a released username at once.
+- No route to change a username or its spelling. A route of your own that lets a user change their own checks the caller, then calls `SetUsername` with a system caller for that user's id.
+- No holding period for released usernames. Another user can take a released username at once.

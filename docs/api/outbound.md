@@ -31,11 +31,11 @@ A configuration file can set the fields that have a file key: see [Set Boot's op
 
 The client applies these rules to every call:
 
-- **A timeout.** A service that hangs holds your request for `Timeout`, and no longer.
-- **No redirect.** A request that carries a credential, such as an OAuth client secret, reaches the URL it names and no other.
-- **A user agent.** Some APIs, GitHub's among them, refuse a request without one. A `User-Agent` the request sets is kept.
-- **A span.** With a tracer, each call is a `behemoth.outbound.request` span with `method`, `host`, and `status`. It ends when the answer's body is closed. The span names no path and no query, since a query can hold a secret. See [Tracing](telemetry.md#tracing).
-- **No retry.** A call that fails returns its error. Some calls work once: an authorization code can be redeemed a single time.
+- Timeout: a call to a service that hangs ends after `Timeout`.
+- No redirect: a request that carries a credential, such as an OAuth client secret, reaches the URL it names and no other.
+- User agent: some APIs, GitHub's among them, refuse a request without one. A `User-Agent` the request sets is kept.
+- Span: with a tracer, each call is a `behemoth.outbound.request` span with `method`, `host`, and `status`. It ends when the answer's body is closed. The span names no path and no query, since a query can hold a secret. See [Tracing](telemetry.md#tracing).
+- No retry: a call that fails returns its error. Some calls work once: an authorization code can be redeemed a single time.
 
 ## Call a service from your code
 

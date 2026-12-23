@@ -112,7 +112,7 @@ A service checks that `aud` names itself, so a token issued for one service is r
 
 ## Revocation
 
-A session that ends gets no new token. A token already issued stays valid until it expires, so the lifetime is how long a sign-out takes to reach other services. Keep it short. A service that has to see a sign-out at once needs to ask Behemoth, which session tokens don't do.
+A session that ends gets no new token. A token already issued stays valid until it expires, so a sign-out can take up to the token's lifetime to reach other services. Keep the lifetime short. Session tokens don't fit a service that has to see a sign-out at once: such a service needs to ask Behemoth.
 
 A session token is a credential for other services only. Behemoth never accepts one as a session: sent to a Behemoth route as a bearer token, it is refused with `session_invalid`. Don't put a session token in a cookie or a URL.
 

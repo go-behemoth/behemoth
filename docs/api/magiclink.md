@@ -73,9 +73,9 @@ The link is handed to your mail sender as a `core.MailMessage` with `Kind` set t
 
 Sending behaves as follows:
 
-- **From the route, `Metadata` is what the client sent.** Treat it like any other request input. A handler on `auth.magicLink.beforeRequest` can set or remove entries before the sender sees them.
-- **By default the request does not wait for your sender.** It returns once the message is queued. A send that fails later is logged by the mailer. The link stays valid until it expires or the user's next request replaces it.
-- **With `WaitForSend` the request waits.** A returned error revokes the link. The route still answers `200` (see below), and the error is logged at Error level under the `magiclink` component. The sender is only called for an email that has an account, so a slow sender makes that request slower than one for an unknown email, and the difference shows which addresses are registered. Choose this when your sender only puts the message on a queue.
+- From the route, `Metadata` is what the client sent. Treat it like any other request input. A handler on `auth.magicLink.beforeRequest` can set or remove entries before the sender sees them.
+- By default the request does not wait for your sender. It returns once the message is queued. A send that fails later is logged by the mailer. The link stays valid until it expires or the user's next request replaces it.
+- With `WaitForSend` the request waits. A returned error revokes the link. The route still answers `200` (see below), and the error is logged at Error level under the `magiclink` component. The sender is only called for an email that has an account, so a slow sender makes that request slower than one for an unknown email, and the difference shows which addresses are registered. Choose this when your sender only puts the message on a queue.
 
 ## Routes
 
@@ -86,7 +86,7 @@ The routes sit directly under the router's base path.
 | `POST /sign-in/magic-link` | `email`, and optionally `redirect_url` and `metadata` (an object) | `200` with `{"status": "ok"}` |
 | `POST /magic-link/verify` | `token` | `200` with `{"user": {...}, "redirect_url": "..."}`, or `{"status": "requires_second_factor", "redirect_url": "..."}` when a second factor is pending. It is the body every sign-in answers with, plus the redirect, and the session token arrives by the configured delivery; see [Sessions](sessions.md#the-sign-in-response). |
 
-**The request route answers the same whether or not the email has an account.** An unknown email, a link that could not be issued, and a failed send are all a `200` with the same body, so the response does not show which addresses are registered. The plugin does not create accounts: an unknown email gets no link.
+The request route answers the same whether or not the email has an account. An unknown email, a link that could not be issued, and a failed send are all a `200` with the same body, so the response does not show which addresses are registered. The plugin does not create accounts: an unknown email gets no link.
 
 ### Error responses
 
@@ -121,11 +121,11 @@ Without the check, anyone could mail your users a real sign-in link that ends on
 
 A link has these properties:
 
-- **It works once.** The token is consumed at verify, also when a later step refuses the sign-in (a second-factor handler's rejection, a session limit). The user asks for a new link.
-- **A new link replaces the old one.** A user has one live link. Requesting again revokes the earlier ones.
-- **It marks the email as verified.** Following the link shows the user controls the address, so `EmailVerified` is set on a user who did not have it. Set `LeaveEmailUnverified` if verified should only mean that your own verification passed. The link then signs the user in and leaves the flag as it was. With the email verification plugin's `RequireVerified`, such a sign-in is refused until the address is verified.
-- **It is tied to the address it was sent to.** If the user's email changes before the link is used, the link is refused.
-- **It goes with the user.** `Store.DeleteUser` removes a user's links.
+- It works once. The token is consumed at verify, also when a later step refuses the sign-in (a second-factor handler's rejection, a session limit). The user asks for a new link.
+- A new link replaces the old one. A user has one live link. Requesting again revokes the earlier ones.
+- It marks the email as verified. Following the link shows the user controls the address, so `EmailVerified` is set on a user who did not have it. Set `LeaveEmailUnverified` if verified should only mean that your own verification passed. The link then signs the user in and leaves the flag as it was. With the email verification plugin's `RequireVerified`, such a sign-in is refused until the address is verified.
+- It is tied to the address it was sent to. If the user's email changes before the link is used, the link is refused.
+- It goes with the user. `Store.DeleteUser` removes a user's links.
 
 ## Call the flows from code
 
@@ -198,5 +198,5 @@ Both rules are attached to `auth.magicLink.beforeRequest` and not to the route, 
 
 The plugin has these limits:
 
-- **No sign-up by link.** An unknown email gets no link and no account.
-- **No wildcards in trusted origins.** List each origin.
+- No sign-up by link: an unknown email gets no link and no account.
+- No wildcards in trusted origins: list each origin.

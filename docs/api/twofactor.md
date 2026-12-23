@@ -78,12 +78,12 @@ A method is on once the user proves they hold it, in two calls:
 
 The setup follows these rules:
 
-- **The first method brings the recovery codes.** `Confirm` returns them in `RecoveryCodes`, the only time they are shown: only keyed hashes are stored. Each is ten characters, such as `7K3QX-M9P2D`. `RegenerateRecoveryCodes` replaces the set.
-- **The first method ends the user's other sessions**, with the revoke reason `two_factor_enabled` (`twofactor.SessionRevokedEnabled`): they were opened without a second factor. The session that confirms stays. If ending them fails, `Confirm` returns the error, the method stays on, and the recovery codes are not shown. Get a new set with `RegenerateRecoveryCodes`. During an outage of the session cache, the error is a `503` with `server_busy`. See [When the session cache is down](sessions.md#when-the-session-cache-is-down).
-- **A method keeps the destination it was confirmed with.** Codes go to that address or number, whatever the account's email or phone number becomes. Set the method up again to change it.
-- **A new TOTP setup keeps the old secret working** until the new one is confirmed.
-- **The TOTP secret is stored sealed,** like an OAuth token: the store encrypts it with your secrets, for its user. A secret copied into another user's row does not work there.
-- **Turning the last method off** deletes the recovery codes too.
+- The first method comes with recovery codes. `Confirm` returns them in `RecoveryCodes`, the only time they are shown: only keyed hashes are stored. Each is ten characters, such as `7K3QX-M9P2D`. `RegenerateRecoveryCodes` replaces the set.
+- The first method ends the user's other sessions, with the revoke reason `two_factor_enabled` (`twofactor.SessionRevokedEnabled`): they were opened without a second factor. The session that confirms stays. If ending them fails, `Confirm` returns the error, the method stays on, and the recovery codes are not shown. Get a new set with `RegenerateRecoveryCodes`. During an outage of the session cache, the error is a `503` with `server_busy`. See [When the session cache is down](sessions.md#when-the-session-cache-is-down).
+- A method keeps the destination it was confirmed with. Codes go to that address or number, whatever the account's email or phone number becomes. Set the method up again to change it.
+- A new TOTP setup keeps the old secret working until the new one is confirmed.
+- The TOTP secret is stored sealed, like an OAuth token: the store encrypts it with your secrets, for its user. A secret copied into another user's row does not work there.
+- Turning the last method off deletes the recovery codes too.
 
 A number is accepted in E.164 form only, as for the phone number plugin. See [Phone number](phonenumber.md#phone-numbers).
 
@@ -97,11 +97,11 @@ A sign-in of a user with a method that is on creates a pending session, and its 
 
 The sign-in follows these rules:
 
-- **A channel counts once.** After a magic link, which proves the mailbox, an email code doesn't count, and after a sign-in by phone code an SMS code doesn't. When none of a user's methods counts and no recovery code is left, the sign-in itself is refused with `403` and `two_factor_same_channel`: the user signs in another way, with a password for example.
-- **A recovery code counts after any sign-in**, under the method `twofactor.MethodRecoveryCode`. It works once, typed in any case and with or without its dash.
-- **A TOTP code works once.** A code that signed in, or confirmed the method, is refused when it comes again.
-- **Failures count per user**, whichever pending session they come from. After `MaxFailures` in a row, only a recovery code passes: the other methods get `403` with `two_factor_locked`, and `Challenge` reports `Locked`. A recovery code that passes lifts the lock. The user should then change their password, which someone else knows.
-- **The session records both factors** in `Session.Factors`, such as `password` and `totp`.
+- A channel counts once. After a magic link, which proves the mailbox, an email code doesn't count, and after a sign-in by phone code an SMS code doesn't. When none of a user's methods counts and no recovery code is left, the sign-in itself is refused with `403` and `two_factor_same_channel`: the user signs in another way, with a password for example.
+- A recovery code counts after any sign-in, under the method `twofactor.MethodRecoveryCode`. It works once, typed in any case and with or without its dash.
+- A TOTP code works once. A code that signed in, or confirmed the method, is refused when it comes again.
+- Failures count per user, whichever pending session they come from. After `MaxFailures` in a row, only a recovery code passes: the other methods get `403` with `two_factor_locked`, and `Challenge` reports `Locked`. A recovery code that passes lifts the lock. The user should then change their password, which someone else knows.
+- The session records both factors in `Session.Factors`, such as `password` and `totp`.
 
 An admin turns every method of a user off with `Reset`, for a user who lost every method and every recovery code. It requires `twofactor.PermissionReset` (`user:reset_two_factor`), which only a system caller holds.
 

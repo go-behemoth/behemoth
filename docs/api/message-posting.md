@@ -253,9 +253,9 @@ func receive(w http.ResponseWriter, r *http.Request) {
 
 ### Keep the message safe
 
-- **Don't log the body.** It holds a token or a code that can sign the user in until `expires_at`.
-- **Treat `metadata` as untrusted.** It comes from the client that started the request. Check a value before you use it in a template or a query.
-- **Drop repeated ids if a repeat matters.** The signature check accepts the same request again for as long as its timestamp is within 5 minutes of your clock. To refuse a repeat, keep each `webhook-id` you accept for 10 minutes.
+- Don't log the body. It holds a token or a code that can sign the user in until `expires_at`.
+- Treat `metadata` as untrusted. It comes from the client that started the request. Check a value before you use it in a template or a query.
+- Drop repeated ids if a repeat matters. The signature check accepts the same request again for as long as its timestamp is within 5 minutes of your clock. To refuse a repeat, keep each `webhook-id` you accept for 10 minutes.
 
 ## Failed messages
 

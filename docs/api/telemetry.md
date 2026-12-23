@@ -57,8 +57,8 @@ type Logger interface {
 
 Whichever logger you pass, `telemetry.New` wraps it. Your backend receives fields that are already:
 
-- **Redacted.** The value of a field whose key is, or ends with, `password`, `token`, `secret`, `hash`, `cookie`, `authorization`, or `email` is replaced by `[REDACTED]`. Matching ignores case, so `newPassword` and `refresh_token` are covered. `tokenID` is not: it is an identifier.
-- **Correlated.** A line written while handling a request has a `request_id` field.
+- Redacted: the value of a field whose key is, or ends with, `password`, `token`, `secret`, `hash`, `cookie`, `authorization`, or `email` is replaced by `[REDACTED]`. Matching ignores case, so `newPassword` and `refresh_token` are covered. `tokenID` is not: it is an identifier.
+- Correlated: a line written while handling a request has a `request_id` field.
 
 Two options change redaction:
 
@@ -203,7 +203,7 @@ An error your route handler returns is logged by the router, so log only the err
 
 ## Audit
 
-The audit log records actions on accounts: who signed up and signed in, which sign-ins failed and for which account, which sessions were created and revoked, which users were created or changed. A log line can be dropped. An audit event is stored in your database and can be queried.
+The audit log records actions on accounts: who signed up and signed in, which sign-ins failed and for which account, which sessions were created and revoked, which users were created or changed. A log line can be dropped, but an audit event is stored in your database, where you can query it.
 
 ### What is recorded
 
@@ -235,11 +235,11 @@ Each event has:
 | `Metadata` | details of the event type: the failure `code`, with `cause` and `causeCode` (the text and the error code of the error behind it, when there is one), a token's `kind`, the `email` tried in a sign-in for an unknown address |
 | `Timestamp` | when it was recorded |
 
-Things worth knowing:
+These points affect how you read events:
 
-- **A failed sign-in names the account, not the person.** A wrong password for an existing user has that user as subject and an anonymous actor. Behemoth does not know who typed it.
-- **Email addresses are kept** in audit metadata, where logs redact them. Passwords, tokens, and other secrets are redacted in both.
-- **IP address and user agent are recorded unless you turn them off.** `SessionConfig.CaptureIPAndAgent` covers session rows only. Audit events have a setting of their own:
+- A failed sign-in names the account, not the person. A wrong password for an existing user has that user as subject and an anonymous actor. Behemoth does not know who typed it.
+- Email addresses are kept in audit metadata, where logs redact them. Passwords, tokens, and other secrets are redacted in both.
+- IP address and user agent are recorded unless you turn them off. `SessionConfig.CaptureIPAndAgent` covers session rows only. Audit events have a setting of their own:
 
   ```go
   engine.BootConfig{
@@ -249,8 +249,8 @@ Things worth knowing:
 
   A `ratelimit.exceeded` event then also leaves out the counter key from its metadata: for a limit per client address the key is the address.
 
-- **An impersonated action names both users.** The impersonated user is the actor, so a query by their id finds it, and the impersonator is the delegate.
-- **A rate limit records one event per window.** A client that keeps sending requests past its limit adds one `ratelimit.exceeded` event, for the first refused request, and none for the rest of the window. To see how many requests were refused, use the `behemoth.ratelimit.checks` metric with `result="limited"`.
+- An impersonated action names both users. The impersonated user is the actor, so a query by their id finds it, and the impersonator is the delegate.
+- A rate limit records one event per window. A client that keeps sending requests past its limit adds one `ratelimit.exceeded` event, for the first refused request, and none for the rest of the window. To see how many requests were refused, use the `behemoth.ratelimit.checks` metric with `result="limited"`.
 
 ### Read events
 
@@ -300,8 +300,8 @@ Behemoth has no HTTP route for the audit log. Put `QueryAuditEvents` behind a ro
 
 ### How reliable it is
 
-- **User creation and updates** are written in the same database transaction as the user row. The event exists exactly when the change does. If the audit row cannot be written, the change fails too.
-- **Everything else** is recorded after the action, best effort. If the write fails, the action has still happened, and Behemoth logs the failure at Error (`audit event could not be recorded`).
+- User creation and updates are written in the same database transaction as the user row. The event exists exactly when the change does. If the audit row cannot be written, the change fails too.
+- Everything else is recorded after the action, best effort. If the write fails, the action has still happened, and Behemoth logs the failure at Error (`audit event could not be recorded`).
 
 ### The table
 
@@ -439,13 +439,13 @@ Attribute values:
 
 These queries are a starting point:
 
-- **Failed sign-ins:** `behemoth.auth.sign_in` with `outcome="failure"`, split by `reason`. A rise in `invalid_credentials` for a steady `success` rate is what a password-guessing run looks like.
-- **Session cache hit ratio:** `behemoth.session.validated` with `cache="hit"` over all of them.
-- **Database health:** alert on `behemoth.store.errors` with `error_category="database"`. `not_found` is counted too and is a normal answer: sign-up looks an address up and expects to find nothing.
-- **A slow hook handler:** `behemoth.hook.duration` by `plugin`. Handlers on data points run inside a database transaction, so a slow one also holds locks.
-- **Hook errors:** with `phase="before"` they are refusals, which is how a handler stops an operation. With `phase="after"` or `"failed"` a handler did not do its work.
-- **Rate limiting:** `behemoth.ratelimit.checks` with `result="limited"` by `rule`. `result="error"` means the counter storage failed, and `result="timeout"` that it answered later than the rule's timeout. Alert on both: each one is a request that the rule's failure mode refused or let through uncounted. `result="canceled"` is a caller that went away while its count ran. A hook rule that is `skipped` on every call reads a value its point does not publish.
-- **Password hashing capacity:** a rising `behemoth.password.wait` means sign-ins queue for the hasher, and any `behemoth.password.busy` means some were refused with `503`. Both are per process, so they are a signal to add replicas.
+- Failed sign-ins: `behemoth.auth.sign_in` with `outcome="failure"`, split by `reason`. A rise in `invalid_credentials` for a steady `success` rate can mean a password-guessing run.
+- Session cache hit ratio: `behemoth.session.validated` with `cache="hit"` over all of them.
+- Database health: alert on `behemoth.store.errors` with `error_category="database"`. `not_found` is counted too and is a normal answer: sign-up looks an address up and expects to find nothing.
+- A slow hook handler: `behemoth.hook.duration` by `plugin`. Handlers on data points run inside a database transaction, so a slow one also holds locks.
+- Hook errors: with `phase="before"` they are refusals, which is how a handler stops an operation. With `phase="after"` or `"failed"` a handler did not do its work.
+- Rate limiting: `behemoth.ratelimit.checks` with `result="limited"` by `rule`. `result="error"` means the counter storage failed, and `result="timeout"` that it answered later than the rule's timeout. Alert on both: each one is a request that the rule's failure mode refused or let through uncounted. `result="canceled"` is a caller that went away while its count ran. A hook rule that is `skipped` on every call reads a value its point does not publish.
+- Password hashing capacity: a rising `behemoth.password.wait` means sign-ins queue for the hasher, and any `behemoth.password.busy` means some were refused with `503`. Both are per process, so they are a signal to add replicas.
 
 ### Measure your own code
 
@@ -488,12 +488,12 @@ tel := telemetry.New(logger, nil, metrics, telemetry.WithTracer(tracer))
 
 A span of an operation that returned an error also has `error_code`, and `error_category` when the error is one of Behemoth's.
 
-Things worth knowing:
+Spans follow these rules:
 
-- **Behemoth joins your trace.** It does not read `traceparent` or any other header. Your HTTP framework's tracing middleware starts the server span, and `behemoth.request` becomes its child. Without such middleware, each request to a Behemoth route is a trace of its own.
-- **Only real failures mark a span as failed.** A database error or a panic does. A wrong password, an expired session, a lookup that finds nothing, a hook handler that refuses an operation, or a password hasher too busy to take a hash does not. The span carries the `error_code` and stays unfailed.
-- **Hook points without handlers have no chain span.**
-- **`request_id`** on the request span is the ID in the `X-Request-ID` response header and in the log lines.
+- Behemoth joins your trace. It does not read `traceparent` or any other header. Your HTTP framework's tracing middleware starts the server span, and `behemoth.request` becomes its child. Without such middleware, each request to a Behemoth route is a trace of its own.
+- Only real failures mark a span as failed. A database error or a panic does. A wrong password, an expired session, a lookup that finds nothing, a hook handler that refuses an operation, or a password hasher too busy to take a hash does not. The span carries the `error_code` and stays unfailed.
+- Hook points without handlers have no chain span.
+- `request_id` on the request span is the ID in the `X-Request-ID` response header and in the log lines.
 
 ### Trace your own code
 
@@ -563,13 +563,13 @@ tracerProvider.Shutdown(ctx)
 meterProvider.Shutdown(ctx)
 ```
 
-- **Shut the providers down before exiting.** They export in batches, so a process that stops without it loses its last few seconds of traces and metrics. For a server, that means handling SIGINT and SIGTERM. For a short command, call `Shutdown` before it returns. Shut them down after the instance's `Close`, so that the spans and metrics of the last background sends are exported too. See [Shut down](routers.md#shut-down).
-- **Jaeger** needs nothing special. Jaeger accepts OTLP, so point the trace exporter at it: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/v1/traces`. Jaeger takes traces and no metrics, so set the traces variable and not the general one, or the metric exporter logs errors.
-- **Incoming traces** are picked up by your framework's middleware, such as `otelgin`, `otelecho`, or `otelhttp`, not by Behemoth. Add it to your router as usual.
-- **Span kinds:** every span of Behemoth is of the kind internal, except `behemoth.request` when no span of your process encloses it, such as without tracing middleware. It is then of the kind server, so a trace viewer that draws a graph of the services links the caller to your service. Under your middleware's span, it is internal.
-- **SQL statements** as spans come from your driver's instrumentation, such as `otelsql`. They appear under Behemoth's `behemoth.store.*` spans.
-- **Metrics** arrive under the names in the [Metrics](#metrics) table, in the instrumentation scope `github.com/go-behemoth/behemoth`. Durations have the unit `s`.
-- **Logs** still go where your logger writes them. `WithTraceIDs` adds the two IDs so a line can be matched to its trace. To export logs through OpenTelemetry as well, build a slog logger over the `otelslog` bridge and pass it to `telemetry.NewSlogLogger`.
+- Shut the providers down before exiting. They export in batches, so a process that stops without it loses its last few seconds of traces and metrics. For a server, that means handling SIGINT and SIGTERM. For a short command, call `Shutdown` before it returns. Shut them down after the instance's `Close`, so that the spans and metrics of the last background sends are exported too. See [Shut down](routers.md#shut-down).
+- Jaeger needs nothing special. Jaeger accepts OTLP, so point the trace exporter at it: `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=http://localhost:4318/v1/traces`. Jaeger takes traces and no metrics, so set the traces variable and not the general one, or the metric exporter logs errors.
+- Incoming traces are picked up by your framework's middleware, such as `otelgin`, `otelecho`, or `otelhttp`, not by Behemoth. Add it to your router as usual.
+- Span kinds: every span of Behemoth is of the kind internal, except `behemoth.request` when no span of your process encloses it, such as without tracing middleware. It is then of the kind server, so a trace viewer that draws a graph of the services links the caller to your service. Under your middleware's span, it is internal.
+- SQL statements as spans come from your driver's instrumentation, such as `otelsql`. They appear under Behemoth's `behemoth.store.*` spans.
+- Metrics arrive under the names in the [Metrics](#metrics) table, in the instrumentation scope `github.com/go-behemoth/behemoth`. Durations have the unit `s`.
+- Logs still go where your logger writes them. `WithTraceIDs` adds the two IDs so a line can be matched to its trace. To export logs through OpenTelemetry as well, build a slog logger over the `otelslog` bridge and pass it to `telemetry.NewSlogLogger`.
 
 ## A complete example
 

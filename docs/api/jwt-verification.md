@@ -33,13 +33,13 @@ userID := verified.Subject
 
 `VerifyJWT` accepts a token only when every one of these checks passes:
 
-- **The size.** The token is at most 64 KiB, and its header at most 8 KiB. A longer one is refused before any of it is decoded.
-- **The encoding.** The token is three segments of base64url without padding, in their one encoding: a line break, a space, or a last character with its unused bits set is refused. A token can't be changed into another string that verifies.
-- **The algorithm.** The header's `alg` is one of `VerifyOptions.Algorithms`, and the key's own algorithm. For a key that names none, such as an RSA key without `alg`, it is one the key's type signs with. `none` and the HMAC algorithms are always refused.
-- **The key.** The header's `kid` names a key of the set. A token without a `kid` is refused, unless `AllowMissingKID` is set. A key the header carries itself (`jwk`, `jku`, `x5u`, `x5c`) is never used.
-- **The signature.** It is checked before the claims are decoded. A `PS256`, `PS384`, or `PS512` signature needs a salt as long as its hash, as RFC 7518 requires.
-- **The time.** `exp` is required and has not passed. `nbf`, when present, has passed. `iat` is checked with `CheckIssuedAt`.
-- **The issuer and the audience.** `iss` is one of `Issuers`, and `aud` holds one of `Audiences`.
+- Size: the token is at most 64 KiB, and its header at most 8 KiB. A longer one is refused before any of it is decoded.
+- Encoding: the token is three segments of base64url without padding, in their one encoding: a line break, a space, or a last character with its unused bits set is refused. A token can't be changed into another string that verifies.
+- Algorithm: the header's `alg` is one of `VerifyOptions.Algorithms`, and the key's own algorithm. For a key that names none, such as an RSA key without `alg`, it is one the key's type signs with. `none` and the HMAC algorithms are always refused.
+- Key: the header's `kid` names a key of the set. A token without a `kid` is refused, unless `AllowMissingKID` is set. A key the header carries itself (`jwk`, `jku`, `x5u`, `x5c`) is never used.
+- Signature: it is checked before the claims are decoded. A `PS256`, `PS384`, or `PS512` signature needs a salt as long as its hash, as RFC 7518 requires.
+- Time: `exp` is required and has not passed. `nbf`, when present, has passed. `iat` is checked with `CheckIssuedAt`.
+- Issuer and audience: `iss` is one of `Issuers`, and `aud` holds one of `Audiences`.
 
 ### VerifyOptions
 
@@ -84,10 +84,10 @@ A `CachedKeySet` fetches the keys at the first token it checks, and keeps them:
 
 What this means for your service:
 
-- **A new key is found at once.** When the issuer rotates its keys, the first token signed with the new one makes the set fetch them again.
-- **A token with a made-up `kid` costs nothing.** It is refused, and it causes one fetch per `RefetchInterval` at most.
-- **An issuer that is down does not stop your service for an hour.** The keys of the last fetch keep checking tokens for `MaxStale`, and the set asks again once per `RefetchInterval`.
-- **One set serves the whole service.** It is safe for concurrent use. Build it once, not per request.
+- A new key is found at once. When the issuer rotates its keys, the first token signed with the new one makes the set fetch them again.
+- A token with a made-up `kid` can't flood the issuer. It is refused, and it causes one fetch per `RefetchInterval` at most.
+- An issuer that is down does not stop your service for an hour. The keys of the last fetch keep checking tokens for `MaxStale`, and the set asks again once per `RefetchInterval`.
+- One set serves the whole service. It is safe for concurrent use. Build it once, not per request.
 
 ## Errors
 

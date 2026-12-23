@@ -79,7 +79,7 @@ The bound works as follows:
 - A request whose context ends while it waits gets the context's error. A hash that has started runs to the end.
 - A refusal is not a failed sign-in. No failed point fires, so a lockout built on `auth.signIn.failed` does not count it. Sign-in answers `503` for an unknown email as for a known one, so the answer does not show which addresses have an account.
 - The memory the running hashes hold stays within `MaxConcurrent` times `Params.Memory`. With Go's default garbage collector settings, the process holds up to about twice that for hashing. Checking a password that was stored with more memory than `Params.Memory` counts for more than one hash.
-- More hashes at once add memory and waiting time, and few hashes a second once every CPU is busy.
+- Once every CPU is busy, running more hashes at once adds memory and waiting time, but few hashes a second.
 - The bound holds per process. Each replica of a deployment has its own, so more replicas take more sign-ins at once.
 - Without `MaxConcurrent`, the bound is `GOMAXPROCS`. When Go has a memory limit, set by `GOMEMLIMIT` or by `debug.SetMemoryLimit` before `Boot`, the bound is the number of hashes that fit in half of it instead, at least 1 and at most `GOMAXPROCS`. With `DefaultParams` and a limit of 1 GiB, that is 8 (1 GiB / (2 × 64 MiB)).
 - In a container, `GOMAXPROCS` follows the container's CPU limit, and Go doesn't set its memory limit from the container's. A container without a CPU limit sees every CPU of its host, and without a memory limit for Go the default bound can then need more memory than the container has. Set `GOMEMLIMIT` from the container's limit, as Kubernetes can do with `resourceFieldRef: {resource: limits.memory}`, or set `MaxConcurrent`. The standalone service reads the container's limit and sets both itself: see [Fit the container's memory limit](service.md#fit-the-containers-memory-limit).
@@ -345,16 +345,16 @@ The request route gives one answer for an unknown email, a known one, and a send
 
 A reset has these effects:
 
-- **It sets the password under the same rules as sign-up.** `MinPasswordLength`, `MaxPasswordLength`, and `ValidatePassword` apply. The password is checked before the token, so a refused password does not cost the user the link.
-- **The link works once.** It is used up at the moment the password is written. If that write fails (a database error, a data hook's veto), the link is spent and the user asks for a new one.
-- **A new link replaces the old one.** A user has one live reset link.
-- **It ends every session of the user.** They are revoked with the reason `password_reset` (`emailpassword.SessionRevokedPasswordReset`). If that fails, the reset returns the error, and the password stays set.
-- **It does not sign the user in.** The user signs in with the new password, so a second factor still applies.
-- **It gives a password to a user who had none.** A user created by a magic link or a provider can ask for a reset link, and using it creates their credential account.
-- **It marks the email as verified.** The link was sent to the address, so using it shows the user controls it. Set `LeaveEmailUnverified` if verified should only mean that your own verification passed.
-- **It is tied to the address it was sent to.** If the user's email changes before the link is used, the link is refused.
-- **It tells the user.** A `core.MailPasswordChanged` message goes to the account's address in the background, also when the sessions could not be ended. If it can't be queued or sent, that is logged and the reset still stands.
-- **Asking for a link changes nothing.** The old password and the sessions keep working until the link is used.
+- It sets the password under the same rules as sign-up. `MinPasswordLength`, `MaxPasswordLength`, and `ValidatePassword` apply. The password is checked before the token, so a refused password does not cost the user the link.
+- The link works once. It is used up at the moment the password is written. If that write fails (a database error, a data hook's veto), the link is spent and the user asks for a new one.
+- A new link replaces the old one. A user has one live reset link.
+- It ends every session of the user. They are revoked with the reason `password_reset` (`emailpassword.SessionRevokedPasswordReset`). If that fails, the reset returns the error, and the password stays set.
+- It does not sign the user in. The user signs in with the new password, so a second factor still applies.
+- It gives a password to a user who had none. A user created by a magic link or a provider can ask for a reset link, and using it creates their credential account.
+- It marks the email as verified. The link was sent to the address, so using it shows the user controls it. Set `LeaveEmailUnverified` if verified should only mean that your own verification passed.
+- It is tied to the address it was sent to. If the user's email changes before the link is used, the link is refused.
+- It tells the user. A `core.MailPasswordChanged` message goes to the account's address in the background, also when the sessions could not be ended. If it can't be queued or sent, that is logged and the reset still stands.
+- Asking for a link changes nothing. The old password and the sessions keep working until the link is used.
 
 ### Call the flows from code
 
