@@ -16,6 +16,18 @@ const (
 	PathSignOut = "/sign-out"
 )
 
+// The response headers that GET /session names the caller in, next to the
+// body. A gateway that asks Behemoth about each request, such as nginx with
+// auth_request, can't read the body, and copies these onto the request it
+// passes on. Only an answer with status 200 has them.
+const (
+	// AuthUserIDHeader holds the ID of the signed-in user.
+	AuthUserIDHeader = "X-Auth-User-Id"
+	// AuthSessionIDHeader holds the ID of the session, which is not a
+	// credential.
+	AuthSessionIDHeader = "X-Auth-Session-Id"
+)
+
 // SessionRoutes returns the routes on the caller's own session, through
 // sessions. Boot mounts them below the base path, whichever plugins are
 // installed.
@@ -28,8 +40,9 @@ func SessionRoutes(sessions core.CallerSessions) []Route {
 }
 
 // currentSessionHandler answers with the session and the user's public
-// columns. The session's token is not among them: a script could read it
-// there, which an HttpOnly cookie prevents.
+// columns, and names both IDs in headers for a gateway (AuthUserIDHeader,
+// AuthSessionIDHeader). The session's token is not among them: a script could
+// read it there, which an HttpOnly cookie prevents.
 //
 //	{"session": {"id": "...", "expires_at": "2026-10-14T10:15:00Z", "fresh": true, "factors": ["password"]}, "user": {...}}
 func currentSessionHandler(sessions core.CallerSessions) HandlerFunc {
@@ -47,6 +60,8 @@ func currentSessionHandler(sessions core.CallerSessions) HandlerFunc {
 			factors = []string{} // an empty list in JSON, not null
 		}
 		rctx.Response.SetHeader("Cache-Control", "no-store")
+		rctx.Response.SetHeader(AuthUserIDHeader, current.Session.UserID)
+		rctx.Response.SetHeader(AuthSessionIDHeader, current.Session.ID)
 		return rctx.Response.JSON(http.StatusOK, behemoth.M{
 			"session": behemoth.M{
 				"id":         current.Session.ID,

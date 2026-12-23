@@ -18,6 +18,8 @@ The code lives in:
 
 `GET /session` answers with four values of the session (`id`, `expires_at`, `fresh`, and `factors`) and the user's public columns. The handler names the four itself. `PublicView` can't choose them, because it works on a model, and the caller carries an `identity.SessionRef`.
 
+The answer also has the user's and the session's IDs in the headers `X-Auth-User-Id` and `X-Auth-Session-Id`, for a gateway: see *A gateway uses `GET /session`* below, and the API page [Gateways](../../api/gateways.md).
+
 ## Sign out
 
 `SignOut` requires a session, and `session:sign_out` through `Access.RequireUser`. It publishes the session's and the user's ids in the operation's `Values`, fires `auth.signOut.before`, revokes the session with the reason `user_logout`, and fires `auth.signOut.after`. A handler can refuse the sign-out, and can't point it at another session.
@@ -38,6 +40,19 @@ The caller of a pending session is anonymous, so `Access.RequireUser` would refu
 - *`401` with a code,* as every route behind `RequireSession` answers. A client handles one form of "not signed in" everywhere, and tells `session_missing`, `session_expired`, and `session_pending` apart. Browsers log the failed request in the console.
 
 **Decision:** `401`. A failed lookup is still a `500`, so a client doesn't sign its user out during an outage.
+
+### A gateway uses `GET /session`
+
+**Context:** A gateway such as nginx or Traefik can ask an authentication service about each request before it passes the request on. It reads the status and the headers of the answer, and ignores the body.
+
+**Options considered:**
+
+- *A route for gateways.* It could leave a rolling session's expiry alone, and accept any method and path. It repeats the check of `GET /session`, needs a stage of its own that doesn't extend the session, and is one more path in the contract.
+- *Two headers on `GET /session`.* The status is already what a gateway needs. The check counts as a use of the session, so a gateway has to pass the new cookie on when `UpdateAge` is set.
+
+**Decision:** the headers. They hold IDs only. The IDs are in the body as well, so a browser that reads the headers learns nothing new. A refusal has neither header.
+
+**Revisit if:** a gateway can't pass `Set-Cookie` on, sends another method or path than `GET /session`, or a service needs more of the user than the ID.
 
 ### Signing out is core's, and works on a pending session
 

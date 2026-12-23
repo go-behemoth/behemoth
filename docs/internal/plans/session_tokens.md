@@ -112,7 +112,7 @@ The route follows these security rules:
 
 ## Other approaches
 
-These are not built. They answer other needs, and any of them can exist next to session tokens.
+These answer other needs, and any of them can exist next to session tokens. Forward authentication is built. The others are not.
 
 ### Introspection
 
@@ -126,13 +126,13 @@ Introspection has these properties:
 
 ### Forward authentication
 
-A gateway in front of the services (nginx `auth_request`, Traefik `forwardAuth`, Envoy `ext_authz`) calls a route of Behemoth for every request. The route reads the session from the request and answers `200` with the user in headers, or `401`.
+Built on 2026-12-23, as headers of `GET /session`. A gateway in front of the services (nginx `auth_request`, Traefik `forwardAuth`) calls the route for every request. It reads the session from the request and answers `200` with the IDs of the user and the session in headers, or `401`. The API page is [Gateways](../../api/gateways.md).
 
 Forward authentication has these properties:
 
 - **Revocation:** immediate.
 - **Cost:** Behemoth is on the path of every request.
-- **Fits:** services behind one gateway that should hold no authentication code at all. It is introspection with the request as its input, and the two could share most of their code.
+- **Fits:** services behind one gateway that should hold no authentication code at all.
 
 ### Behemoth as an OAuth 2.0 and OpenID Connect provider
 

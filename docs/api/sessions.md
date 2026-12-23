@@ -241,6 +241,8 @@ The extension behaves as follows:
 curl localhost:8080/api/auth/session --cookie 'session_token=r8_x6fau4053kWPOukmnuUFxoY8iz...'
 # HTTP/1.1 200 OK
 # Cache-Control: no-store
+# X-Auth-User-Id: 8b41...
+# X-Auth-Session-Id: 52c1...
 # {"session":{"id":"52c1...","expires_at":"2026-10-16T18:16:16Z","fresh":true,"factors":["password"]},"user":{"id":"8b41...","email":"ada@example.com", ...}}
 ```
 
@@ -252,6 +254,8 @@ curl localhost:8080/api/auth/session --cookie 'session_token=r8_x6fau4053kWPOukm
 | `factors` | What the sign-in checked, in order. See [What a session proved](#what-a-session-proved). Empty when the sign-in recorded nothing. |
 
 `user` has the user's public columns, as in [the sign-in response](#the-user).
+
+The two `X-Auth-` headers repeat the IDs of the user and the session for a gateway, which can't read the body. See [Gateways](gateways.md). A script finds both IDs in the body, so your CORS configuration doesn't have to expose the headers.
 
 Without a usable session the answer is `401`, with the same codes as a route behind `httpapi.RequireSession`. `session_pending` means that the sign-in waits for its second factor. [Protect your own routes](#protect-your-own-routes) lists the codes.
 
@@ -410,7 +414,7 @@ func (p *Plugin) Routes() []httpapi.Route {
 
 Nothing refreshes a session in place. Signing in again is how a user gets a fresh one.
 
-To tell another service who a request is from, exchange the session for a short-lived JWT. See [Session tokens](session-tokens.md).
+To tell another service who a request is from, exchange the session for a short-lived JWT (see [Session tokens](session-tokens.md)), or put a gateway that checks the session in front of the service (see [Gateways](gateways.md)).
 
 ### What a session proved
 

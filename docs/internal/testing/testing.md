@@ -29,11 +29,14 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/engine` | the `Instance` that `engine.Boot` returns: what `Close` stops and waits for, and how a `Boot` that fails stops what it started | nothing |
 | `tests/service` | the standalone service's program, run as a process with a configuration file | Docker: PostgreSQL, MySQL, and Redis containers |
 | `tests/image` | the image of the standalone service, built from `service/Dockerfile`, run as a container with a mounted file and mounted secrets | Docker: the image, and PostgreSQL and MySQL containers on one network |
+| `tests/gateway` | nginx and Traefik in front of a service, each checking its requests with `GET /session` | Docker: nginx and Traefik containers, which reach the host's ports |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
 
 Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. It also gives a rate-limit count a minute instead of the default 500 milliseconds, because a CI runner's disk can stall for longer than that. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
 
 The container suites start the oldest release of each database that Behemoth supports ([`docs/api/supported-databases.md`](../../api/supported-databases.md)). A `BEHEMOTH_TEST_*_IMAGE` variable names another image. `tests/image` builds the image of the service with the `docker` command, unless `BEHEMOTH_TEST_SERVICE_IMAGE` names one that is built already.
+
+`tests/gateway` runs the configurations of [`docs/api/gateways.md`](../../api/gateways.md): it reads the page's nginx and YAML blocks and changes only the addresses in them. A change to a block is tested by the next run, and the page keeps one block of each language. `BEHEMOTH_TEST_NGINX_IMAGE` and `BEHEMOTH_TEST_TRAEFIK_IMAGE` name other images. Behemoth and the service behind the gateway listen on the host during the test, so a firewall that keeps containers from the host's ports makes it time out.
 
 ---
 
