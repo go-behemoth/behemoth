@@ -71,7 +71,7 @@ tel := telemetry.New(logger, nil, nil,
 
 By default logs identify a user by ID only. Use `WithEmailsInLogs` if your log storage is allowed to hold email addresses.
 
-Redaction works on field keys. Text inside a log message is not inspected.
+Redaction works on field keys, also in a map inside a field and in a list of maps. It doesn't look into text inside a log message, a struct, or a map with another value type, such as `map[string]string`.
 
 ## What Behemoth logs
 
