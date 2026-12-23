@@ -34,8 +34,9 @@
 // secret generate prints a new master secret: 32 random bytes as 64 hex
 // characters. The sources of package secretsource read it from a version's
 // file, or from an entry in an environment variable. With -webhook it prints a
-// secret that signs webhooks, in the form webhook.ParseSecret takes. It needs
-// no application, so it calls neither of the two functions.
+// secret that signs webhooks, in the form webhook.ParseSecret takes, and with
+// -service a key for core.ServiceConfig. It needs no application, so it calls
+// neither of the two functions.
 //
 // Experimental: the command line is a first version. PostgreSQL and MySQL
 // have a ready-made setup (postgres.MigrationBackend, mysql.MigrationBackend);

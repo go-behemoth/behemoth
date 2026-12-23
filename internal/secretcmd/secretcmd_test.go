@@ -16,13 +16,14 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/go-behemoth/behemoth/auth"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/internal/secretcmd"
 	"github.com/go-behemoth/behemoth/secretsource"
 	"github.com/go-behemoth/behemoth/webhook"
 )
 
-// anySecret finds a secret of either form inside other output, such as a
+// anySecret finds a secret of any form inside other output, such as a
 // usage text.
 var anySecret = regexp.MustCompile(`[0-9a-f]{64}|whsec_[A-Za-z0-9+/]{8}`)
 
@@ -64,6 +65,29 @@ func TestGenerateEncodesAWebhookSecret(t *testing.T) {
 		if code != 0 || stdout != want || stderr != "" {
 			t.Errorf("%s: exit code = %d, stdout = %q, stderr = %q; want 0 and %q", flag, code, stdout, stderr, want)
 		}
+	}
+}
+
+// With -service the secret is bhsvc_ and the same 32 bytes in lowercase hex.
+func TestGenerateEncodesAServiceKey(t *testing.T) {
+	const want = "bhsvc_a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf\n"
+	code, stdout, stderr := generate(bytes.NewReader(sequence(40)), "-service")
+	if code != 0 || stdout != want || stderr != "" {
+		t.Errorf("exit code = %d, stdout = %q, stderr = %q; want 0 and %q", code, stdout, stderr, want)
+	}
+}
+
+// A service key in a file, newline included, is one that a service can have.
+func TestGenerateFeedsAService(t *testing.T) {
+	_, line, _ := generate(rand.Reader, "-service")
+	path := filepath.Join(t.TempDir(), "service-key")
+	writePrivate(t, path, line)
+	secrets, current, err := secretsource.File{Path: path}.Load(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := auth.NewServiceKeys().Set("orders", nil, []string{secrets[current]}); err != nil {
+		t.Error(err)
 	}
 }
 
@@ -200,6 +224,8 @@ func TestUsage(t *testing.T) {
 		"stray argument":                {[]string{"generate", "now"}, 2, "", `behemoth secret generate: unexpected argument "now"`},
 		"-webhook in help":              {[]string{"generate", "-h"}, 0, "", "-webhook\n    \tprint a secret that signs webhooks"},
 		"stray argument after -webhook": {[]string{"generate", "-webhook", "now"}, 2, "", `unexpected argument "now"`},
+		"-service in help":              {[]string{"generate", "-h"}, 0, "", "-service\n    \tprint the key of a service that calls Behemoth"},
+		"two kinds of secret":           {[]string{"generate", "-webhook", "-service"}, 2, "", "behemoth secret generate: -webhook and -service print different secrets"},
 		"unknown flag":                  {[]string{"generate", "-bytes", "64"}, 2, "", "flag provided but not defined: -bytes"},
 	} {
 		var out, errOut bytes.Buffer

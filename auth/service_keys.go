@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
 
@@ -48,35 +49,51 @@ func NewServiceKeys() *ServiceKeys {
 //
 // The error names the services and never holds a key. Set doesn't check that
 // the permissions are declared.
-func (k *ServiceKeys) Set(name string, permissions []core.Permission, keys []string) error {
+//
+// changed reports whether the keys or the permissions differ from those that
+// the service had. A watch that polls calls Set with the same keys again and
+// again.
+func (k *ServiceKeys) Set(name string, permissions []core.Permission, keys []string) (changed bool, err error) {
 	const op = "ServiceKeys.Set"
 	if len(keys) == 0 {
-		return errs.NewConfigurationError(op, fmt.Sprintf("service %q has no key", name), nil)
+		return false, errs.NewConfigurationError(op, fmt.Sprintf("service %q has no key", name), nil)
 	}
 	held := service{name: name, permissions: make([]string, len(permissions))}
 	for i, p := range permissions {
 		held.permissions[i] = string(p)
 	}
-	digests := make([][sha256.Size]byte, len(keys))
-	for i, key := range keys {
+	digests := make(map[[sha256.Size]byte]bool, len(keys))
+	for _, key := range keys {
 		if !wellFormedServiceKey(key) {
-			return errs.NewConfigurationError(op, fmt.Sprintf("a key of service %q isn't %s and 64 lowercase hex characters", name, core.ServiceKeyPrefix), nil)
+			return false, errs.NewConfigurationError(op, fmt.Sprintf("a key of service %q isn't %s and 64 lowercase hex characters", name, core.ServiceKeyPrefix), nil)
 		}
-		digests[i] = sha256.Sum256([]byte(key))
+		digests[sha256.Sum256([]byte(key))] = true
 	}
 
 	k.mu.Lock()
 	defer k.mu.Unlock()
-	for _, digest := range digests {
-		if other, ok := k.byDigest[digest]; ok && other.name != name {
-			return errs.NewConfigurationError(op, fmt.Sprintf("services %q and %q have the same key", other.name, name), nil)
+	for digest := range digests {
+		other, ok := k.byDigest[digest]
+		if ok && other.name != name {
+			return false, errs.NewConfigurationError(op, fmt.Sprintf("services %q and %q have the same key", other.name, name), nil)
+		}
+		if !ok || !slices.Equal(other.permissions, held.permissions) {
+			changed = true
 		}
 	}
-	maps.DeleteFunc(k.byDigest, func(_ [sha256.Size]byte, s service) bool { return s.name == name })
-	for _, digest := range digests {
+	maps.DeleteFunc(k.byDigest, func(digest [sha256.Size]byte, s service) bool {
+		if s.name != name {
+			return false
+		}
+		if !digests[digest] {
+			changed = true
+		}
+		return true
+	})
+	for digest := range digests {
 		k.byDigest[digest] = held
 	}
-	return nil
+	return changed, nil
 }
 
 // lookup returns the service that has key. ok is false when no service has

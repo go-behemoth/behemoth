@@ -102,7 +102,7 @@ The client receives only `{"error": "internal server error"}` and the `X-Request
 
 ### Boot summary
 
-When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), whether a key-value store is configured (`kv`), whether `Boot` follows the secret source for new secrets (`secret_watch`), and the time between two purges of old rows (`purge_interval`). `secret_watch` is true for a source that reports new secrets, such as `secretsource.Dir`. It is false for one that can't, such as `secretsource.Env` or `crypto.StaticSecretSource`: rotating the secret then needs a restart. See [Secrets](secrets.md). A `purge_interval` of `0s` means that the instance purges nothing by itself. See [Remove old rows](core-tables.md#remove-old-rows).
+When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), whether a key-value store is configured (`kv`), whether `Boot` follows the secret source for new secrets (`secret_watch`), the [services](callers.md#let-another-service-call) that may call with a key (`services`) and those of them whose keys can change without a restart (`services_watched`), and the time between two purges of old rows (`purge_interval`). `secret_watch` is true for a source that reports new secrets, such as `secretsource.Dir`. It is false for one that can't, such as `secretsource.Env` or `crypto.StaticSecretSource`: rotating the secret then needs a restart. See [Secrets](secrets.md). A `purge_interval` of `0s` means that the instance purges nothing by itself. See [Remove old rows](core-tables.md#remove-old-rows).
 
 It also writes a warning at every start for each configuration that works but is probably not what you meant. One is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored. A setting that weakens a protection gets a warning too, such as `RouterConfig.Carrier.CookieInsecure`.
 
@@ -402,6 +402,7 @@ Durations are in seconds. Attribute values come from fixed sets (a route pattern
 | `behemoth.http.origin_refused` | counter | `reason` | requests the origin check refused; see [Cross-site requests](sessions.md#cross-site-requests) |
 | `behemoth.auth.sign_in` | counter | `outcome`, `reason` | sign-ins that finished or were refused |
 | `behemoth.auth.sign_up` | counter | `outcome`, `reason` | sign-ups that finished or were refused |
+| `behemoth.auth.service_key_refused` | counter | | calls refused because their service key belongs to no [service](callers.md#let-another-service-call) |
 | `behemoth.session.created` | counter | | sessions created |
 | `behemoth.session.revoked` | counter | | sessions revoked |
 | `behemoth.session.validated` | counter | `cache`, `outcome`, `reason` | session lookups by token, one per authenticated request |

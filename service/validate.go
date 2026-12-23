@@ -140,6 +140,9 @@ func (c *Config) check(parts Components) []error {
 	section("password", err)
 	_, err = crypto.NewArgon2idHasher(nil, c.PasswordLimit, nil, nil)
 	section("password_limit", err)
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
+		section("services."+name, c.Services[name].Validate(name))
+	}
 	section("purge", c.Purge.Validate())
 	section("outbound", c.Outbound.Validate())
 	if c.Mail != nil {
@@ -299,8 +302,9 @@ func (c *Config) checkRouter() []error {
 }
 
 // checkNames returns the names in c that nothing in app declares: a token
-// kind or a rate-limit rule that is misspelled, or whose plugin the file has
-// no section for. The setting under it would change nothing.
+// kind, a rate-limit rule, or a service's permission that is misspelled, or
+// whose plugin the file has no section for. The setting would change nothing.
+// It also returns the permissions that a service can't have.
 func (c *Config) checkNames(app *engine.PreparedApp) []error {
 	var found []error
 	for _, kind := range slices.Sorted(maps.Keys(c.Token.TTLOverrides)) {
@@ -314,6 +318,11 @@ func (c *Config) checkNames(app *engine.PreparedApp) []error {
 	for _, name := range slices.Sorted(maps.Keys(c.RateLimit.Rules)) {
 		if !app.RateLimits.HasRule(name) {
 			found = append(found, atf(fmt.Sprintf("rate_limit.rules[%q]", name), "no rule has this name"))
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Services)) {
+		if err := c.Services[name].CheckPermissions(app.Permissions); err != nil {
+			found = append(found, at("services."+name, err))
 		}
 	}
 	return found

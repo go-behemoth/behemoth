@@ -20,9 +20,22 @@ type PollingWatcher struct {
 }
 
 // NewPollingWatcher returns a watcher that loads source every interval. It
-// logs each load that fails through tel. A nil tel logs nothing.
+// logs each load that fails through tel. With a nil tel, it logs through the
+// telemetry of the key manager built over it (see [LoggingSecretSource]), and
+// a Watch that you call yourself logs nothing.
 func NewPollingWatcher(source SecretSource, interval time.Duration, tel *telemetry.Telemetry) *PollingWatcher {
 	return &PollingWatcher{SecretSource: source, interval: interval, tel: tel}
+}
+
+// WithTelemetry returns a copy of p that logs through tel, or p itself when it
+// was built with a telemetry.
+func (p *PollingWatcher) WithTelemetry(tel *telemetry.Telemetry) SecretSource {
+	if p.tel != nil {
+		return p
+	}
+	with := *p
+	with.tel = tel
+	return &with
 }
 
 // Watch loads the source every interval until ctx is done, and then returns
@@ -68,5 +81,8 @@ func (p *PollingWatcher) Watch(ctx context.Context, onUpdate func(map[int]string
 	}
 }
 
-// A compile-time check to ensure that PollingWatcher implements WatchableSecretSource
-var _ WatchableSecretSource = (*PollingWatcher)(nil)
+// Compile-time checks that PollingWatcher can be watched and takes a telemetry.
+var (
+	_ WatchableSecretSource = (*PollingWatcher)(nil)
+	_ LoggingSecretSource   = (*PollingWatcher)(nil)
+)

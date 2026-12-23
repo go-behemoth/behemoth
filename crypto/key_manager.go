@@ -64,11 +64,14 @@ type DefaultKeyManager struct {
 // NewDefaultKeyManager loads source once, with ctx, and returns a key manager over its secrets.
 // It doesn't start any watcher process: See [DefaultKeyManager.Watch].
 // Before it loads source, it returns a configuration error for a nonzero MinSecretBytes under 32.
+// A source that logs and has no telemetry of its own logs through tel ([SourceWithTelemetry]).
 func NewDefaultKeyManager(ctx context.Context, cfg KeyManagerConfig, source SecretSource, tel *telemetry.Telemetry) (*DefaultKeyManager, error) {
 	cfg, err := cfg.withDefaults()
 	if err != nil {
 		return nil, err
 	}
+	// Before tel is named: the source names the component itself.
+	source = SourceWithTelemetry(source, tel)
 	tel = telemetry.OrDefault(tel).Named("crypto")
 	raw, current, err := source.Load(ctx)
 	if err != nil {

@@ -318,3 +318,18 @@ func TestDirWatchUsesTheDefaultInterval(t *testing.T) {
 	require.NoError(t, <-done)
 	assert.Zero(t, got.count())
 }
+
+// WithTelemetry gives a Dir without a Telemetry one, as a Dir from Decode
+// needs, and leaves a Dir that has one as it is.
+func TestDirWithTelemetry(t *testing.T) {
+	own, _ := telemetrytest.New()
+	given, _ := telemetrytest.New()
+	decoded, err := secretsource.Decode(map[string]any{"dir": "/run/secrets/orders"})
+	require.NoError(t, err)
+
+	with := crypto.SourceWithTelemetry(decoded, given)
+	assert.Same(t, given, with.(secretsource.Dir).Telemetry)
+	assert.Equal(t, "/run/secrets/orders", with.(secretsource.Dir).Path)
+	with = crypto.SourceWithTelemetry(secretsource.Dir{Telemetry: own}, given)
+	assert.Same(t, own, with.(secretsource.Dir).Telemetry)
+}

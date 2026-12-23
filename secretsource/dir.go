@@ -43,7 +43,10 @@ type Dir struct {
 	// DefaultInterval, and a negative interval is an error.
 	Interval time.Duration
 
-	// Telemetry logs each load of Watch that fails. Nil logs nothing.
+	// Telemetry logs each load of Watch that fails. Nil means the telemetry
+	// of what watches the Dir, which is engine.Boot's for the master secret
+	// and for a service's key. A Watch that you call yourself then logs
+	// nothing.
 	Telemetry *telemetry.Telemetry
 
 	fsys fs.FS // nil: the directory at Path; a test sets it
@@ -148,4 +151,13 @@ func (d Dir) Watch(ctx context.Context, onUpdate func(map[int]string, int)) erro
 }
 
 // A compile-time check that Dir implements crypto.WatchableSecretSource.
+// WithTelemetry returns d with tel as its Telemetry, or d as it is when it has
+// one. The key manager calls it, so that a Dir from [Decode] logs too.
+func (d Dir) WithTelemetry(tel *telemetry.Telemetry) crypto.SecretSource {
+	if d.Telemetry == nil {
+		d.Telemetry = tel
+	}
+	return d
+}
+
 var _ crypto.WatchableSecretSource = Dir{}

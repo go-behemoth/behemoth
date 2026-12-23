@@ -40,7 +40,7 @@ prepare
   Config.check        each section's own checks
   engine.BuildPlugins
   engine.Prepare
-  Config.checkNames   token kinds and rate-limit rules, against the catalogs of Prepare
+  Config.checkNames   token kinds, rate-limit rules, and services' permissions, against the catalogs of Prepare
 ```
 
 `prepare` reads no secret and opens no connection. A file can then be checked in CI, where neither exists, and a command that does need them starts from the same result.
@@ -56,7 +56,7 @@ start
   migration.MissingTables   refuses a database that needs a migration
   messaging.NewMailPoster   and NewSMSPoster, for the sections the file has
     CheckSecret             so that a missing secret stops the start
-  engine.Boot               reads the master secret
+  engine.Boot               reads the master secret and the services' keys
 ```
 
 `start` takes the HTTP driver and the telemetry from its caller. Without a driver, it only checks: it sets `BootConfig.CheckOnly`, so `Boot` builds and checks the routes, writes nothing, and starts nothing. A step that fails closes what `start` opened before it returns, and a `Boot` that fails stops what it started itself.
@@ -564,4 +564,5 @@ The service reads its file at the start, and Compose recreates a container only 
 
 - a plugin that sends mail or SMS, in a file without the section for it
 - a session cookie that doesn't fit the base URL (`checkCookieAgainstBaseURL` in `engine`)
+- a service's key that can't be read, is malformed, or belongs to another service too (`loadServices` in `engine`)
 - a secret or a database that can't be read

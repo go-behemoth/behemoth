@@ -45,7 +45,8 @@ type running struct {
 //     needs it.
 //  3. It builds the mail and SMS senders, and checks that the secrets they
 //     sign with can be read.
-//  4. It calls engine.Boot, which reads the master secret.
+//  4. It calls engine.Boot, which reads the master secret and the keys of the
+//     services that may call.
 //
 // driver serves the routes. With a nil driver, start only checks whether the
 // service can start (engine.BootConfig.CheckOnly): it does the same steps and
@@ -174,6 +175,7 @@ func (c *Config) bootConfig() engine.BootConfig {
 	boot.Crypto.Password = c.Password
 	boot.Crypto.PasswordLimit = c.PasswordLimit
 	boot.RateLimit = c.RateLimit
+	boot.Services = c.Services
 	boot.Session = c.Session
 	boot.Token = c.Token
 	boot.AllowMissingSecretVersions = c.AllowMissingSecretVersions

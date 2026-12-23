@@ -17,11 +17,20 @@ func testKey(digit string) string {
 	return core.ServiceKeyPrefix + strings.Repeat(digit, 64)
 }
 
+// setKeys gives a service its keys through k.Set, which has to accept them, and
+// returns whether they changed.
+func setKeys(t *testing.T, k *ServiceKeys, name string, permissions []core.Permission, keys []string) (changed bool) {
+	t.Helper()
+	changed, err := k.Set(name, permissions, keys)
+	require.NoError(t, err)
+	return changed
+}
+
 // A service is found by each of its keys, and Set replaces what it had.
 func TestServiceKeysSet(t *testing.T) {
 	k := NewServiceKeys()
-	require.NoError(t, k.Set("orders", []core.Permission{"user:read"}, []string{testKey("a"), testKey("b")}))
-	require.NoError(t, k.Set("billing", []core.Permission{"user:delete"}, []string{testKey("c")}))
+	setKeys(t, k, "orders", []core.Permission{"user:read"}, []string{testKey("a"), testKey("b")})
+	setKeys(t, k, "billing", []core.Permission{"user:delete"}, []string{testKey("c")})
 
 	for _, digit := range []string{"a", "b"} {
 		s, ok := k.lookup(testKey(digit))
@@ -31,7 +40,7 @@ func TestServiceKeysSet(t *testing.T) {
 	_, ok := k.lookup(testKey("d"))
 	assert.False(t, ok, "a key of no service")
 
-	require.NoError(t, k.Set("orders", []core.Permission{"user:create"}, []string{testKey("b"), testKey("d")}))
+	setKeys(t, k, "orders", []core.Permission{"user:create"}, []string{testKey("b"), testKey("d")})
 	_, ok = k.lookup(testKey("a"))
 	assert.False(t, ok, "the key that was left out stops working")
 	for _, digit := range []string{"b", "d"} {
@@ -47,11 +56,36 @@ func TestServiceKeysSet(t *testing.T) {
 	assert.False(t, ok, "a nil set has no key")
 }
 
+// Set reports a change of the keys or of the permissions. The same keys again,
+// in any order and with one twice, are no change.
+func TestServiceKeysSetReportsAChange(t *testing.T) {
+	k := NewServiceKeys()
+	read, write := []core.Permission{"user:read"}, []core.Permission{"user:write"}
+	a, b, c := testKey("a"), testKey("b"), testKey("c")
+	for _, step := range []struct {
+		name        string
+		permissions []core.Permission
+		keys        []string
+		want        bool
+	}{
+		{"the first keys", read, []string{a, b}, true},
+		{"the same again", read, []string{b, a, a}, false},
+		{"one added", read, []string{a, b, c}, true},
+		{"one removed", read, []string{b, c}, true},
+		{"one replaced", read, []string{b, a}, true},
+		{"other permissions", write, []string{a, b}, true},
+	} {
+		assert.Equal(t, step.want, setKeys(t, k, "orders", step.permissions, step.keys), step.name)
+	}
+	assert.True(t, setKeys(t, k, "billing", nil, []string{c}), "another service's first key")
+	assert.False(t, setKeys(t, k, "orders", write, []string{a, b}), "another service's keys are no change")
+}
+
 // A refused Set changes nothing, and its error holds no key.
 func TestServiceKeysSetRefuses(t *testing.T) {
 	k := NewServiceKeys()
-	require.NoError(t, k.Set("orders", nil, []string{testKey("a")}))
-	require.NoError(t, k.Set("billing", nil, []string{testKey("c")}))
+	setKeys(t, k, "orders", nil, []string{testKey("a")})
+	setKeys(t, k, "billing", nil, []string{testKey("c")})
 
 	for name, tc := range map[string]struct {
 		keys []string
@@ -66,7 +100,8 @@ func TestServiceKeysSetRefuses(t *testing.T) {
 		"another service's key":  {[]string{testKey("b"), testKey("c")}, `services "billing" and "orders" have the same key`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			err := k.Set("orders", nil, tc.keys)
+			changed, err := k.Set("orders", nil, tc.keys)
+			assert.False(t, changed)
 			assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
 			assert.ErrorContains(t, err, tc.want)
 			for _, key := range tc.keys {
@@ -86,7 +121,7 @@ func TestServiceKeysSetRefuses(t *testing.T) {
 // throughout. The race detector checks the rest.
 func TestServiceKeysAreSafeForConcurrentUse(t *testing.T) {
 	k := NewServiceKeys()
-	require.NoError(t, k.Set("orders", nil, []string{testKey("a")}))
+	setKeys(t, k, "orders", nil, []string{testKey("a")})
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
@@ -97,8 +132,8 @@ func TestServiceKeysAreSafeForConcurrentUse(t *testing.T) {
 		})
 	}
 	for range 200 {
-		require.NoError(t, k.Set("orders", nil, []string{testKey("a"), testKey("b")}))
-		require.NoError(t, k.Set("orders", nil, []string{testKey("a")}))
+		setKeys(t, k, "orders", nil, []string{testKey("a"), testKey("b")})
+		setKeys(t, k, "orders", nil, []string{testKey("a")})
 	}
 	wg.Wait()
 }

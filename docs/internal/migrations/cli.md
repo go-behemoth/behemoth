@@ -109,15 +109,15 @@ Its steps (`run` in `cmd/behemoth/main.go`):
 
 In `examples/cli`, `behemoth generate` takes about half a second with a warm build cache, the build and the link included.
 
-`[Convention, important]` The launcher has no logic of its own. The commands that run are those of the behemoth version in the application's `go.mod`, the version that also boots the application. A newer launcher does not bring newer commands, and an older one does not hold them back. `secret generate` is the one exception, and runs from the launcher's own version. It reads nothing of the application, and prints the same two forms, 64 hex characters or with `-webhook` a `whsec_` secret, whichever version runs it. Keep it that way: a command whose output depends on the version belongs in `cli` alone.
+`[Convention, important]` The launcher has no logic of its own. The commands that run are those of the behemoth version in the application's `go.mod`, the version that also boots the application. A newer launcher does not bring newer commands, and an older one does not hold them back. `secret generate` is the one exception, and runs from the launcher's own version. It reads nothing of the application, and prints the same forms, whichever version runs it: 64 hex characters, a `whsec_` secret with `-webhook`, or a `bhsvc_` key with `-service`. A launcher from before a flag existed refuses the flag. Keep it that way: a command whose output depends on the version belongs in `cli` alone.
 
 `[Convention]` The launcher links no database driver. It imports the standard library and `internal/secretcmd`, which imports only the standard library, so `go install` works without cgo whatever database the application uses. `TestLauncherNeedsOnlyTheStandardLibrary` checks the imports of both packages. `TestPackageLayout` can't: it skips imports from outside the module, and its row lets the launcher import `cli`, `engine` and every earlier row.
 
-**`secret generate`, in `internal/secretcmd`.** `secretcmd.Run(program, args, random, stdout, stderr)` runs `behemoth secret` and returns its exit code. `program` is the name in the usage and the messages, `behemothd` for the standalone service. Its one command, `generate`, reads 32 bytes from `random` with `io.ReadFull`, and prints them as 64 lowercase hex characters and a newline. With `-webhook` it prints the bytes as `whsec_` and standard base64, the form `webhook.ParseSecret` takes (ADR-0017). The package can't import `webhook`, so it has the prefix as a constant of its own, and `TestGenerateFeedsAWebhook` checks the output against `webhook`. The exit codes match `cli`'s:
+**`secret generate`, in `internal/secretcmd`.** `secretcmd.Run(program, args, random, stdout, stderr)` runs `behemoth secret` and returns its exit code. `program` is the name in the usage and the messages, `behemothd` for the standalone service. Its one command, `generate`, reads 32 bytes from `random` with `io.ReadFull`, and prints them as 64 lowercase hex characters and a newline. With `-webhook` it prints the bytes as `whsec_` and standard base64, the form `webhook.ParseSecret` takes (ADR-0017). The package can't import `webhook`, so it has the prefix as a constant of its own, and `TestGenerateFeedsAWebhook` checks the output against `webhook`. With `-service` it prints `bhsvc_` and the same hex, a service key ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)). That prefix is a constant of its own too, and `TestGenerateFeedsAService` checks the output against `auth.ServiceKeys`. The exit codes match `cli`'s:
 
 - 0: it printed the secret, or the usage that `secret help`, `secret -h` or `secret generate -h` asks for
 - 1: the read failed or gave fewer than 32 bytes, or the write failed
-- 2: no command, a command other than `generate`, an unknown flag such as `-bytes`, or an argument after `generate`
+- 2: no command, a command other than `generate`, an unknown flag such as `-bytes`, `-webhook` and `-service` together, or an argument after `generate`
 
 An error on stderr holds no part of the secret, and a failed read prints nothing on stdout. `cli.Run`, the launcher, and the service pass `crypto/rand.Reader`. The tests pass their own readers, to check the encoding and the failures. The package is under `internal/`, so no application can import it.
 
@@ -228,7 +228,7 @@ For an application with `MigrationConfig.NoFolder`, the roles change: `generate`
 
 ## The launcher runs `secret generate` itself
 
-**Context:** `behemoth secret generate` prints a new master secret, or a webhook secret. It needs nothing of the application, and is useful where there is none: before a project has its setup, or on the machine an operator creates a Kubernetes Secret from.
+**Context:** `behemoth secret generate` prints a new master secret, a webhook secret, or a service key. It needs nothing of the application, and is useful where there is none: before a project has its setup, or on the machine an operator creates a Kubernetes Secret from.
 
 **Options considered:**
 

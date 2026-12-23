@@ -78,10 +78,10 @@ func (c Config) Validate() error {
 }
 
 // Source checks c with Validate and returns the source it names: a [Dir],
-// which logs each failed read through tel, or an [Env]. A nil tel logs
-// nothing. Source reads nothing itself. The source's first Load does, which
-// the key manager makes in engine.Boot, and that is where a missing directory
-// or an unset variable fails.
+// which logs each failed read through tel, or an [Env]. With a nil tel, the
+// Dir logs through the telemetry of engine.Boot. Source reads nothing itself.
+// The source's first Load does, which the key manager makes in engine.Boot,
+// and that is where a missing directory or an unset variable fails.
 func (c Config) Source(tel *telemetry.Telemetry) (crypto.SecretSource, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err

@@ -40,8 +40,7 @@ import (
 // variable at each Load, so a missing file or an unset variable fails the
 // first Load, which the OAuth plugin makes at Init.
 //
-// The master secret has a section of its own, [Config]. A Dir from Decode has
-// no Telemetry, so a key manager over it would log no failed read.
+// The master secret has a section of its own, [Config].
 func Decode(value any) (crypto.SecretSource, error) {
 	const want = "want {file: <path>}, {dir: <path>} or {env: <variable>}"
 	m := reflect.ValueOf(value)

@@ -77,6 +77,7 @@ Every other key keeps its default when you leave it out. The sections are:
 | `log` | [The level of the log](#read-the-log) |
 | `router` | [Router settings](configuration-files.md#router-settings), and how the session token travels |
 | `session`, `token`, `jwt`, `rate_limit`, `password`, `password_limit`, `audit`, `outbound` | [Boot's options](configuration-files.md#set-boots-options). Without `password_limit.max_concurrent`, `serve` sets it from the container's memory limit: see [Fit the container's memory limit](#fit-the-containers-memory-limit). |
+| `services` | [The services that may call](#let-another-service-call) with a key of their own |
 | `purge` | [The removal of old rows](configuration-files.md#purge-old-rows). The service purges every hour unless you set `interval`, and `interval: 0s` turns the purges off. |
 | `mail`, `sms` | [Where messages are posted](configuration-files.md#post-mail-and-sms-messages). A plugin that sends messages needs the section for them. |
 | `plugins` | [A section for each plugin](configuration-files.md#write-the-file) that the service runs |
@@ -90,7 +91,7 @@ Connection strings and secrets stay out of the file. A key such as `dsn` names a
 
 ### Make the secrets
 
-`behemothd secret generate` prints a new master secret, and with `-webhook` a secret for the `mail` and `sms` sections. It reads no configuration file. These commands fill a directory for `secrets.dir`, and write a file for `mail.secret.file`:
+`behemothd secret generate` prints a new master secret, with `-webhook` a secret for the `mail` and `sms` sections, and with `-service` a key for the `services` section. It reads no configuration file. These commands fill a directory for `secrets.dir`, and write a file for `mail.secret.file`:
 
 ```bash
 mkdir secrets
@@ -100,6 +101,21 @@ echo 1 > secrets/current
 ```
 
 [Secrets](secrets.md) explains the files of the directory, and how to rotate the master secret. Give the webhook secret to the service that receives the messages too, as [Post messages to a URL](message-posting.md) shows.
+
+### Let another service call
+
+`services` lists the services that may call this one as themselves, by name:
+
+```yaml
+services:
+  support:
+    key: {dir: /run/secrets/support}
+    permissions: ["user:reset_two_factor"]
+```
+
+`key` names the place of the service's key, and `permissions` the admin permissions that it needs. No route of the plugins that come with the service requires an admin permission, so the section is for a [build with a plugin of your own](#add-a-plugin-or-a-database-of-your-own) whose routes do.
+
+[Callers](callers.md#let-another-service-call) shows how the service sends its key, and how to make a key and replace it without a restart. There, `BootConfig.Services` is this section.
 
 ### Choose a migration path
 
@@ -157,7 +173,7 @@ Some messages use the name of the Go field, as the second line does: `SessionCon
 Some problems show only after others are fixed:
 
 - The sections are checked once the file is valid YAML, its version is right, and every key and value in it can be read.
-- The token kinds in `token.ttl_overrides` and the rule names in `rate_limit.rules` are checked once the plugins have no problem, since the plugins declare them.
+- The token kinds in `token.ttl_overrides`, the rule names in `rate_limit.rules`, and the permissions in `services` are checked once the plugins have no problem, since the plugins declare them.
 
 The exit code is 0 when there is no problem, 1 when there is one, and 2 for an unknown command or flag.
 
@@ -171,7 +187,7 @@ behemothd config validate -config config.yaml -database
 
 The command needs every secret that the file names, and checks these points:
 
-- whether the secrets can be read, and whether the database can be reached
+- whether the secrets can be read, whether each service in `services` has a key in the right form and no other service has the same one, and whether the database can be reached
 - whether the Redis server of `key_value` can be reached
 - whether the certificate and the key of `server.tls` can be read, and make a pair
 - whether the database has the tables and columns that the service needs

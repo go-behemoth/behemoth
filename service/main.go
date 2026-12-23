@@ -59,8 +59,9 @@ const defaultConfigPath = "/etc/behemoth/config.yaml"
 //     it with -confirm.
 //   - "generate" writes the next migration to a folder, for a file that
 //     leaves the migrations to another tool.
-//   - "secret generate" prints a new master secret, or with -webhook a secret
-//     that signs the posted messages. It reads no configuration file.
+//   - "secret generate" prints a new master secret, with -webhook a secret
+//     that signs the posted messages, or with -service the key of a service
+//     that calls. It reads no configuration file.
 //
 // An interrupt and SIGTERM, which a container's platform sends to stop it,
 // cancel the command. serve then stops within server.shutdown_timeout.

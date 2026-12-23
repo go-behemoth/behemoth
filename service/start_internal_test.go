@@ -24,6 +24,7 @@ import (
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/identity"
 	"github.com/go-behemoth/behemoth/messaging"
 	"github.com/go-behemoth/behemoth/migration"
 	"github.com/go-behemoth/behemoth/schema"
@@ -229,6 +230,36 @@ func startWith(t *testing.T, file string, db *testDatabase, driver httpapi.Frame
 
 func quiet() *telemetry.Telemetry {
 	return telemetry.New(telemetry.NewTextLogger(io.Discard, 0), nil, nil)
+}
+
+// servicesSection returns the services section with the service orders, whose
+// key is in dir, the directory of secretFiles.
+func servicesSection(dir string) string {
+	return "{orders: {key: {dir: " + dir + "/orders}, permissions: ['user:set_password']}}"
+}
+
+// writeServiceKey writes key as version 1 of the key of servicesSection.
+func writeServiceKey(t *testing.T, dir, key string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "orders"), 0o700))
+	for name, content := range map[string]string{"1": key, "current": "1"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "orders", name), []byte(content+"\n"), 0o600))
+	}
+}
+
+// A service that the file lists is recognized by its key, and holds the
+// permission listed for it.
+func TestStartWithAServiceThatCalls(t *testing.T) {
+	dir, key := secretFiles(t), core.ServiceKeyPrefix+masterSecret
+	writeServiceKey(t, dir, key)
+	db := &testDatabase{events: &events{}}
+	svc, err := startWith(t, startFile(dir, "https://m.example.com", map[string]string{"services": servicesSection(dir)}), db, &routes{})
+	require.NoError(t, err)
+	auth := svc.instance.Auth
+	caller, _ := auth.Authenticator.Authenticate(t.Context(), &core.Credential{Kind: core.CredentialService, Value: key}, identity.Peer{})
+	assert.Equal(t, identity.Principal{Type: identity.PrincipalService, ID: "orders"}, caller.Principal())
+	assert.NoError(t, auth.Access.RequireAdmin(identity.WithCaller(t.Context(), caller), "user:set_password"))
+	require.NoError(t, svc.close(t.Context()))
 }
 
 // The whole life of a service: it serves the routes, it sends through the two

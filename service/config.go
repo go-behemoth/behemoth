@@ -79,6 +79,10 @@ type Config struct {
 	JWT crypto.JWTConfig `config:"jwt"`
 	// RateLimit changes the rate-limit rules.
 	RateLimit core.RateLimitConfig `config:"rate_limit"`
+	// Services lists the services that may call this one as themselves, each
+	// with its key and its permissions, by name. It is
+	// engine.BootConfig.Services.
+	Services map[string]core.ServiceConfig `config:"services"`
 	// Password sets the cost of a password hash. Nil means the defaults.
 	Password *crypto.Params `config:"password"`
 	// PasswordLimit bounds the password hashes that run at once.
