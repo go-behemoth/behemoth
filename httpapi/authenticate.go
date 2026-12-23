@@ -6,14 +6,20 @@ import (
 )
 
 // AuthenticateRequests returns the stage that authenticates a request before
-// its route's own middlewares run. It reads the session token where the
-// carrier's delivery says (TokenCarrier.Extract), has authn build the
-// caller, and puts the
-// caller on the context, replacing any caller the context carried. It then
-// has the carrier write back what the outcome asks for: a session that has
-// ended loses its cookie (Clear), and the cookie of a session the rolling
-// expiration extended comes back with the new date (Extend). That response carries the session token, so it is
-// marked Cache-Control: no-store after the handler has run.
+// its route's own middlewares run. It reads the request's credential, has
+// authn build the caller, and puts the caller on the context, replacing any
+// caller the context carried.
+//
+// The credential is a service key when the request has one as a bearer token
+// (core.IsServiceKey), whatever the carrier's delivery is, and a cookie next
+// to it is then ignored. Otherwise it is the session token, which the stage
+// reads where the delivery says (TokenCarrier.Extract).
+//
+// The stage then has the carrier write back what the outcome asks for: a
+// session that has ended loses its cookie (Clear), and the cookie of a
+// session the rolling expiration extended comes back with the new date
+// (Extend). That response carries the session token, so it is marked
+// Cache-Control: no-store after the handler has run.
 //
 // The router applies it to every route (Router.ApplyAuthentication). ipCfg
 // resolves the client's address; nil trusts no proxy.
@@ -29,7 +35,9 @@ func AuthenticateRequests(authn core.Authenticator, carrier *TokenCarrier, ipCfg
 			if r := rctx.Request; r != nil {
 				peer.IPAddress = ClientIP(r, ipCfg)
 				peer.UserAgent = r.UserAgent()
-				if t, ok := carrier.Extract(r); ok {
+				if key, ok := bearerToken(r); ok && core.IsServiceKey(key) {
+					cred = &core.Credential{Kind: core.CredentialService, Value: key}
+				} else if t, ok := carrier.Extract(r); ok {
 					token = t
 					cred = &core.Credential{Kind: core.CredentialSession, Value: t}
 				}

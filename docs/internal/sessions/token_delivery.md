@@ -122,7 +122,7 @@ Extend(rctx *RequestContext, rawToken string, expiresAt time.Time) (written bool
 
 The authentication stage is where both are called, for every request that carries a token, whatever its route:
 
-1. `Extract` reads the token, and `DefaultAuthenticator` resolves it with `Get`. A request without a usable session goes on as an anonymous caller: see *What the session check answers* below.
+1. `Extract` reads the token, and `DefaultAuthenticator` resolves it with `Get`. A bearer value in the form of a service key (`core.IsServiceKey`) is taken before that, under every delivery, and the steps below don't apply to it: see [ADR-0020](../decisions/0020-authenticating-services-with-keys.md). A request without a usable session goes on as an anonymous caller: see *What the session check answers* below.
 2. `Touch` is handed the validated session and decides whether an extension is due. It returns the session with its new expiry, or nil when it wrote nothing.
 3. On an extension, the authenticator reports the extended session in `AuthOutcome.Extended`, and `Extend` sets the cookie again with the same token and the new `Expires`, and reports that it did. The extended session is the caller's session, so the handler reads the expiry the client now has.
 4. The handler runs.
@@ -147,6 +147,7 @@ The authentication stage resolves the token of every request, and a request with
 | `Get` found no session for the token (not found) | a session error, `session_invalid`, wrapping the not-found error | `401 {"error": "invalid session", "code": "session_invalid"}` | called |
 | the session is revoked or expired | `Get`'s session error, unchanged | `401` with `session_revoked` or `session_expired` | called |
 | the session waits for a second factor | a session error, `session_pending` | `401` with `session_pending` | not called |
+| the bearer value is a service key of no service | an unauthorized error, `service_key_invalid` | `401 {"error": "invalid service key", "code": "service_key_invalid"}` | not called |
 | anything else went wrong in `Get`: the database, a key | that error, unchanged | `500` with a generic message; logged at Error | not called |
 
 The error is the caller's `AuthError`, which the authenticator set; for a request without a token it is nil, and `RequireSession` names `session_missing` itself. The stage calls `Clear` before the route runs, whatever the route, when the authenticator reports `AuthOutcome.Ended`.
@@ -155,6 +156,7 @@ The error is the caller's `AuthError`, which the authenticator set; for a reques
 - **A failure is not a refusal.** A `401` tells a client that its session is gone, and a client acts on that by signing the user out. When the database is down the session may be perfectly good, so the error passes through and becomes a `500`, which also puts it in the log at Error and marks the request's span as failed.
 - **A session that is gone loses its cookie.** Invalid, revoked, and expired are final (`sessionIsGone` in `auth/authenticator.go`), so the authenticator reports `Ended` and the stage calls `Clear` before the route runs. The `Set-Cookie` is on the recorder by then, and the route's answer, or the router's mapping of `RequireSession`'s error, goes out in the same response. A pending session is still live and needs its cookie to present the second factor. An error that is not one of the three says the lookup failed, not what became of the session, so nothing is taken from the client.
 - **`RequireFreshSession`** adds one more refusal after these, `session_not_fresh`, also a session error. The session is live, so the cookie stays.
+- **A service has no session.** A caller with a valid service key gets `session_missing` from `RequireSession`, as a system caller does. A cookie next to the key is ignored and stays.
 
 ## Defaults
 

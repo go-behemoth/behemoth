@@ -1007,7 +1007,7 @@ func TestSessionRecordsItsFirstFactor(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, password, stored.Factors, "from the database")
 
-	caller, _ := auth.NewAuthenticator(sm, nil).Authenticate(ctx, &core.Credential{Kind: core.CredentialSession, Value: raw}, identity.Peer{})
+	caller, _ := auth.NewAuthenticator(sm, nil, nil).Authenticate(ctx, &core.Credential{Kind: core.CredentialSession, Value: raw}, identity.Peer{})
 	ref, ok := caller.Session()
 	require.True(t, ok, "a pending session stays on the caller")
 	assert.Equal(t, password, ref.Factors)
@@ -1044,7 +1044,7 @@ func TestSessionPromotionRenewsTheToken(t *testing.T) {
 
 	_, err = sm.Get(ctx, pendingRaw)
 	assert.True(t, errs.IsNotFound(err), "the pending token stops working, in the cache too: %v", err)
-	caller, outcome := auth.NewAuthenticator(sm, nil).Authenticate(ctx, &core.Credential{Kind: core.CredentialSession, Value: pendingRaw}, identity.Peer{})
+	caller, outcome := auth.NewAuthenticator(sm, nil, nil).Authenticate(ctx, &core.Credential{Kind: core.CredentialSession, Value: pendingRaw}, identity.Peer{})
 	assert.True(t, errs.IsCode(caller.AuthError(), errs.CodeSessionInvalid), "%v", caller.AuthError())
 	assert.True(t, outcome.Ended, "a client takes the pending token back")
 	active, err := sm.Validate(ctx, raw)
@@ -1195,7 +1195,7 @@ func TestSessionCreateTakesIPAndUserAgentFromTheCaller(t *testing.T) {
 		req.Header.Set("User-Agent", "test-agent/1.0")
 		req.Header.Set("X-Forwarded-For", "198.51.100.9")
 		var sess *models.Session
-		stage := httpapi.AuthenticateRequests(auth.NewAuthenticator(sm, nil), httpapi.NewTokenCarrier(httpapi.TokenCarrierConfig{}), ipCfg)
+		stage := httpapi.AuthenticateRequests(auth.NewAuthenticator(sm, nil, nil), httpapi.NewTokenCarrier(httpapi.TokenCarrierConfig{}), ipCfg)
 		handler := stage(func(rctx *httpapi.RequestContext) error {
 			var err error
 			sess, _, err = sm.Create(rctx.Ctx, "u1", active)
@@ -2363,7 +2363,7 @@ func TestSessionPointsAreDeclaredUnderBoot(t *testing.T) {
 // ("" is the cookie).
 func authenticated(sm core.SessionManager, delivery httpapi.TokenDelivery, next httpapi.HandlerFunc) httpapi.HandlerFunc {
 	carrier := httpapi.NewTokenCarrier(httpapi.TokenCarrierConfig{Delivery: delivery})
-	return httpapi.AuthenticateRequests(auth.NewAuthenticator(sm, nil), carrier, nil)(next)
+	return httpapi.AuthenticateRequests(auth.NewAuthenticator(sm, nil, nil), carrier, nil)(next)
 }
 
 // requireSession is what a route behind RequireSession runs: the

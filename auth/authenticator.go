@@ -13,16 +13,18 @@ import (
 
 // DefaultAuthenticator is the Authenticator Boot builds. It resolves a
 // session token through the session manager and applies the rolling
-// expiration.
+// expiration. It looks up a service key in a [ServiceKeys].
 type DefaultAuthenticator struct {
 	sessions core.SessionManager
-	log      telemetry.Logger
+	services *ServiceKeys
+	tel      *telemetry.Telemetry
 }
 
-// NewAuthenticator returns the authenticator of the session tokens sessions
-// issued. tel may be nil.
-func NewAuthenticator(sessions core.SessionManager, tel *telemetry.Telemetry) *DefaultAuthenticator {
-	return &DefaultAuthenticator{sessions: sessions, log: telemetry.OrDefault(tel).Named("auth").Logger}
+// NewAuthenticator returns the authenticator of the session tokens that
+// sessions issued and of the service keys in services. With a nil services,
+// it refuses every service key. tel may be nil.
+func NewAuthenticator(sessions core.SessionManager, services *ServiceKeys, tel *telemetry.Telemetry) *DefaultAuthenticator {
+	return &DefaultAuthenticator{sessions: sessions, services: services, tel: telemetry.OrDefault(tel).Named("auth")}
 }
 
 // Authenticate implements [core.Authenticator].
@@ -32,12 +34,21 @@ func NewAuthenticator(sessions core.SessionManager, tel *telemetry.Telemetry) *D
 // as it was found. A session that waits for a second factor makes the caller
 // anonymous with errs.CodeSessionPending, and the caller keeps the session
 // for the second-factor flow.
+//
+// A service key makes the caller the service that has the key. A key of no
+// service makes it anonymous with errs.CodeServiceKeyInvalid. No session is
+// looked up in either case.
 func (a *DefaultAuthenticator) Authenticate(ctx context.Context, cred *core.Credential, peer identity.Peer) (identity.Caller, core.AuthOutcome) {
 	const op = "Authenticate"
 	if cred == nil {
 		return identity.Anonymous(peer), core.AuthOutcome{}
 	}
-	if cred.Kind != core.CredentialSession {
+	if cred.Kind == core.CredentialService {
+		return a.service(ctx, cred.Value, peer), core.AuthOutcome{}
+	}
+	// A transport that doesn't tell the two credentials apart presents a
+	// service key as a session token. A key is never looked up as a session.
+	if cred.Kind != core.CredentialSession || core.IsServiceKey(cred.Value) {
 		err := errs.NewSessionError(op, errs.CodeSessionInvalid, nil)
 		return identity.Unauthenticated(peer, err, nil), core.AuthOutcome{}
 	}
@@ -53,7 +64,7 @@ func (a *DefaultAuthenticator) Authenticate(ctx context.Context, cred *core.Cred
 		if !errs.IsCategory(err, errs.CategorySession) {
 			// The call goes on as anonymous, so a public flow never returns
 			// this error; this line reports it.
-			a.log.Warn(ctx, "session lookup failed; the call is anonymous", telemetry.ErrorFields(err))
+			a.tel.Logger.Warn(ctx, "session lookup failed; the call is anonymous", telemetry.ErrorFields(err))
 		}
 		return identity.Unauthenticated(peer, err, nil), core.AuthOutcome{Ended: sessionIsGone(err)}
 	}
@@ -70,6 +81,18 @@ func (a *DefaultAuthenticator) Authenticate(ctx context.Context, cred *core.Cred
 		outcome.Extended = &ref
 	}
 	return identity.SignedIn(sessionRef(session), peer), outcome
+}
+
+// service returns the caller of a call from peer that presented key: the
+// service that has the key, or an anonymous caller. A refused key is counted
+// and not logged, since anyone can send one.
+func (a *DefaultAuthenticator) service(ctx context.Context, key string, peer identity.Peer) identity.Caller {
+	s, ok := a.services.lookup(key)
+	if !ok {
+		a.tel.Count(ctx, telemetry.MetricServiceKeyRefused, nil)
+		return identity.Unauthenticated(peer, errs.NewServiceKeyInvalid("Authenticate"), nil)
+	}
+	return identity.Service(s.name, s.permissions, peer)
 }
 
 // sessionRef returns the plain data of session that a caller carries.

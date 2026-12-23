@@ -69,7 +69,7 @@ The plugins planned next act on the signed-in user's own account: a second facto
 As built in step 2, in package `identity`:
 
 ```go
-type PrincipalType string // PrincipalUser, PrincipalService (not built), PrincipalSystem
+type PrincipalType string // PrincipalUser, PrincipalService, PrincipalSystem
 
 // Principal is who an operation runs for. The zero value is nobody.
 type Principal struct {
@@ -109,9 +109,10 @@ func (c Caller) For(userID string) Caller // ErrInvalidFor on any caller but a s
 func Anonymous(peer Peer) Caller
 func Unauthenticated(peer Peer, reason error, pending *SessionRef) Caller
 func SignedIn(session SessionRef, peer Peer) Caller
+func Service(name string, permissions []string, peer Peer) Caller
 ```
 
-A grant is all of a kind or nothing: a signed-in user holds every self-service permission, a system caller every permission, and an anonymous caller none. A grant that lists permissions one by one waits for the first delegated credential.
+A signed-in user holds every self-service permission, a system caller every permission, and an anonymous caller none. A service holds the admin permissions listed for it ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)). A grant that lists self-service permissions waits for the first delegated credential.
 
 `HookContext` gains a method, `Caller`, that returns `CallerFrom(hctx.Ctx)`. It gets no caller field, so there is no copy to keep in step ([ADR-0004](../decisions/0004-carrying-the-caller-in-the-context.md)).
 
@@ -124,7 +125,7 @@ The caller's own types (`Principal`, `SessionRef`, `Peer`, `Caller`, `WithCaller
 A caller's fields are unexported, so a caller comes from a constructor:
 
 - **`System` and `For`,** for code in the process.
-- **`Anonymous`, `Unauthenticated`, and `SignedIn`,** for an authenticator. The first two grant nothing. `SignedIn` grants a user's rights, so `TestOnlyAuthBuildsSignedInCallers` in `layout_test.go` fails when a package other than `auth` calls it.
+- **`Anonymous`, `Unauthenticated`, `SignedIn`, and `Service`,** for an authenticator. The first two grant nothing. `SignedIn` grants a user's rights and `Service` the permissions it is given, so `TestOnlyAuthBuildsSignedInCallers` in `layout_test.go` fails when a package other than `auth` uses either.
 
 No code can write a struct literal that claims to be a signed-in user.
 
@@ -137,7 +138,7 @@ No code can write a struct literal that claims to be a signed-in user.
 | An admin who impersonates a user | the user | the admin | no. `sessions.impersonator_id` exists, and no flow sets it. |
 | A job | the system, by name | none | with this plan |
 | A job that acts for a user | the user | the system, by name | with this plan |
-| A service with a key of its own | the service | none | no |
+| A service with a key of its own | the service | none | in part. The caller and the check of its key are built. `BootConfig` has no setting for the keys, so an application refuses every service key. |
 | An agent that acts for a user | the user | the agent | no. It needs Behemoth as an OAuth provider. |
 
 An agent is not a principal type. An autonomous agent is a service, and an agent that acts for a user is a delegate whose grant limits what it may do. That is the shape of the `act` claim in OAuth token exchange (RFC 8693).
@@ -152,7 +153,7 @@ A session that waits for a second factor authenticates nobody. The caller keeps 
 | --- | --- |
 | Framework adapter (gin, echo, chi, fiber, net/http) | Turns the framework's request into an `*http.Request`, as now. |
 | Transport (the router; later a module per transport) | Takes the credential from where the token carrier says, and notes the transport, the resolved address, and the user agent. Calls the authenticator and puts the caller on the context. Writes back what the outcome asks for: the cookie with a new expiry, or a cleared cookie. |
-| Authenticator: `core.Authenticator`, implemented by `auth.DefaultAuthenticator` | Validates the token, maps "not found" to `session_invalid`, checks the state, applies the rolling extension, and builds the caller. |
+| Authenticator: `core.Authenticator`, implemented by `auth.DefaultAuthenticator` | Validates the token, maps "not found" to `session_invalid`, checks the state, applies the rolling extension, and builds the caller. For a service key, finds the service in `auth.ServiceKeys`, or answers `service_key_invalid`. |
 | Flow | Requires what it needs, through `Access`. |
 
 The contracts, to be settled in step 3:
@@ -160,7 +161,7 @@ The contracts, to be settled in step 3:
 ```go
 // Credential is what a transport takes from a request.
 type Credential struct {
-	Kind  CredentialKind // CredentialSession today
+	Kind  CredentialKind // CredentialSession or CredentialService
 	Value string         // the raw secret
 }
 
@@ -223,8 +224,8 @@ type Access interface {
 	OptionalUser(ctx context.Context, p Permission) (userID string, ok bool, err error)
 
 	// RequireAdmin lets an admin operation through. p must be declared with
-	// PermissionAdmin. Only a system caller passes until admin principals
-	// exist.
+	// PermissionAdmin. A system caller passes, and a service that p is
+	// listed for.
 	RequireAdmin(ctx context.Context, p Permission) error
 }
 ```
@@ -237,12 +238,13 @@ type Access interface {
 | Anonymous, the credential belongs to no session, or to a revoked or expired one | `session_invalid`, `session_revoked`, or `session_expired` (401) |
 | A session that waits for a second factor | `session_pending` (401) |
 | The session lookup failed | that error, a failure of the system (500) |
-| A user without the permission | `forbidden`, with the code `insufficient_scope` (403) |
+| Anonymous, the credential is a service key of no service | `service_key_invalid` (401) |
+| A user without the permission, and any service | `forbidden`, with the code `insufficient_scope` (403) |
 | A user whose session isn't fresh, for `RequireFreshUser` | `session_not_fresh` (401) |
 | A system caller that acts for nobody | a configuration error (500): code that runs a self-service flow names the user with `For` |
 | A user with the permission, or a system caller that acts for a user | the user's id |
 
-The first four rows are what `RequireSession` answers today, so the HTTP contract doesn't change. No caller can hold a partial grant yet, so no client receives `insufficient_scope` until one can.
+The first four rows are what `RequireSession` answers today, so the HTTP contract doesn't change. A signed-in user holds every self-service permission, so only a service gets `insufficient_scope` here.
 
 ### Permissions
 
@@ -277,7 +279,7 @@ The catalog follows these rules:
 - **A name is `resource:action`,** in lowercase snake case: `email:change`, `session_token:issue`. That is the usual form of an OAuth scope, so a name can become a scope without a translation.
 - **One name stands for one action a user would grant on its own.** Sending and verifying a new phone number share `phone:change`. A scope that a user consents to can later bundle several names.
 - **A self-service grant never reaches an admin operation.** The two kinds are separate sets, and each require method accepts one kind only.
-- **The zero value of a grant holds nothing.** The authenticator gives a session every self-service permission, and a system caller holds every permission.
+- **The zero value of a grant holds nothing.** The authenticator gives a session every self-service permission and a service its listed admin permissions, and a system caller holds every permission.
 - **An undeclared permission is a configuration error,** in the same way as dispatching an undeclared hook point.
 - **Freshness is required at the call site,** not in the declaration. Policy such as "never grantable to a delegate" can be added to `PermissionDef` later, as a field whose zero value is the safe one.
 
@@ -301,7 +303,7 @@ Code in the process calls flows under these rules:
 
 - **A nested call inherits the caller.** When the username plugin's sign-in calls `emailpassword.SignInWith`, or a flow calls the session manager, the rate limits and the audit log see the original client. Nothing gains a privilege on the way down.
 - **Code names itself.** A job puts `System("purge-sessions")` on its context. To run a self-service flow for a user, it uses `System("support-tool").For(userID)`.
-- **An admin operation requires a privileged caller.** Today that is a system caller. An admin principal with the permission can pass later, through an admin plugin or the standalone service's API.
+- **An admin operation requires a privileged caller.** That is a system caller, or a service with the permission. An admin user can pass later, through an admin plugin or the standalone service's API.
 - **The store and the managers check nothing.** They are the layer below the flows, and code that holds them is trusted.
 - **Anything that leaves the process carries the caller as data,** such as a hook callout's envelope. The context ends at the process boundary.
 

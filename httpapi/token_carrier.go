@@ -228,7 +228,7 @@ func (c *TokenCarrier) Write(rctx *RequestContext, rawToken string, expiresAt ti
 func (c *TokenCarrier) Extract(r *http.Request) (string, bool) {
 	switch c.cfg.Delivery {
 	case DeliveryHeader, DeliveryBody, DeliveryBoth:
-		if token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); ok && token != "" {
+		if token, ok := bearerToken(r); ok {
 			return token, true
 		}
 	}
@@ -239,6 +239,13 @@ func (c *TokenCarrier) Extract(r *http.Request) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// bearerToken returns the bearer token in r's Authorization header. ok is
+// false when the header has none.
+func bearerToken(r *http.Request) (token string, ok bool) {
+	token, ok = strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	return token, ok && token != ""
 }
 
 // Clear takes the token back from the client once the session the request

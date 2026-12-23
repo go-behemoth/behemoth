@@ -162,3 +162,25 @@ func TestRequireAdmin(t *testing.T) {
 	err = a.RequireAdmin(context.Background(), permAdmin)
 	assert.True(t, errs.IsCode(err, errs.CodeSessionMissing), "anonymous: got %v", err)
 }
+
+// A service passes an admin operation whose permission is listed for it, and
+// nothing else: it has no account for a self-service flow to act on, even when
+// its list names a self-service permission.
+func TestAccessOfAService(t *testing.T) {
+	a := testAccess(t)
+	ctx := ctxWith(identity.Service("orders", []string{string(permAdmin), string(permSelf)}, identity.Peer{Transport: "http"}))
+	require.NoError(t, a.RequireAdmin(ctx, permAdmin))
+
+	forbidden := func(name string, err error) {
+		t.Helper()
+		assert.True(t, errs.IsCode(err, errs.CodeInsufficientScope), "%s: %v", name, err)
+	}
+	other := ctxWith(identity.Service("billing", []string{"user:delete"}, identity.Peer{}))
+	forbidden("another admin permission", a.RequireAdmin(other, permAdmin))
+	_, err := a.RequireUser(ctx, permSelf)
+	forbidden("RequireUser", err)
+	_, err = a.RequireFreshUser(ctx, permSelf)
+	forbidden("RequireFreshUser", err)
+	_, _, err = a.OptionalUser(ctx, permSelf)
+	forbidden("OptionalUser", err)
+}

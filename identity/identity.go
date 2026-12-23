@@ -12,6 +12,7 @@ package identity
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -20,7 +21,7 @@ type PrincipalType string
 
 const (
 	PrincipalUser    PrincipalType = "user"    // ID is a user id
-	PrincipalService PrincipalType = "service" // ID is a client id: another system with a key of its own
+	PrincipalService PrincipalType = "service" // ID is the name of another service, which called with a key of its own
 	PrincipalSystem  PrincipalType = "system"  // ID names code in the process, such as "purge-sessions"
 )
 
@@ -57,7 +58,7 @@ type Peer struct {
 // Caller identifies who an operation runs for and where the request
 // originated. Its fields are unexported so callers can only be created
 // through System, For, or an authenticator using Anonymous,
-// Unauthenticated, or SignedIn.
+// Unauthenticated, SignedIn, or Service.
 //
 // The zero value represents an anonymous caller with no known identity
 // or permissions.
@@ -71,11 +72,12 @@ type Caller struct {
 }
 
 // grant represents the permissions a caller holds. Its zero value grants none.
-// Delegated credentials cannot specify individual permissions; callers either have
-// all permissions of a given kind or none.
+// Self-service permissions can't be listed one by one yet: a caller holds all
+// of them or none.
 type grant struct {
-	self  bool // all the self-service permission on the caller's account
-	admin bool // all admin permission
+	self   bool     // every self-service permission on the caller's account
+	admin  bool     // every admin permission
+	listed []string // the names of the admin permissions held one by one
 }
 
 // Principal returns who the operation runs for. It is zero for an anonymous
@@ -112,11 +114,12 @@ func (c Caller) IsAnonymous() bool { return c.principal.IsZero() }
 // Holds reports whether the caller holds permission. admin says whether the
 // permission is an admin permission, which acts on an account named in the
 // input, or a self-service one, which acts on the caller's own account. A
-// signed-in user holds every self-service permission, a system caller holds
-// every permission, and an anonymous caller holds none.
+// signed-in user holds every self-service permission, a service the admin
+// permissions listed for it, and a system caller every permission. An
+// anonymous caller holds none.
 func (c Caller) Holds(permission string, admin bool) bool {
 	if admin {
-		return c.grant.admin
+		return c.grant.admin || slices.Contains(c.grant.listed, permission)
 	}
 	return c.grant.self
 }
@@ -190,6 +193,21 @@ func SignedIn(session SessionRef, peer Peer) Caller {
 		c.delegate = Principal{Type: PrincipalUser, ID: session.ImpersonatorID}
 	}
 	return c
+}
+
+// Service returns a caller for another service, authenticated by a key of its
+// own. Its principal is the service with ID name, which the audit log records
+// as the actor. It holds the admin permissions named in permissions and no
+// others. It has no session, and no account for a self-service permission to
+// act on. This constructor is intended for authenticators, which check the
+// key first; within Behemoth, only package auth may call it, enforced by a
+// test.
+func Service(name string, permissions []string, peer Peer) Caller {
+	return Caller{
+		principal: Principal{Type: PrincipalService, ID: name},
+		grant:     grant{listed: slices.Clone(permissions)},
+		peer:      peer,
+	}
 }
 
 type callerKey struct{}

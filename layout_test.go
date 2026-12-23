@@ -172,13 +172,19 @@ func goFiles(t *testing.T) []string {
 	return files
 }
 
-// signedInBuilders are the packages that may build a signed-in caller. Such a
-// caller holds a user's rights, so a package that builds one without an
-// authenticator bypasses authentication. See ADR-0005.
+// signedInBuilders are the packages that may build a caller that presented a
+// credential: a signed-in user or a service. Such a caller has rights, so a
+// package that builds one without an authenticator bypasses authentication.
+// See ADR-0005 and ADR-0020.
 var signedInBuilders = map[string]bool{"auth": true}
 
-// TestOnlyAuthBuildsSignedInCallers checks that identity.SignedIn is called
-// from the packages of signedInBuilders only. Test files are left out.
+// signedInConstructors are the functions of package identity that build such
+// a caller.
+var signedInConstructors = map[string]bool{"SignedIn": true, "Service": true}
+
+// TestOnlyAuthBuildsSignedInCallers checks that the functions of
+// signedInConstructors are used in the packages of signedInBuilders only. Test
+// files are left out.
 func TestOnlyAuthBuildsSignedInCallers(t *testing.T) {
 	for _, path := range goFiles(t) {
 		f, err := parser.ParseFile(token.NewFileSet(), path, nil, 0)
@@ -200,11 +206,11 @@ func TestOnlyAuthBuildsSignedInCallers(t *testing.T) {
 		dir := filepath.ToSlash(filepath.Dir(path))
 		ast.Inspect(f, func(n ast.Node) bool {
 			sel, ok := n.(*ast.SelectorExpr)
-			if !ok || sel.Sel.Name != "SignedIn" {
+			if !ok || !signedInConstructors[sel.Sel.Name] {
 				return true
 			}
 			if id, ok := sel.X.(*ast.Ident); ok && id.Name == local && !signedInBuilders[dir] {
-				t.Errorf("%s calls identity.SignedIn: only an authenticator, in package auth, builds a signed-in caller", path)
+				t.Errorf("%s uses identity.%s: only an authenticator, in package auth, builds a caller that presented a credential", path, sel.Sel.Name)
 			}
 			return true
 		})

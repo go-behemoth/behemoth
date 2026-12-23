@@ -215,6 +215,8 @@ Tags are never moved or deleted after they are pushed.
   - It also ends a session that waits for its second factor, which cancels the sign-in. It used to answer `401` with `session_pending`. A handler on `auth.signOut.before` can now be called for a pending session.
   - The operation's `Values` also hold `hooks.HookValueUserID`, so the audit event of a sign-out has the user as its subject.
   - A plugin of your own that mounts `POST /sign-out` at the same path now fails `Boot` with a route conflict, also without the `emailpassword` plugin.
+- `auth.NewAuthenticator` takes an `*auth.ServiceKeys`, the keys of the services that may call Behemoth, as its second parameter. If you call it yourself and have no such service, pass `nil`. `Boot` calls it for you.
+- An `identity.Caller` can no longer be compared with `==`. Compare its `Principal()` instead.
 
 ### Removed
 
