@@ -166,3 +166,4 @@ Keep this list current, newest last.
 | [0018](0018-migrating-without-a-migration-folder.md) | Migrate a database without a migration folder | Proposed |
 | [0019](0019-sizing-the-password-hash-bound-to-gos-memory-limit.md) | Size the default bound of password hashes to Go's memory limit | Accepted |
 | [0020](0020-authenticating-services-with-keys.md) | Authenticate a calling service with a key that carries its permissions | Accepted |
+| [0021](0021-calling-hook-handlers-over-http.md) | Call hook handlers in other processes over HTTP, and deliver events from an outbox | Accepted |
