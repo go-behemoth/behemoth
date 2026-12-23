@@ -91,7 +91,8 @@ func (a *sessionApp) send(method, path, token string) (*http.Response, string) {
 }
 
 // GET /session needs no plugin. It answers with the session and the user's
-// public columns, and never with the token.
+// public columns, names both IDs in headers for a gateway, and never has the
+// token.
 func TestSessionRoute(t *testing.T) {
 	app := bootSessionApp(t, core.SessionConfig{})
 	session, token := app.signIn(models.SessionActive)
@@ -115,6 +116,8 @@ func TestSessionRoute(t *testing.T) {
 		}
 	}`, body)
 	assert.Equal(t, "no-store", response.Header.Get("Cache-Control"))
+	assert.Equal(t, []string{app.user.ID}, response.Header.Values("X-Auth-User-Id"))
+	assert.Equal(t, []string{session.ID}, response.Header.Values("X-Auth-Session-Id"))
 	assert.Empty(t, response.Cookies(), "the session wasn't due for an extension")
 
 	// A session that recorded no factor has an empty list.
@@ -157,6 +160,7 @@ func TestSessionRouteWithoutASession(t *testing.T) {
 			assert.Equal(t, http.StatusUnauthorized, response.StatusCode)
 			assert.Contains(t, body, `"code":"`+tc.code+`"`)
 			assert.NotContains(t, body, "ada@example.com")
+			assertNamesNobody(t, response)
 			if !tc.removed {
 				assert.Empty(t, response.Cookies())
 				return
@@ -171,6 +175,15 @@ func TestSessionRouteWithoutASession(t *testing.T) {
 	response, body := app.send(http.MethodGet, httpapi.PathSession, token)
 	assert.Equal(t, http.StatusInternalServerError, response.StatusCode, body)
 	assert.Empty(t, response.Cookies())
+	assertNamesNobody(t, response)
+}
+
+// assertNamesNobody checks that response has neither of the headers that a
+// gateway takes the user from.
+func assertNamesNobody(t *testing.T, response *http.Response) {
+	t.Helper()
+	assert.Empty(t, response.Header.Values(httpapi.AuthUserIDHeader))
+	assert.Empty(t, response.Header.Values(httpapi.AuthSessionIDHeader))
 }
 
 // Reading the session counts as using it: a rolling session that is due is

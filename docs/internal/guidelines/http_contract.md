@@ -26,7 +26,7 @@ A client never sees hooks, the store, migrations, or the router adapters. Those 
 | Response body | `{"user": {...}}`, `{"status": "ok"}` | the handler, `WriteSignIn`, `PublicView` |
 | Error status and code | `401` with `invalid_credentials` | the `DomainError`'s category and code, the error mapper |
 | The request's `Content-Type` | `application/json`; a form type is refused under the cookie deliveries | `httpapi.RefuseFormContentTypes` |
-| Response headers | `Set-Cookie`, `Set-Auth-Token`, `Retry-After`, `X-Request-ID` | the session manager, the router |
+| Response headers | `Set-Cookie`, `Set-Auth-Token`, `Retry-After`, `X-Request-ID`, and for a gateway `X-Auth-User-Id` and `X-Auth-Session-Id` | the token carrier, the router, `GET /session` |
 | Where the session token travels | a cookie, a bearer token | `RouterConfig.Carrier.Delivery` |
 
 A change to a row of this table reaches every client. A question to ask before a change to a route: would a client written against yesterday's response still work?

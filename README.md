@@ -288,6 +288,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [Callers and permissions](./docs/api/callers.md) | Who a call runs for: reading the caller, naming your own code, authenticating another transport, and the permissions that flows require |
 | [Sessions](./docs/api/sessions.md) | Session settings, how the token travels (cookie, header, body), the sign-in response, and protecting your own routes |
 | [Session tokens](./docs/api/session-tokens.md) | Short-lived JWTs that tell another service who a request is from, and the published keys that the service checks them with |
+| [Gateways](./docs/api/gateways.md) | Having nginx or Traefik check the session of each request, so that a service behind it reads the user from a header |
 | [JWT verification](./docs/api/jwt-verification.md) | Checking a JWT signed with an asymmetric key, such as a session token in another Go service: the checks, the key set cache, and the errors |
 | [Outbound calls](./docs/api/outbound.md) | The client that Behemoth uses to call other services: its settings, the rules that every call follows, and how to use it in your code |
 | [Hooks](./docs/api/hooks.md) | Hook points, handlers, ordering, and failure behavior |
