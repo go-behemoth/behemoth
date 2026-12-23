@@ -5,7 +5,9 @@
 // one of that project's libraries.
 //
 //   - Poster posts a JSON body to one URL, signed under every version of a
-//     secret that a crypto.SecretSource holds.
+//     secret that a crypto.SecretSource holds. Its Send method makes one
+//     attempt for a message id, for a program that retries or reads the
+//     answer.
 //   - Verify checks a request, for a receiver written in Go.
 //   - ParseSecret, NewID and Sign are the steps of signing, for a program
 //     that sends its requests another way.
@@ -113,6 +115,11 @@ func NewID() string {
 	return idPrefix + base64.RawURLEncoding.EncodeToString(b)
 }
 
+// validID reports whether id can name a message: it isn't empty and holds no
+// dot. With a dot in the id, the same signed text could be split into another
+// id, timestamp and body.
+func validID(id string) bool { return id != "" && !strings.Contains(id, ".") }
+
 // Sign returns the value of HeaderSignature for a message: one signature
 // under each key, in the order of keys. The time of the attempt, at, is signed
 // in whole seconds, as HeaderTimestamp holds it. The request has to carry body
@@ -162,9 +169,7 @@ func Verify(header http.Header, body []byte, now time.Time, secrets ...string) e
 	}
 
 	id, timestamp, signatures := header.Get(HeaderID), header.Get(HeaderTimestamp), header.Get(HeaderSignature)
-	// With a dot in the id, the same signed text could be split into another
-	// id, timestamp and body.
-	if id == "" || strings.Contains(id, ".") || signatures == "" {
+	if !validID(id) || signatures == "" {
 		return ErrHeaders
 	}
 	seconds, err := strconv.ParseInt(timestamp, 10, 64)
