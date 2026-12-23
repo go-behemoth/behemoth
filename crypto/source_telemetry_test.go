@@ -35,25 +35,21 @@ func TestKeyManagerLogsTheFailedLoadsOfItsSource(t *testing.T) {
 		}
 		return lines
 	}
-	sourcesTel, sources := telemetrytest.New()
-	for name, tc := range map[string]struct {
-		tel  *telemetry.Telemetry
-		logs *telemetrytest.Recorder // nil: the key manager's
-	}{
-		"without a telemetry": {nil, nil},
-		"with its own":        {sourcesTel, sources},
-	} {
+	for name, own := range map[string]bool{"without a telemetry": false, "with its own": true} {
 		t.Run(name, func(t *testing.T) {
 			managersTel, managers := telemetrytest.New()
-			src := crypto.NewPollingWatcher(breaks{newPollSource(map[int]string{1: secretV1}, 1)}, pollInterval, tc.tel)
+			sourcesTel, sources := telemetrytest.New()
+			want, other := managers, sources
+			if own {
+				want, other = sources, managers
+			} else {
+				sourcesTel = nil
+			}
+			src := crypto.NewPollingWatcher(breaks{newPollSource(map[int]string{1: secretV1}, 1)}, pollInterval, sourcesTel)
 			km, err := crypto.NewDefaultKeyManager(t.Context(), crypto.KeyManagerConfig{}, src, managersTel)
 			require.NoError(t, err)
 			watchUntilEnd(t, km.Watch)
 
-			want, other := managers, sources
-			if tc.logs != nil {
-				want, other = sources, managers
-			}
 			require.Eventually(t, func() bool { return len(failed(want)) > 0 }, 5*time.Second, pollInterval)
 			assert.Equal(t, "crypto", failed(want)[0].Fields[telemetry.FieldComponent])
 			assert.Empty(t, failed(other))
