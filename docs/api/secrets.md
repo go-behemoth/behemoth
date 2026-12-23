@@ -166,7 +166,7 @@ A configuration file names the database's DSN the same way, under `dsn`. `databa
 
 The secret that signs posted mail and SMS messages can be in a `File` or a `Variable` too, or in a `Dir`. It has a form of its own, `whsec_` and base64, which `behemoth secret generate -webhook` prints. The senders read it for each message. See [Rotate the signing secret](message-posting.md#rotate-the-signing-secret).
 
-The key of a service that calls Behemoth can be in any of the three. Only a `Dir` lets you replace it without a restart: it is read again every `Interval`, and every key in it works. See [Let another service call](callers.md#let-another-service-call).
+The key of a service that calls Behemoth can be in any of the three. Only a `Dir` lets you replace it without a restart: it is read again every `Interval`, and every key in it works. See [Service keys](service-keys.md).
 
 A master secret in a `File` or a `Variable` can't be rotated, since it is always version 1 and a version's secret never changes. To rotate it later, move it to a directory or to `Env` as version 1, then add version 2.
 
@@ -359,7 +359,7 @@ Last, it marks the version retired in `secret_versions`. With `PrepareConfig.Ski
 - `secret rotation applied` (Info) for each change a process takes, with the current version in `newCurrent`. Each is also recorded as the audit event `crypto.secret.rotated`.
 - `secret source load failed; trying again at the next poll` (Warn) for a read of the directory that failed, with the error, which names the directory.
 - `rejected invalid secret rotation update` (Error) for a change that the process refused, with the reason, such as a version whose secret changed or a secret that is too short.
-- `the keys of a service changed` (Info) for each change to the keys of a [service](callers.md#replace-a-key), with its name in `service` and the number of its keys in `keys`.
+- `the keys of a service changed` (Info) for each change to the keys of a [service](service-keys.md#replace-a-key), with its name in `service` and the number of its keys in `keys`.
 - `rejected an invalid update of a service's keys; the service keeps the keys it had` (Error), with `service` and the reason, at every read until the update is corrected.
 - `the watch of a service's keys stopped; a change to them will require a restart` (Warn), with `service` and the error, when a source of your own stops reporting changes.
 - `the current version of the master secret was retired; its mark is removed, since new values depend on it` (Warn) when a version that `secret_versions` marks retired is current at a start, or becomes current at a rotation, with the version in `version`. Keep that version in the source.

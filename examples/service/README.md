@@ -6,7 +6,7 @@ This example runs `behemothd`, Behemoth's standalone service, from its image: wi
 
 | File | Holds |
 | --- | --- |
-| `config.yaml` | The configuration file: email and password sign-in on PostgreSQL, with Redis. |
+| `config.yaml` | The configuration file: email and password sign-in on PostgreSQL, with Redis, and a service `orders` that may ask about a user's session. |
 | `compose.yaml` | PostgreSQL, Redis, the migration, and the service. The image is built from `service/Dockerfile`. |
 | `kubernetes/` | The manifests for Kubernetes, for `kubectl apply -k`. |
 
@@ -24,15 +24,22 @@ You need Docker with Compose. You don't need Go.
 
    The files you mount keep the owner and the mode they have on your machine, and the service refuses a secret that other users can read. The service runs as your user, so it can read the secrets you make next.
 
-2. Make the secrets: the master secret, in a directory with a file for each version and a file named `current`, the database's connection string, and the URL of Redis:
+2. Make the secrets:
+
+   - the master secret, in a directory with a file for each version and a file named `current`
+   - the key of the service `orders`, in a directory of the same form
+   - the database's connection string
+   - the URL of Redis
 
    ```bash
    (umask 077
-    mkdir -p secrets/behemoth
+    mkdir -p secrets/behemoth secrets/orders
     docker compose run --rm --no-deps serve secret generate > secrets/behemoth/1
     echo 1 > secrets/behemoth/current
     echo 'postgres://behemoth:behemoth@db:5432/behemoth?sslmode=disable' > secrets/database-dsn
-    echo 'redis://:behemoth@redis:6379/0' > secrets/redis-url)
+    echo 'redis://:behemoth@redis:6379/0' > secrets/redis-url
+    docker compose run --rm --no-deps serve secret generate -service > secrets/orders/1
+    echo 1 > secrets/orders/current)
    ```
 
    Keep `secrets/` for as long as you keep the database. Behemoth derives every key it uses from the master secret, including the one that hashes the passwords, so without it nobody can sign in.
@@ -56,13 +63,31 @@ You need Docker with Compose. You don't need Go.
    curl -X POST localhost:8080/api/auth/sign-up/email -H 'Content-Type: application/json' \
      -d '{"email":"ada@example.com","password":"correct horse battery staple"}'
 
-   curl -i -X POST localhost:8080/api/auth/sign-in/email -H 'Content-Type: application/json' \
+   curl -i -c cookies.txt -X POST localhost:8080/api/auth/sign-in/email -H 'Content-Type: application/json' \
      -d '{"email":"ada@example.com","password":"correct horse battery staple"}'
    ```
 
-   The sign-in sets the session cookie. `curl localhost:8080/readyz` answers `{"status":"ok"}` while the service can read its database and Redis.
+   The sign-in sets the session cookie, which curl keeps in `cookies.txt`. `curl localhost:8080/readyz` answers `{"status":"ok"}` while the service can read its database and Redis.
 
-5. Stop it:
+5. Ask about the session as the service `orders`, with its key:
+
+   ```bash
+   SESSION_ID=$(curl -s -o /dev/null -w '%header{x-auth-session-id}' -b cookies.txt localhost:8080/api/auth/session)
+
+   ask() {
+     curl -X POST localhost:8080/api/auth/session/introspect \
+       -H "Authorization: Bearer $(cat secrets/orders/1)" -H 'Content-Type: application/json' \
+       -d "{\"session_id\": \"$SESSION_ID\"}"
+   }
+
+   ask   # {"active":true,"session":{...},"user":{...}}
+   curl -X POST -b cookies.txt localhost:8080/api/auth/sign-out
+   ask   # {"active":false}
+   ```
+
+   A real service gets the session's ID from its request, such as from the `sid` claim of a session token. [Service keys](../../docs/api/service-keys.md) shows when a service needs this, and how to replace its key.
+
+6. Stop it:
 
    ```bash
    docker compose down      # keeps the database
@@ -84,11 +109,13 @@ docker compose up -d --force-recreate migrate serve
 
 To run without Redis, remove the `key_value` section from `config.yaml`, and from `compose.yaml` the service `redis` and its entry under `depends_on`. The counters and the sessions are then in the database alone. [Keep counters and sessions in Redis](../../docs/api/service.md#keep-counters-and-sessions-in-redis) says what the service does while Redis is down.
 
+To run without a service that calls, remove the `services` section from `config.yaml`. The route that `orders` calls is then gone too.
+
 `config.yaml` sets `router.carrier.cookie_insecure`, since a browser drops a `Secure` cookie on `http://localhost`. Behind TLS, set `base_url` to the https address and remove the key.
 
 ## Run it on Kubernetes
 
-The manifests in `kubernetes/` have no database. They read your database's connection string from a Secret. They don't use Redis: to add yours, put its URL in a Secret, mount it as `kubernetes/deployment.yaml` mounts the connection string, and add a `key_value` section to `kubernetes/shared/config.yaml`.
+The manifests in `kubernetes/` have no database, and no service that calls. They read your database's connection string from a Secret. They don't use Redis: to add yours, put its URL in a Secret, mount it as `kubernetes/deployment.yaml` mounts the connection string, and add a `key_value` section to `kubernetes/shared/config.yaml`.
 
 | Folder | Holds |
 | --- | --- |

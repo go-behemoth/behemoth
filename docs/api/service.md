@@ -113,9 +113,9 @@ services:
     permissions: ["session:introspect"]
 ```
 
-`key` names the place of the service's key, and `permissions` the admin permissions that it needs. With `session:introspect`, the service can [ask about a user's session](callers.md#ask-about-a-users-session) on `POST /session/introspect`, which exists when the section lists a service. The other admin permissions are for a [build with a plugin of your own](#add-a-plugin-or-a-database-of-your-own) whose routes require them.
+`key` names the place of the service's key, and `permissions` the admin permissions that it needs. With `session:introspect`, the service can [ask about a user's session](service-keys.md#ask-about-a-users-session) on `POST /session/introspect`, which exists when the section lists a service. The other admin permissions are for a [build with a plugin of your own](#add-a-plugin-or-a-database-of-your-own) whose routes require them.
 
-[Callers](callers.md#let-another-service-call) shows how the service sends its key, and how to make a key and replace it without a restart. There, `BootConfig.Services` is this section.
+[Service keys](service-keys.md) shows how the service sends its key, and how to make a key and replace it without a restart. There, `BootConfig.Services` is this section. The [example](../../examples/service/README.md) has a service `orders` that asks about a session.
 
 ### Choose a migration path
 

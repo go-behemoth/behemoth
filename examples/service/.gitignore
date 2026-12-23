@@ -1,2 +1,3 @@
-# The master secret and the connection string, which README.md makes.
+# The secrets, and the session cookie that curl keeps, which README.md makes.
 /secrets/
+/cookies.txt

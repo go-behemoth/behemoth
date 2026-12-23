@@ -385,6 +385,7 @@ The caller's package sits below `telemetry`, and a hook callout sends the caller
 | 5 | The flows: the permissions declared, and the flows in the table above require them. The `UserID` fields of `phonenumber.SendRequest`, `phonenumber.VerifyRequest`, and `emailverification.ChangeRequest` go, and so does `SessionTokenRequest.Session`. | Done |
 | 6 | Admin operations require a privileged caller. The examples, the CLI, and the tests name their callers. | Done |
 | 7 | The docs: the guideline's list of differences, `docs/api/sessions.md`, `docs/api/hooks.md`, the token delivery and audit pages, and the hook context page | Done. `docs/api/callers.md` is the page for an application. |
+| 8 | Services and partial grants ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)): `Service`, a grant that lists admin permissions, `CredentialService`, and `BootConfig.Services`. No flow that existed before it changed, as the goal asks. | Done. `docs/api/service-keys.md` is the page for an application. |
 
 Each step leaves the code working. Steps 3, 5, and 6 change what an application or a plugin author writes, so they land before a tagged release.
 
