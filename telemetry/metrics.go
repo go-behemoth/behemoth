@@ -44,6 +44,9 @@ const (
 
 	MetricSignIn = "behemoth.auth.sign_in" // counter: finished and refused sign-ins
 	MetricSignUp = "behemoth.auth.sign_up" // counter: finished and refused sign-ups
+	// MetricServiceKeyRefused counts the calls that presented a service key
+	// that belongs to no service.
+	MetricServiceKeyRefused = "behemoth.auth.service_key_refused" // counter
 
 	MetricSessionCreated   = "behemoth.session.created"   // counter
 	MetricSessionRevoked   = "behemoth.session.revoked"   // counter

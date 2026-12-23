@@ -103,7 +103,7 @@ func authContext(t *testing.T) *core.AuthContext {
 		Public:         dbschema.NewPublicView([]dbschema.Table{models.UserTableSchema()}),
 		SessionManager: sm,
 		Access:         auth.NewAccess(permissions, sm.IsFresh),
-		Authenticator:  auth.NewAuthenticator(sm, nil),
+		Authenticator:  auth.NewAuthenticator(sm, nil, nil),
 	}
 	ac.CallerSessions = auth.NewCallerSessions(ac)
 	return ac

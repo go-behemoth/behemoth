@@ -9,9 +9,14 @@ import (
 // CredentialKind says what a Credential is.
 type CredentialKind string
 
-// CredentialSession is a session token: the opaque value a sign-in hands to
-// the client, which the session manager resolves to its session.
-const CredentialSession CredentialKind = "session"
+const (
+	// CredentialSession is a session token: the opaque value a sign-in hands
+	// to the client, which the session manager resolves to its session.
+	CredentialSession CredentialKind = "session"
+	// CredentialService is a service key: the secret of another service that
+	// calls Behemoth as itself. IsServiceKey recognizes one.
+	CredentialService CredentialKind = "service"
+)
 
 // Credential is what a transport takes from a request to authenticate it.
 type Credential struct {
@@ -44,8 +49,9 @@ type Authenticator interface {
 	//
 	// A credential that fails is not an error either. The caller is then
 	// anonymous, and its AuthError says why: a session error such as
-	// errs.CodeSessionExpired, or the failure of the lookup, which the
-	// authenticator also logs. A flow that requires a user returns that
+	// errs.CodeSessionExpired, an unauthorized error with
+	// errs.CodeServiceKeyInvalid, or the failure of the lookup, which the
+	// authenticator also logs. A flow that requires a caller returns that
 	// error, so the client learns the precise reason.
 	Authenticate(ctx context.Context, cred *Credential, peer identity.Peer) (identity.Caller, AuthOutcome)
 }

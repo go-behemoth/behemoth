@@ -121,3 +121,32 @@ func TestUnauthenticatedKeepsTheReasonAndThePendingSession(t *testing.T) {
 // nilContext returns a nil context, which CallerFrom treats as one without a
 // caller.
 func nilContext() context.Context { return nil }
+
+// A service holds the admin permissions listed for it and nothing else.
+func TestServiceHoldsTheListedPermissions(t *testing.T) {
+	peer := identity.Peer{Transport: "http", IPAddress: "203.0.113.7"}
+	listed := []string{"user:create", "user:read"}
+	c := identity.Service("orders", listed, peer)
+
+	assert.False(t, c.IsAnonymous())
+	assert.Equal(t, identity.Principal{Type: identity.PrincipalService, ID: "orders"}, c.Principal())
+	assert.True(t, c.Delegate().IsZero())
+	assert.Equal(t, peer, c.Peer())
+	assert.NoError(t, c.AuthError())
+	_, ok := c.Session()
+	assert.False(t, ok)
+
+	assert.True(t, c.Holds("user:create", true))
+	assert.True(t, c.Holds("user:read", true))
+	assert.False(t, c.Holds("user:set_password", true))
+	assert.False(t, c.Holds("email:change", false))
+	assert.False(t, c.Holds("user:create", false), "a listed permission is an admin one")
+	assert.False(t, identity.Service("orders", nil, peer).Holds("user:create", true))
+
+	listed[0] = "user:set_password"
+	assert.False(t, c.Holds("user:set_password", true), "the caller keeps its own copy")
+
+	forUser := c.For("user-1")
+	assert.True(t, forUser.IsAnonymous())
+	assert.ErrorIs(t, forUser.AuthError(), identity.ErrInvalidFor, "a service can't act for a user")
+}

@@ -137,7 +137,7 @@ Accepting every version meets driver 3. The operator adds the new key to the sou
 
 ## Invariants
 
-- Only package `auth` builds a service caller, as with a signed-in one. Otherwise a middleware could give itself permissions.
+- Within Behemoth, only package `auth` builds a service caller, as with a signed-in one. Otherwise a middleware could give itself permissions. `TestOnlyAuthBuildsSignedInCallers` checks Behemoth's own code. An application's code could build one, and is trusted anyway, since it runs in the same process.
 - A service's grant never holds a self-service permission. If it did, a flow could act on an account that doesn't exist.
 - A value in the form of a service key is never looked up as a session, and never appears in a log line or an error.
 - The prefix and the length of a key don't change. Deployed keys depend on them.

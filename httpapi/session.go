@@ -43,8 +43,8 @@ func RequireFreshSession(sm core.SessionManager) Middleware {
 // it, and keeps its text from the client. Answering it with 401 would tell a
 // signed-in client that its session is gone.
 //
-// A caller that is not signed in with a session, such as a system caller on
-// a request's context, is refused with session_missing.
+// A caller that is not signed in with a session, such as a service or a
+// system caller on a request's context, is refused with session_missing.
 func RequireSession() Middleware {
 	return func(next HandlerFunc) HandlerFunc {
 		return func(rctx *RequestContext) error {

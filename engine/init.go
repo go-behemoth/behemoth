@@ -568,7 +568,10 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 	ac.SessionManager = auth.NewSessionManager(ac.Store, kv, cryptoSuite, cfg.Session, dispatcher, tel, ac)
 	ac.Access = auth.NewAccess(app.Permissions, ac.SessionManager.IsFresh)
-	ac.Authenticator = auth.NewAuthenticator(ac.SessionManager, tel)
+	// Not built: a BootConfig setting for the services that may call Behemoth.
+	// Until then no service has a key, and every service key is refused. See
+	// ADR-0020.
+	ac.Authenticator = auth.NewAuthenticator(ac.SessionManager, nil, tel)
 	ac.CallerSessions = auth.NewCallerSessions(ac)
 
 	// JWTs: internal ones always, external ones and session tokens when an

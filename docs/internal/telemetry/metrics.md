@@ -61,6 +61,7 @@ Names and attribute keys are constants in `telemetry/metrics.go` (`MetricSignIn`
 | `behemoth.http.origin_refused` | counter | `reason` | `OriginCheck.Middleware` |
 | `behemoth.auth.sign_in` | counter | `outcome`, `reason` on failure | dispatcher, `auth.signIn.after` and `.failed` |
 | `behemoth.auth.sign_up` | counter | `outcome`, `reason` on failure | dispatcher, `auth.signUp.after` and `.failed` |
+| `behemoth.auth.service_key_refused` | counter | | `DefaultAuthenticator.Authenticate` |
 | `behemoth.session.created` | counter | | dispatcher, `auth.session.afterCreate` |
 | `behemoth.session.revoked` | counter | | dispatcher, `auth.session.afterRevoke` |
 | `behemoth.session.validated` | counter | `cache`, `outcome`, `reason` on failure | `DefaultSessionManager.Get` |

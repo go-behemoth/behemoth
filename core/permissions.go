@@ -63,7 +63,7 @@ type Access interface {
 	//	anonymous, no credential presented       a session error, errs.CodeSessionMissing
 	//	anonymous, its credential failed         the caller's AuthError: a session error such as
 	//	                                         errs.CodeSessionExpired, or the failure of the lookup
-	//	a user or service without p              a forbidden error, errs.CodeInsufficientScope
+	//	a user without p, and any service        a forbidden error, errs.CodeInsufficientScope
 	//	a system caller that acts for nobody     a configuration error: name the user with For
 	RequireUser(ctx context.Context, p Permission) (userID string, err error)
 
@@ -81,8 +81,9 @@ type Access interface {
 	OptionalUser(ctx context.Context, p Permission) (userID string, ok bool, err error)
 
 	// RequireAdmin lets an admin operation through when the caller holds p,
-	// an admin permission. A system caller holds every admin permission. An
-	// anonymous caller gets what RequireUser gives it, and any other caller a
-	// forbidden error with errs.CodeInsufficientScope.
+	// an admin permission. A system caller holds every admin permission, and
+	// a service those listed for it. An anonymous caller gets what
+	// RequireUser gives it, and any other caller a forbidden error with
+	// errs.CodeInsufficientScope.
 	RequireAdmin(ctx context.Context, p Permission) error
 }
