@@ -15,7 +15,7 @@ The command reads your plugins, your schema, and your migration settings from yo
 
 `behemoth secret generate` prints a new master secret, or a webhook secret with `-webhook`. It needs no setup and works in any directory. See [`secret generate`](#secret-generate).
 
-**Experimental:** the command line is a first version, with a ready-made setup for PostgreSQL and MySQL. See [Limits](#limits) for what it does not cover.
+Experimental: the command line is a first version, with a ready-made setup for PostgreSQL and MySQL. See [Limits](#limits) for what it does not cover.
 
 ## Setup
 
@@ -263,7 +263,7 @@ On the default path, `migrate` fails with an error that names the path. There yo
 
 ### Migrate without a migrations folder
 
-**Experimental.** This mode is new and its options can still change.
+Experimental: this mode is new, and its options can still change.
 
 If nobody can run `generate` and commit its files before a deployment, let `migrate` do both steps. Set `NoFolder`, and leave `FolderPath` out:
 
@@ -306,15 +306,15 @@ An ID in `Leave` names a column, so it also settles the question about a later c
 
 To keep your application from starting before `migrate` has run, see [Check the database before your application starts](#check-the-database-before-your-application-starts).
 
-Know these limits before you choose it:
+This mode has these limits:
 
-- **The SQL isn't kept.** `migrate` prints the SQL it runs. Keep that output if you need a record of it.
-- **The preview isn't pinned.** If your declarations or the database change after you read the output of `migrate`, `migrate -confirm` runs other SQL.
-- **No custom migrations.** `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
-- **No existing tables.** If the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
-- **A first run that stops partway on MySQL needs a repair.** MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
-- **A later run that stops partway on MySQL needs one too.** The error lists the operations that stay applied. Undo them by hand, then run `migrate` again.
-- **No way back to a folder.** You can move a database from a folder to `NoFolder`. A folder can't take over again, since it lacks the migrations that ran without it.
+- The SQL isn't kept. `migrate` prints the SQL it runs. Keep that output if you need a record of it.
+- The preview isn't pinned. If your declarations or the database change after you read the output of `migrate`, `migrate -confirm` runs other SQL.
+- No custom migrations: `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
+- No existing tables: if the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
+- A first run that stops partway on MySQL needs a repair. MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
+- A later run that stops partway on MySQL needs one too. The error lists the operations that stay applied. Undo them by hand, then run `migrate` again.
+- No way back to a folder: you can move a database from a folder to `NoFolder`. A folder can't take over again, since it lacks the migrations that ran without it.
 
 ## `secret generate`
 
@@ -371,11 +371,11 @@ The launcher then builds a small program inside your module and runs it:
 func main() { cli.Main(auth.Prepare, auth.MigrationBackend) }
 ```
 
-Three things follow from that:
+As a result:
 
-- **It needs the Go toolchain.** `go` must be on your `PATH`, as it is where you develop.
-- **Your module decides the version.** The commands that run are those of the Behemoth version in your `go.mod`. Updating the launcher does not change them.
-- **Nothing is written into your source tree.** The launcher builds the program in a temporary directory, and the program can still import a package under `internal/`.
+- It needs the Go toolchain. `go` must be on your `PATH`, as it is where you develop.
+- Your module decides the version. The commands that run are those of the Behemoth version in your `go.mod`. Updating the launcher does not change them.
+- Nothing is written into your source tree. The launcher builds the program in a temporary directory, and the program can still import a package under `internal/`.
 
 `secret generate` is the exception to the first two. The launcher runs that command itself, with the Behemoth version you installed the launcher from. The command needs neither the Go toolchain nor your module.
 
@@ -492,8 +492,8 @@ It looks for names only. A column of another type, or a missing index, passes: `
 
 The command line has these limits:
 
-- **No vendored modules.** The launcher can't build in a vendored module. Use the hand-written program.
-- **Moved files.** Migration numbers come from the files in your migrations folder. If you move a generated `.json` out of it, the next migration gets its number again.
-- **Answers while a migration waits.** On the managed path, while a written migration waits for `migrate`, `generate` plans nothing, so it reads no `-answer`. Run `migrate -confirm` first.
+- No vendored modules: the launcher can't build in a vendored module. Use the hand-written program.
+- Moved files: migration numbers come from the files in your migrations folder. If you move a generated `.json` out of it, the next migration gets its number again.
+- Answers while a migration waits: on the managed path, while a written migration waits for `migrate`, `generate` plans nothing, so it reads no `-answer`. Run `migrate -confirm` first.
 
 The [examples/cli](../../examples/cli) directory holds a complete application set up this way.

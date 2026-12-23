@@ -2,7 +2,7 @@
 
 Package `service` sets Behemoth up from one configuration file, without Go code of your own. `behemothd` is its program. It includes every Behemoth plugin, and the PostgreSQL and MySQL adapters.
 
-**Experimental:** the file's keys can still change.
+Experimental: the file's keys can still change.
 
 ## Build the image
 

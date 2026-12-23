@@ -1,6 +1,6 @@
 # Mail
 
-Some plugins have to send a message: a sign-in link, a link that confirms an address. Behemoth writes no text and knows no templates. You give it one sender at `Boot`, and every plugin that sends goes through it.
+Some plugins have to send a message: a sign-in link, a link that confirms an address. Behemoth writes no message text and has no templates. You give it one sender at `Boot`, and every plugin that sends goes through it.
 
 ## Setup
 
@@ -17,7 +17,14 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 
 `Sender` is a `core.MailSender`, an interface with one method, `Send(ctx, msg) error`. `core.MailSenderFunc` turns a function into one. Return an error when the message was not delivered or handed off.
 
-A plugin that needs a sender (`magiclink`, `emailverification`, `emailpassword` with password reset on) makes `Boot` fail with a configuration error when none is set. Without such a plugin, `Mail` can stay empty.
+A plugin that needs a sender makes `Boot` fail with a configuration error when none is set. These plugins need one:
+
+- `magiclink`
+- `emailverification`
+- `emailpassword`, with password reset on
+- `twofactor`, when it offers the `email` method
+
+Without such a plugin, `Mail` can stay empty.
 
 ### Post messages to a URL
 
@@ -29,7 +36,7 @@ A plugin that needs a sender (`magiclink`, `emailverification`, `emailpassword` 
 | --- | --- |
 | `Kind` | what the message is for: `core.MailMagicLink`, `core.MailEmailVerification`, `core.MailEmailChange`, `core.MailEmailChangeNotice`, `core.MailPasswordReset`, `core.MailPasswordChanged`, and the two-factor plugin's `core.MailTwoFactorSetup` and `core.MailTwoFactorCode`, which carry a code. Pick the subject and template by it. |
 | `To` | the address, trimmed and lowercased |
-| `URL` | the link to put in the message, with the token in it. Empty for `core.MailPasswordChanged`, a notice without a link, as are `Token` and `ExpiresAt`. |
+| `URL` | the link to put in the message, with the token in it. Empty for `core.MailPasswordChanged`, which is a notice without a link. `Token` and `ExpiresAt` are empty for it too. |
 | `Token` | the raw token, if you build the URL yourself. It is a credential: don't log it. |
 | `Code` | the one-time code of a kind that carries one, for the person to type. `URL` and `Token` are empty then. It is a credential: don't log it. |
 | `ExpiresAt` | when the link, or the code, stops working |
@@ -74,10 +81,10 @@ Background sends run on a small pool inside Behemoth:
 
 Background sends behave as follows:
 
-- **The queue is in memory and does not retry.** A message that fails is gone, and messages still waiting are lost if the process stops without closing the instance. If you need retries or durability, use a sender that puts the message on your own queue. It then returns quickly in both modes.
-- **Close the instance at shutdown.** `Close` on the `*engine.Instance` that `Boot` returns stops the queue from taking messages, and waits for the queued ones or for its context to end. Call it after your HTTP server has stopped: a message queued after it is refused. See [Shut down](routers.md#shut-down).
-- **A background send does not see the request's cancellation.** It keeps the context's values, such as the request ID in its log lines, and runs under `SendTimeout`.
-- **The workers start with the first background send.** A process that never sends starts none.
+- The queue is in memory and does not retry. A message that fails is gone, and messages still waiting are lost if the process stops without closing the instance. If you need retries or durability, use a sender that puts the message on your own queue. It then returns quickly in both modes.
+- Close the instance at shutdown. `Close` on the `*engine.Instance` that `Boot` returns stops the queue from taking messages, and waits for the queued ones or for its context to end. Call it after your HTTP server has stopped: a message queued after it is refused. See [Shut down](routers.md#shut-down).
+- A background send does not see the request's cancellation. It keeps the context's values, such as the request ID in its log lines, and runs under `SendTimeout`.
+- The workers start with the first background send. A process that never sends starts none.
 
 ## Metrics
 

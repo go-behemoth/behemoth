@@ -164,7 +164,7 @@ To fix an error, give your pattern its methods (`GET /api/auth/{action}`), move 
 >
 > | Case | What happens | What to do |
 > | --- | --- | --- |
-> | You register a pattern without a method on one of Behemoth's paths **after** `Boot`. | No error. Behemoth answers its method and your handler gets the others. | Register all your patterns before `Boot`. |
+> | You register a pattern without a method on one of Behemoth's paths after `Boot`. | No error. Behemoth answers its method and your handler gets the others. | Register all your patterns before `Boot`. |
 > | Your pattern has a host, such as `auth.example.com/api/auth/sign-out`. | No error. On that host your handler answers every method and Behemoth's route is not reached. | Keep host patterns off Behemoth's paths. |
 > | Behemoth has a mux of its own (see below), and your main mux has a pattern below the one you registered Behemoth's mux under, such as `POST /api/auth/sign-out` next to `/api/auth/`. | No error. Your main mux sends those requests to your handler and they never reach Behemoth. | Keep the main mux free of patterns under Behemoth's base path. |
 >
@@ -234,7 +234,7 @@ if err := inst.Close(shutdownCtx); err != nil {
 
 The adapter is for Fiber v3. `New` takes the app itself and not a group.
 
-**Register your routes and middleware before `Boot`.** Fiber accepts the same route twice and runs the one registered first, so order decides what happens:
+Register your routes and middleware before `Boot`. Fiber accepts the same route twice and runs the one registered first, so order decides what happens:
 
 | You register | When | Result |
 | --- | --- | --- |
@@ -245,7 +245,7 @@ The adapter is for Fiber v3. `New` takes the app itself and not a group.
 
 Paths are compared the way your app matches them: without case unless you set `Config.CaseSensitive`, and without a trailing slash unless you set `Config.StrictRouting`.
 
-**To run your middleware around Behemoth's routes**, register it on their path:
+To run your middleware around Behemoth's routes, register it on their path:
 
 ```go
 fiberApp.Use("/api/auth", logRequests)

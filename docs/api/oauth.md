@@ -4,7 +4,6 @@ The `oauth` plugin signs a user in through an OAuth 2.0 or OpenID Connect provid
 
 Three kinds of provider ship with the plugin and are configured as data: any OpenID Connect provider, Google, and GitHub. You can add a provider of your own.
 
-
 ## How it works
 
 | Step | Who | What happens |
@@ -117,10 +116,10 @@ The plugin calls an OpenID Connect provider's discovery document at the first si
 
 An ID token is accepted only when every one of these checks passes:
 
-- **The signature.** A key of the issuer's key set, with RSA (at least 2048 bits) or ECDSA. `none` and the HMAC algorithms are refused. The key set is kept for an hour. A token signed with a key the set lacks makes the plugin fetch the set again, at most once a minute. While the key set can't be fetched, the keys of the last fetch are used for one more hour. A set without a key the plugin can use fails the sign-in as an error of the system, as an unreachable provider does.
-- **The issuer, the audience, and the authorized party.** `iss` is the issuer, `aud` names your client id, and `azp`, when present or when there are several audiences, is your client id.
-- **The time.** `exp` is required, and neither `exp` nor `iat` may be off by more than a minute.
-- **The nonce and the subject.** `nonce` is the one of the sign-in, and `sub` is not empty.
+- Signature: a key of the issuer's key set, with RSA (at least 2048 bits) or ECDSA. `none` and the HMAC algorithms are refused. The key set is kept for an hour. A token signed with a key the set lacks makes the plugin fetch the set again, at most once a minute. While the key set can't be fetched, the keys of the last fetch are used for one more hour. A set without a key the plugin can use fails the sign-in as an error of the system, as an unreachable provider does.
+- Issuer, audience, and authorized party: `iss` is the issuer, `aud` names your client id, and `azp`, when present or when there are several audiences, is your client id.
+- Time: `exp` is required, and neither `exp` nor `iat` may be off by more than a minute.
+- Nonce and subject: `nonce` is the one of the sign-in, and `sub` is not empty.
 
 When the provider sends an `iss` parameter with the code (RFC 9207), it has to be the issuer. When the discovery document says the provider sends one, it is required. See [Build the callback page](#build-the-callback-page).
 
@@ -284,12 +283,12 @@ location.assign(body.redirect_url || "/");
 
 A link follows these rules:
 
-- **It needs a fresh session.** `POST /oauth/link` refuses a session that signed in more than `SessionConfig.FreshAge` ago (15 minutes by default) with `401` `session_not_fresh`. The user signs in again, and starts the link again. A link adds a way into the account, which a stolen session should not be enough for.
-- **The session that started it completes it.** Another session, the user's own included, gets `401` `invalid_oauth_callback`, and a session that ended meanwhile gets its session error, such as `session_revoked`. The session need not be fresh any more when the link completes: the user may spend a while at the provider.
-- **The provider's email does not matter.** The provider account is linked whatever email the provider reports, verified or not. Nothing of the provider's profile is written to the user.
-- **A user has one account per provider.** A link to a provider the user has an account at gets `409` `provider_already_linked`, when it starts and when it completes. Unlink the account first to link another one at the same provider.
-- **A provider account belongs to one user.** One that is linked to another user gets `409` `provider_account_taken`. The user signs in with the provider, to that other user, and unlinks it there.
-- **No session is created.** The answer carries no session token, and the user's session stays as it was.
+- It needs a fresh session. `POST /oauth/link` refuses a session that signed in more than `SessionConfig.FreshAge` ago (15 minutes by default) with `401` `session_not_fresh`. The user signs in again, and starts the link again. A link adds a way into the account, so a stolen session shouldn't be enough to add one.
+- The session that started it completes it. Another session, the user's own included, gets `401` `invalid_oauth_callback`, and a session that ended meanwhile gets its session error, such as `session_revoked`. The session need not be fresh any more when the link completes: the user may spend a while at the provider.
+- The provider's email does not matter. The provider account is linked whatever email the provider reports, verified or not. Nothing of the provider's profile is written to the user.
+- A user has one account per provider. A link to a provider the user has an account at gets `409` `provider_already_linked`, when it starts and when it completes. Unlink the account first to link another one at the same provider.
+- A provider account belongs to one user. One that is linked to another user gets `409` `provider_account_taken`. The user signs in with the provider, to that other user, and unlinks it there.
+- No session is created. The answer carries no session token, and the user's session stays as it was.
 
 ### Link by a verified email
 
@@ -309,9 +308,9 @@ plugin := oauth.New(oauth.Options{
 
 The plugin links only when each of these holds:
 
-- **The provider verified the email.** The identity's `EmailVerified` is `true`.
-- **The user verified the email.** The user's `email_verified` is `true`. A user who signed up with an address and never confirmed it may not own it.
-- **The user has no account at the provider.** One that has another subject there keeps it, and the sign-in is refused.
+- The provider verified the email. The identity's `EmailVerified` is `true`.
+- The user verified the email. The user's `email_verified` is `true`. A user who signed up with an address and never confirmed it may not own it.
+- The user has no account at the provider. One that has another subject there keeps it, and the sign-in is refused.
 
 Otherwise the sign-in is refused with `account_not_linked`, as for a provider that is not listed.
 
@@ -331,11 +330,11 @@ await fetch("/api/auth/oauth/unlink", {
 
 An unlink follows these rules:
 
-- **It needs a fresh session**, like a link.
-- **The last way to sign in stays.** An unlink that would leave the user without a password and without an account at another configured provider gets `409` `last_sign_in_method`. A magic link or a code sent to a phone number signs a user in without such an account, and does not count. Set a password first, for example with a password reset, or link another provider.
-- **A provider the user has no account at** gets `409` `provider_not_linked`.
-- **It revokes the stored tokens** at the provider, for a provider whose tokens you store. See [Call the provider's API](#call-the-providers-api).
-- **It ends no session.** A session the provider signed in stays valid until it expires or the user signs out.
+- It needs a fresh session, like a link.
+- The last way to sign in stays. An unlink that would leave the user without a password and without an account at another configured provider gets `409` `last_sign_in_method`. A magic link or a code sent to a phone number signs a user in without such an account, and does not count. Set a password first, for example with a password reset, or link another provider.
+- A provider the user has no account at gets `409` `provider_not_linked`.
+- It revokes the stored tokens at the provider, for a provider whose tokens you store. See [Call the provider's API](#call-the-providers-api).
+- It ends no session. A session the provider signed in stays valid until it expires or the user signs out.
 
 ## List the provider accounts
 
@@ -385,11 +384,11 @@ req.Header.Set("Authorization", "Bearer "+token.AccessToken)
 
 The plugin keeps the tokens as follows:
 
-- **Sealed, in the user's account.** The access token, the refresh token, and the ID token are encrypted in the `accounts` table, with when they expire and the scope the provider granted. No hook payload and no audit event carries them.
-- **Replaced at each sign-in and link.** A refresh token the provider does not issue again is kept, with its expiry. A sign-in with a provider that is not in `StoreTokens` removes the tokens its account holds.
-- **Refreshed when you ask for one.** `AccessToken` refreshes an access token that expires within a minute, with the refresh token, and stores the new tokens. Calls for one account that find its token expired share one refresh, within one process.
-- **Revoked by an unlink.** `Unlink` revokes the tokens at the provider once the account is removed. A revocation that fails is logged, and the unlink stands.
-- **On no route.** No route returns a provider's token. It belongs on your server, not in your pages.
+- The tokens are sealed in the user's account. The access token, the refresh token, and the ID token are encrypted in the `accounts` table, with when they expire and the scope the provider granted. No hook payload and no audit event carries them.
+- Each sign-in and link replaces them. A refresh token the provider does not issue again is kept, with its expiry. A sign-in with a provider that is not in `StoreTokens` removes the tokens its account holds.
+- They are refreshed when you ask for one. `AccessToken` refreshes an access token that expires within a minute, with the refresh token, and stores the new tokens. Calls for one account that find its token expired share one refresh, within one process.
+- `Unlink` revokes the tokens at the provider once the account is removed. A revocation that fails is logged, and the unlink stands.
+- No route returns a provider's token. It belongs on your server, not in your pages.
 
 `AccessToken` returns these errors:
 
@@ -406,9 +405,9 @@ After `provider_token_unavailable`, the user signs in with the provider again, w
 
 Each provider issues and revokes tokens its own way:
 
-- **Google** issues a refresh token only to a client that asks for offline access, which a Google provider in `StoreTokens` does, and only when the user consents. A user who granted your application access before its tokens were stored gets no refresh token until they grant it again, for example after an unlink, which revokes the grant.
-- **Another OpenID Connect provider** usually issues a refresh token for the scope `offline_access` in `ProviderConfig.Scopes`. It revokes at the `revocation_endpoint` of its discovery document, and a provider that names none revokes nothing.
-- **GitHub** gives an OAuth App a token that does not expire, and gives a GitHub App whose user tokens expire a refresh token too. An unlink deletes the application's grant, which needs an access token that is still valid.
+- Google issues a refresh token only to a client that asks for offline access, which a Google provider in `StoreTokens` does, and only when the user consents. A user who granted your application access before its tokens were stored gets no refresh token until they grant it again, for example after an unlink, which revokes the grant.
+- Another OpenID Connect provider usually issues a refresh token for the scope `offline_access` in `ProviderConfig.Scopes`. It revokes at the `revocation_endpoint` of its discovery document, and a provider that names none revokes nothing.
+- GitHub gives an OAuth App a token that does not expire, and gives a GitHub App whose user tokens expire a refresh token too. An unlink deletes the application's grant, which needs an access token that is still valid.
 
 ## Routes
 
@@ -464,10 +463,10 @@ The plugin finds the user by the provider and the identity's `Subject`. The emai
 
 A new user is built from the identity:
 
-- **The email is normalized** (trimmed and lowercased), and `email_verified` is the identity's `EmailVerified`. With the email verification plugin installed, an unverified user gets a verification link.
-- **The name** is `GivenName` and `FamilyName`, or `Name` as the first name when the provider gives no parts. Each is cut to 255 characters.
-- **The picture** is kept only when it is an absolute `http` or `https` URL.
-- **The provider's tokens are stored** only for a provider in `StoreTokens`.
+- The email is normalized (trimmed and lowercased), and `email_verified` is the identity's `EmailVerified`. With the email verification plugin installed, an unverified user gets a verification link.
+- The name is `GivenName` and `FamilyName`, or `Name` as the first name when the provider gives no parts. Each is cut to 255 characters.
+- The picture is kept only when it is an absolute `http` or `https` URL.
+- The provider's tokens are stored only for a provider in `StoreTokens`.
 
 ## Call the flows from code
 
@@ -500,12 +499,12 @@ _, err = plugin.Unlink(ctx, oauth.UnlinkRequest{Provider: "github"})
 
 The flows behave as follows:
 
-- **You keep the binding value.** `Begin` and `BeginLink` return it, and `Complete` needs it. Keep it with the client that started the sign-in, and never in a URL. A caller that stores it on its own server, looked up by the state, removes the protection it gives.
-- **`Complete` delivers nothing.** For a sign-in it returns the raw session token. From a route of your own, hand `signIn.SignInResult` to `httpapi.WriteSignIn`, which is what the plugin's route does.
-- **`Complete` returns a sign-in or a link.** For a state of `BeginLink`, `Link` is set and the embedded `SignInResult` is nil. Check which one you got before you read the user.
-- **A link needs a session on the context.** `BeginLink`, and `Complete` for a link, read it from the caller. A system caller acting for a user (`identity.System(name).For(userID)`) has none, and `BeginLink` refuses it with `session_missing`. `Unlink`, `Accounts`, and `AccessToken` work for it.
-- **Pass the context of the request being handled** when there is one, so the session records the client's address and handlers get the request.
-- **Called before `Boot`,** every flow returns a configuration error.
+- You keep the binding value. `Begin` and `BeginLink` return it, and `Complete` needs it. Keep it with the client that started the sign-in, and never in a URL. A caller that stores it on its own server, looked up by the state, removes the protection it gives.
+- `Complete` delivers nothing. For a sign-in it returns the raw session token. From a route of your own, hand `signIn.SignInResult` to `httpapi.WriteSignIn`, which is what the plugin's route does.
+- `Complete` returns a sign-in or a link. For a state of `BeginLink`, `Link` is set and the embedded `SignInResult` is nil. Check which one you got before you read the user.
+- A link needs a session on the context. `BeginLink`, and `Complete` for a link, read it from the caller. A system caller acting for a user (`identity.System(name).For(userID)`) has none, and `BeginLink` refuses it with `session_missing`. `Unlink`, `Accounts`, and `AccessToken` work for it.
+- Pass the context of the request being handled when there is one, so the session records the client's address and handlers get the request.
+- Called before `Boot`, every flow returns a configuration error.
 
 ## Hooks
 
@@ -548,9 +547,9 @@ Three are around a link, and three around an unlink. Their after and failed poin
 
 These points behave as follows:
 
-- **`hctx.Values` holds the user and the provider:** `hooks.HookValueUserID` and `oauth.HookValueProvider`. A link that a sign-in makes runs inside the sign-in, and its points also see the sign-in's values.
-- **A state that is unknown or expired can't be told from a sign-in's.** Its refusal fires `auth.signIn.failed` with `invalid_oauth_state`, also when it was a link's.
-- **The audit event of an after point names the user, not the provider.** A failure's event has the provider in its metadata.
+- `hctx.Values` holds the user and the provider: `hooks.HookValueUserID` and `oauth.HookValueProvider`. A link that a sign-in makes runs inside the sign-in, and its points also see the sign-in's values.
+- A state that is unknown or expired can't be told from a sign-in's. Its refusal fires `auth.signIn.failed` with `invalid_oauth_state`, also when it was a link's.
+- The audit event of an after point names the user, not the provider. A failure's event has the provider in its metadata.
 
 Starting and completing a sign-in or a link also fire the token manager's points (`token.beforeIssue`, `token.afterIssue`, `token.consumed`, `token.failed`) with the kind `oauth_state`.
 
@@ -580,11 +579,11 @@ Completing a link, unlinking, listing, and `AccessToken` have no rule of their o
 
 The plugin has these limits:
 
-- **Three kinds built in.** Another provider is a `KindOIDC` one when it follows OpenID Connect, or a `Provider` you write. A Microsoft endpoint for several tenants names a placeholder as its issuer and does not work as `KindOIDC`. Use the endpoint of one tenant.
-- **One account per provider.** A user can't link two accounts at the same provider.
-- **Unlink counts accounts only.** It keeps a password, or an account at another configured provider. A magic link or a code sent to a phone number signs a user in without either, so a user who signs in that way still can't unlink their last provider account.
-- **Two unlinks at once.** On databases other than SQLite, two unlinks of one user at the same moment can each remove one of the user's last two accounts.
-- **One refresh per process.** Calls for one account share a refresh within a process, not across replicas. Two replicas can refresh one account's token at the same moment. A provider that rotates refresh tokens then refuses one of the two, and the caller gets the token the other stored, unless the provider also revokes the tokens of a refresh token used twice.
-- **Renewing the tokens takes a sign-in.** A user whose tokens can't be used any more signs in with the provider again, which also starts a new session. A link of a provider the user has an account at is refused.
-- **Deleting a user revokes nothing.** Its accounts go, with their tokens, and the grant stays at the provider.
-- **No form posts.** A provider that posts the callback (`response_mode=form_post`) posts it to your application. Your endpoint has to accept the form and hand the code and the state to your page.
+- Three kinds are built in. Another provider is a `KindOIDC` one when it follows OpenID Connect, or a `Provider` you write. A Microsoft endpoint for several tenants names a placeholder as its issuer and does not work as `KindOIDC`. Use the endpoint of one tenant.
+- One account per provider: a user can't link two accounts at the same provider.
+- Unlink counts accounts only: it keeps a password, or an account at another configured provider. A magic link or a code sent to a phone number signs a user in without either, so a user who signs in that way still can't unlink their last provider account.
+- Two unlinks at once: on databases other than SQLite, two unlinks of one user at the same moment can each remove one of the user's last two accounts.
+- One refresh per process: calls for one account share a refresh within a process, not across replicas. Two replicas can refresh one account's token at the same moment. A provider that rotates refresh tokens then refuses one of the two, and the caller gets the token the other stored, unless the provider also revokes the tokens of a refresh token used twice.
+- Renewing the tokens takes a sign-in. A user whose tokens can't be used any more signs in with the provider again, which also starts a new session. A link of a provider the user has an account at is refused.
+- Deleting a user revokes nothing. Its accounts go, with their tokens, and the grant stays at the provider.
+- No form posts: a provider that posts the callback (`response_mode=form_post`) posts it to your application. Your endpoint has to accept the form and hand the code and the state to your page.
