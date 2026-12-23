@@ -215,6 +215,7 @@ func start(t *testing.T, gateway gateway, app *app, service *service) func(t *te
 		config = strings.ReplaceAll(config, documented, "http://"+host+":"+port)
 	}
 	request := gateway.request(config)
+	request.Image = testutils.PulledImage(t, t.Context(), request.Image)
 	request.ExposedPorts = []string{"8080/tcp"}
 	// Both names lead to the test's process.
 	request.HostConfigModifier = func(host *container.HostConfig) {

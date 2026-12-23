@@ -30,7 +30,6 @@ import (
 	"github.com/uptrace/bun"
 
 	goredis "github.com/redis/go-redis/v9"
-	"github.com/stretchr/testify/assert"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/modules/mongodb"
 	"github.com/testcontainers/testcontainers-go/modules/mysql"
@@ -128,7 +127,7 @@ func StartPostgres(t *testing.T, ctx context.Context) (dsn string, stop func()) 
 func StartPostgresWith(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
 	t.Helper()
 	req := testcontainers.ContainerRequest{
-		Image:        PostgresImage(),
+		Image:        PulledImage(t, ctx, PostgresImage()),
 		Env:          map[string]string{"POSTGRES_PASSWORD": "secret", "POSTGRES_DB": "testdb"},
 		ExposedPorts: []string{"5432/tcp"},
 		// The image starts a server for its setup and then restarts it, and
@@ -207,7 +206,7 @@ func StartMySQL(t *testing.T, ctx context.Context) (dsn string, stop func()) {
 // is the one for the test's own process.
 func StartMySQLWith(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
 	t.Helper()
-	mysqlContainer, err := mysql.Run(ctx, MySQLImage(), append([]testcontainers.ContainerCustomizer{
+	mysqlContainer, err := mysql.Run(ctx, PulledImage(t, ctx, MySQLImage()), append([]testcontainers.ContainerCustomizer{
 		mysql.WithDatabase("testdb"),
 		mysql.WithUsername("root"),
 		mysql.WithPassword("secret"),
@@ -263,7 +262,7 @@ func SetupMySQLTestDBWithSchema(t *testing.T, ctx context.Context, schema string
 func SetupMongoTestDB(ctx context.Context, t *testing.T) (*mongo.Client, func()) {
 	// Create a new MongoDB container.
 	// Use ReplicaSet for transactions support.
-	mongodbContainer, err := mongodb.Run(ctx, MongoImage(), mongodb.WithReplicaSet("rs0"))
+	mongodbContainer, err := mongodb.Run(ctx, PulledImage(t, ctx, MongoImage()), mongodb.WithReplicaSet("rs0"))
 
 	if err != nil {
 		t.Fatalf("failed to start container: %s", err)
@@ -308,7 +307,7 @@ func SetupMSSQLTestDB(t *testing.T) (db *sql.DB, cleanup func()) {
 	password := "SuperStrong@Passw0rd"
 	mssqlContainer, err := testcontainers.Run(
 		ctx,
-		MSSQLImage(),
+		PulledImage(t, ctx, MSSQLImage()),
 		testcontainers.WithEnv(map[string]string{
 			"ACCEPT_EULA": "Y",
 			"SA_PASSWORD": password,
@@ -433,7 +432,7 @@ func SetupBunTestDBWithSchema(t *testing.T, schema string) (db *bun.DB, cleanup 
 // of its server, without a password. stop terminates the container.
 func StartRedis(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (c *redis.RedisContainer, url string, stop func()) {
 	t.Helper()
-	c, err := redis.Run(ctx, RedisImage(), opts...)
+	c, err := redis.Run(ctx, PulledImage(t, ctx, RedisImage()), opts...)
 	stop = func() { _ = testcontainers.TerminateContainer(c) }
 	if err != nil {
 		stop()
@@ -446,21 +445,21 @@ func StartRedis(t *testing.T, ctx context.Context, opts ...testcontainers.Contai
 	return c, url, stop
 }
 
-func SetupRedisClient(t *testing.T, ctx context.Context) (*goredis.Client, func()) {
-
-	redisContainer, err := redis.Run(ctx, RedisImage())
-	assert.NoError(t, err)
-	cleanup := func() { _ = redisContainer.Terminate(ctx) }
-
-	connStr, err := redisContainer.ConnectionString(ctx)
-	assert.NoError(t, err)
-
-	opts, err := goredis.ParseURL(connStr)
-	assert.NoError(t, err)
-
-	client := goredis.NewClient(opts)
-
-	return client, cleanup
+// SetupRedisClient starts a Redis container and returns a client of its
+// server. cleanup closes the client and terminates the container.
+func SetupRedisClient(t *testing.T, ctx context.Context) (client *goredis.Client, cleanup func()) {
+	t.Helper()
+	_, url, stop := StartRedis(t, ctx)
+	opts, err := goredis.ParseURL(url)
+	if err != nil {
+		stop()
+		t.Fatal(err)
+	}
+	client = goredis.NewClient(opts)
+	return client, func() {
+		_ = client.Close()
+		stop()
+	}
 }
 
 // Adapter Setups
