@@ -1,6 +1,6 @@
 # 0020. Authenticate a calling service with a key that carries its permissions
 
-- **Status:** Proposed
+- **Status:** Accepted
 - **Date:** 2026-12-23
 - **Affects:** `identity` (the grant, a service caller), `core` (`CredentialKind`, the settings), `auth` (`DefaultAuthenticator`), `httpapi` (`AuthenticateRequests`), `engine` (`Boot`), `internal/secretcmd` (`secret generate`), and `service` (the `services` section)
 
@@ -126,12 +126,12 @@ Accepting every version meets driver 3. The operator adds the new key to the sou
   - A withdrawn key keeps working until the source is read again: `Dir.Interval` after the files change, plus the time the platform takes to change them.
   - Emptying a service's directory doesn't cut the service off, since an update without a key is refused. To withdraw its only key, replace the key, or remove the service from the configuration and restart.
   - A key from `file` or `env` is one key, read at `Boot`. Replacing it takes a restart, and the service and Behemoth have to switch together. Only `dir` allows a replacement without refused calls.
-  - A `Dir` built by `secretsource.Decode` logs no failed read (L81 in `docs/ongoing.md`). A directory that can't be read would leave a withdrawn key working with nothing in the log.
+  - A `Dir` built by `secretsource.Decode` logs no failed read. A directory that can't be read would leave a withdrawn key working with nothing in the log.
   - Adding a service or changing its permissions takes a restart.
   - A service's calls come from its own address, so a per-address rate limit counts all of its users together.
 - **Follow-up work:** in this order:
   1. Grants that list permissions, the service caller, and the new credential kind.
-  2. The settings, the keys, the watch, and `secret generate -service`. This step also fixes L81.
+  2. The settings, the keys, the watch, and `secret generate -service`. After it, a `Dir` built by `secretsource.Decode` also logs each failed read.
   3. Introspection, the first flow that requires a service's permission.
   4. Docs: an API page for services, and `docs/internal/plans/caller.md`, where services and partial grants are then built.
 
