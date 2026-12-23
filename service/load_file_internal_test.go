@@ -152,6 +152,10 @@ rate_limit:
       disabled: true
       failure_mode: fail_closed
       timeout: 100ms
+services:
+  orders:
+    key: {dir: /run/secrets/orders}
+    permissions: ["user:set_password", "user:set_phone"]
 password:
   memory_kib: 65536
   iterations: 2
@@ -232,6 +236,9 @@ func TestLoadAFileWithEveryKey(t *testing.T) {
 				Limit: core.Limit{Max: 7, Window: 2 * time.Minute}, Disabled: true, FailureMode: core.FailClosed, Timeout: 100 * time.Millisecond,
 			}},
 		},
+		Services: map[string]core.ServiceConfig{"orders": {
+			Key: secretsource.Dir{Path: "/run/secrets/orders"}, Permissions: []core.Permission{"user:set_password", "user:set_phone"},
+		}},
 		Password:      &crypto.Params{Memory: 65536, Iterations: 2, Parallelism: 3, SaltLength: 17, KeyLength: 33},
 		PasswordLimit: crypto.PasswordLimit{MaxConcurrent: 2, MaxWait: time.Second},
 		Audit:         core.AuditConfig{OmitIPAndAgent: true},

@@ -444,6 +444,7 @@ password_limit:
 | `core.SessionConfig` | `expires_in`, `pending_expires_in`, `update_age`, `fresh_age`, `max_concurrent`, `evict_oldest_on_limit`, `unversioned_cache_ttl`, `versioned_cache_ttl`, `cache_failure_mode`, `capture_ip_and_agent` | [Sessions](sessions.md#configuration) |
 | `core.TokenConfig` | `ttl_overrides`, a map from a token kind to a duration | [Token lifetimes](#token-lifetimes) |
 | `core.RateLimitConfig` | `failure_mode`, `timeout`, and `rules`, a map from a rule's name to `limit`, `disabled`, `failure_mode`, and `timeout` | [Change or turn off a rule](hooks.md#change-a-rule-by-its-name) |
+| `map[string]core.ServiceConfig` | for each service, under its name: `key` and `permissions` | [Services that call](#services-that-call) |
 | `core.AuditConfig` | `omit_ip_and_agent` | [Audit](telemetry.md#audit) |
 | `httpapi.RouterConfig` | `base_path`, `base_url`, `trusted_origins`, `trusted_proxies`, `client_ip_header`, `request_id_header`, `carrier` | [Router settings](#router-settings) |
 | `httpapi.TokenCarrierConfig`, under `carrier` | `delivery`, `cookie_name`, `cookie_domain`, `cookie_same_site`, `cookie_insecure` | [Sessions](sessions.md#configuration) |
@@ -501,6 +502,25 @@ secretsource.Config: it names no source: set Dir, or the two names in Env
 secretsource.Config: Dir is not an absolute path
 secretsource.Config: Env.Secrets is not a variable's name: it has a character other than an ASCII letter, a digit or an underscore
 ```
+
+### Services that call
+
+`BootConfig.Services` is a map from a service's name to its settings. Give your struct a field for it:
+
+```go
+Services map[string]core.ServiceConfig `config:"services"`
+```
+
+`key` names a file, a directory, or an environment variable, as a [client secret](#the-oauth-client-secret) does. Pass `config.With(secretsource.Decode)` to `config.Decode` so that it can read the key:
+
+```yaml
+services:
+  support:
+    key: {dir: /run/secrets/support}
+    permissions: ["user:reset_two_factor"]
+```
+
+[Let another service call](callers.md#let-another-service-call) covers the keys and the permissions.
 
 ### Router settings
 

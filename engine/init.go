@@ -295,6 +295,15 @@ type BootConfig struct {
 	// checks no version, and the list changes nothing. Default empty.
 	AllowMissingSecretVersions []int
 
+	// Services lists the services that may call Behemoth as themselves, by
+	// name. Each has a key, which it sends as a bearer token, and the admin
+	// permissions it may use. A name is lowercase snake case of at most 64
+	// characters, and the audit log records it as the actor. Boot loads the
+	// keys, and fails on a service whose name or settings
+	// core.ServiceConfig refuses, on a malformed key, and on one key in two
+	// services. Default empty: every service key is refused.
+	Services map[string]core.ServiceConfig
+
 	// Purge makes the instance delete old rows on a timer: ended sessions
 	// and tokens, passed rate-limit windows, expired codes and reservations,
 	// and, when asked, old audit events. Zero value = no timer; the
@@ -343,10 +352,10 @@ type BootConfig struct {
 	// CheckOnly makes Boot run every check of a start without its effects,
 	// for a command that tells whether an application can start with its
 	// settings, its secrets, and its database. Boot then writes nothing to
-	// the database, and starts neither the secret watch nor the purges. It
-	// checks the versions of the master secret against the secret_versions
-	// table and doesn't record them: once recorded, a version that was only
-	// tried would have to stay in the secret source.
+	// the database, and starts no watch and no purges. It checks the
+	// versions of the master secret against the secret_versions table and
+	// doesn't record them: once recorded, a version that was only tried
+	// would have to stay in the secret source.
 	//
 	// Boot still calls each plugin's Init. The plugins that come with
 	// Behemoth write nothing there.
@@ -568,10 +577,11 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 	ac.SessionManager = auth.NewSessionManager(ac.Store, kv, cryptoSuite, cfg.Session, dispatcher, tel, ac)
 	ac.Access = auth.NewAccess(app.Permissions, ac.SessionManager.IsFresh)
-	// Not built: a BootConfig setting for the services that may call Behemoth.
-	// Until then no service has a key, and every service key is refused. See
-	// ADR-0020.
-	ac.Authenticator = auth.NewAuthenticator(ac.SessionManager, nil, tel)
+	services, err := loadServices(ctx, cfg.Services, app.Permissions, tel)
+	if err != nil {
+		return nil, err
+	}
+	ac.Authenticator = auth.NewAuthenticator(ac.SessionManager, services.keys, tel)
 	ac.CallerSessions = auth.NewCallerSessions(ac)
 
 	// JWTs: internal ones always, external ones and session tokens when an
@@ -674,12 +684,12 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 
 	watchable := cryptoSuite.Watchable()
-	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, cfg, app.SkipSecretVersions, allowedMissing)
+	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, services, cfg, app.SkipSecretVersions, allowedMissing)
 	if cfg.CheckOnly {
 		return inst, nil
 	}
-	// The watch and the purges start last, so that a Boot that fails has
-	// started neither.
+	// The watches and the purges start last, so that a Boot that fails has
+	// started none.
 	// A source that can't report new secrets doesn't get a new goroutine and
 	// its Watch would return immediately.
 	// The key manager logs a watch that stops, so its error is not needed here.
@@ -689,6 +699,14 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 		go func() {
 			defer close(watchDone)
 			_ = cryptoSuite.Watch(runCtx)
+		}()
+	}
+	if len(services.watched) > 0 {
+		servicesDone := make(chan struct{})
+		inst.servicesDone = servicesDone
+		go func() {
+			defer close(servicesDone)
+			services.watch(runCtx, tel.Named("auth").Logger)
 		}()
 	}
 	if cfg.Purge.Interval > 0 {
@@ -776,18 +794,20 @@ func bootLogger(tel *telemetry.Telemetry, w io.Writer) telemetry.Logger {
 // skipSecretVersions is PrepareConfig.SkipSecretVersions, and allowedMissing
 // the versions of the master secret that cfg.AllowMissingSecretVersions let
 // this start go on without (logSecretVersionWarnings).
-func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, cfg BootConfig, skipSecretVersions bool, allowedMissing []int) {
+func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, services *callingServices, cfg BootConfig, skipSecretVersions bool, allowedMissing []int) {
 	message := "behemoth booted"
 	if cfg.CheckOnly {
 		message = "behemoth can boot; BootConfig.CheckOnly is set, so nothing was recorded or started"
 	}
 	log.Info(ctx, message, behemoth.M{
-		"plugins":        order,
-		"routes":         routes,
-		"routes_mounted": cfg.HTTP != nil,             // false: built and checked, not served (a worker, a CLI)
-		"kv":             cfg.KV != nil,               // false: sessions and rate-limit counters use the database only
-		"secret_watch":   secretWatch,                 // false: the secret source reports no new secrets; a rotation needs a restart
-		"purge_interval": cfg.Purge.Interval.String(), // 0s: the instance purges nothing by itself
+		"plugins":          order,
+		"routes":           routes,
+		"routes_mounted":   cfg.HTTP != nil,             // false: built and checked, not served (a worker, a CLI)
+		"kv":               cfg.KV != nil,               // false: sessions and rate-limit counters use the database only
+		"secret_watch":     secretWatch,                 // false: the secret source reports no new secrets; a rotation needs a restart
+		"services":         services.names,              // those that may call with a key
+		"services_watched": services.watchedNames(),     // of those, the ones whose keys can change without a restart
+		"purge_interval":   cfg.Purge.Interval.String(), // 0s: the instance purges nothing by itself
 	})
 	if cfg.Router.ClientIPHeader != "" && len(cfg.Router.TrustedProxies) == 0 {
 		log.Warn(ctx, "RouterConfig.ClientIPHeader is set but TrustedProxies is empty; the header is ignored and every request is attributed to its direct peer",

@@ -23,11 +23,12 @@
 // the behemoth version in the application's go.mod, not of the version this
 // launcher was installed from. It links no database driver.
 //
-// secret generate is the exception. It prints a new master secret, or with
-// -webhook a secret that signs webhooks, and needs no application. The
-// launcher runs it itself, in any directory and without the go command:
+// secret generate is the exception. It prints a new master secret, with
+// -webhook a secret that signs webhooks, or with -service the key of a service
+// that calls Behemoth, and needs no application. The launcher runs it itself,
+// in any directory and without the go command:
 //
-//	behemoth secret generate [-webhook]
+//	behemoth secret generate [-webhook | -service]
 //
 // It runs from the launcher's own version of behemoth. Its code is in
 // internal/secretcmd, which the cli package also runs. That package imports

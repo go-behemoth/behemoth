@@ -68,7 +68,13 @@ The functions run on the goroutine of the watch, after the rotation is in place 
 
 A watch calls `onUpdate` one call at a time, and never after it returns. `applyUpdate` sets the current version to the one the update names, so two calls that overlap could apply an older state after a newer one. It also records an audit event, by default a row in `audit_log`, so a call after the watch returned could come after the application closed its database.
 
-`PollingWatcher.Watch` loads its source every interval until its context is done, then returns nil. It starts no goroutine, so once it returns nothing loads anymore. A load that fails is logged at Warn, with its error and the interval, through the telemetry given to `NewPollingWatcher`, and tried again at the next interval. A load that fails after the context is done ends the watch without a line. The end of the watch has most likely cut that load short, and a warning would come with every shutdown. An interval that is not positive is a configuration error, returned at once.
+`PollingWatcher.Watch` loads its source every interval until its context is done, then returns nil. It starts no goroutine, so once it returns nothing loads anymore. A load that fails is logged at Warn, with its error and the interval, through its telemetry, and tried again at the next interval. A load that fails after the context is done ends the watch without a line. The end of the watch has most likely cut that load short, and a warning would come with every shutdown. An interval that is not positive is a configuration error, returned at once.
+
+### A source without a telemetry of its own
+
+`WatchableSecretSource.Watch` takes no telemetry, so a source logs through one that it was built with. A `Dir` from `secretsource.Decode` has none, because `Decode` gets a value from a file and nothing else. Such a source implements the optional `LoggingSecretSource`, whose `WithTelemetry` returns the source with the given telemetry, or as it is when it has one. `Dir` and `PollingWatcher` implement it. `SourceWithTelemetry` calls it, for the key manager and for `Boot`'s service keys.
+
+`[Subtle]` A source that embeds a `Dir` or a `*PollingWatcher` and has a `Load` of its own gets the embedded `WithTelemetry` too, which returns the embedded source alone, without that `Load`. `SourceWithTelemetry` compares the types, and keeps the outer source.
 
 ## Secret sources
 
@@ -212,6 +218,8 @@ A password hash or a sealed value under such a version still fails with the key 
 | `TestPollingWatcherEndsALoadInProgress` | same | a load that hangs ends with the context, `Watch` still returns nil, and the load is neither reported nor logged |
 | `TestPollingWatcherRefusesAnIntervalThatIsNotPositive` | same | a configuration error, returned at once, and nothing polls |
 | `TestKeyManagerRotatesThroughAPollingWatcher` | same | a rotation is picked up and audited once, polls that find nothing new are not |
+| `TestKeyManagerLogsTheFailedLoadsOfItsSource` | `crypto/source_telemetry_test.go` | a `PollingWatcher` without a telemetry logs through the key manager's, and one with its own keeps it |
+| `TestSourceWithTelemetryKeepsAnEmbeddingSource` | same | a source that embeds one with `WithTelemetry` is still the one that is loaded |
 | `TestKeyManagerWatchRunsTheSourcesWatch` | `crypto/watch_test.go` | the constructor starts no watch; `Watch` blocks while the source's watch runs, and returns nil after it once the context is done |
 | `TestKeyManagerWatchReturnsAtOnceOverAPlainSource` | same | over a source that can't be watched, `Watch` returns nil at once |
 | `TestKeyManagerWatchReturnsTheSourcesError` | same | the error of a source's watch that stops is returned, with one Warn line |
@@ -236,6 +244,7 @@ A password hash or a sealed value under such a version still fails with the key 
 | `TestDirReadsAKubernetesMount` | same | a mount laid out as the kubelet does it is read through its links, and the mode checked is the one of the file a link leads to |
 | `TestDirRotatesWithoutARestart` | same | the rotation test of ADR-0015: over such a mount, a staged version and then a new current one are picked up; the key manager signs with the new secret and still verifies what the old one signed |
 | `TestDirWatchLogsAFailedLoad` | same | a failed load of `Watch` is a Warn line through the `Dir`'s telemetry, with the file in the error; the first load that works is reported |
+| `TestDirWithTelemetry` | same | a `Dir` from `Decode` takes the telemetry it is given, and one with its own keeps it |
 | `TestDirWatchUsesTheDefaultInterval` | same | a zero `Interval` means 30 seconds, not an error |
 | `TestEnvReadsTheVersionsAndTheCurrentOne`, `TestEnvReadsTheEnvironmentByDefault` | `secretsource/env_test.go` | the entries, with spaces around them, and the current version; `os.LookupEnv` without `Lookup` |
 | `TestEnvRefuses` | same | missing names, unset or empty variables, an empty entry, an entry without a version, version zero or with a leading zero, an empty secret, a version twice, a secret in the current variable, and a current version not held: configuration errors that name the variable and hold no part of a secret |

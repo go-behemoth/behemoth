@@ -60,7 +60,7 @@ func TestUsage(t *testing.T) {
 		"an unknown command":  {[]string{"sevre"}, 2, "", `behemothd: unknown command "sevre"`},
 		"config alone":        {[]string{"config"}, 2, "", `behemothd: unknown command "config"`},
 		"an unknown config":   {[]string{"config", "check", "x"}, 2, "", `behemothd: unknown command "config check"`},
-		"secret alone":        {[]string{"secret"}, 2, "", "Usage: behemothd secret generate [-webhook]"},
+		"secret alone":        {[]string{"secret"}, 2, "", "Usage: behemothd secret generate [-webhook | -service]"},
 		"an unknown secret":   {[]string{"secret", "rotate"}, 2, "", `behemothd secret: unknown command "rotate"`},
 		"an unknown flag":     {[]string{"config", "validate", "-file", "x"}, 2, "", "flag provided but not defined: -file"},
 		"a file without flag": {[]string{"config", "validate", "x.yaml"}, 2, "", `behemothd config validate: unexpected argument "x.yaml"`},
@@ -80,17 +80,18 @@ func TestUsage(t *testing.T) {
 }
 
 // secret generate needs no configuration file, and what it prints fits the
-// sections that take it: the master secret, and the secret of the mail and
-// SMS URLs.
+// sections that take it: the master secret, the secret of the mail and SMS
+// URLs, and the key of a service that calls.
 func TestSecretGenerate(t *testing.T) {
 	dir := secretFiles(t)
-	for flags, file := range map[string]string{"": "master/1", "-webhook": "mail"} {
+	writeServiceKey(t, dir, "replaced below")
+	for flags, file := range map[string]string{"": "master/1", "-webhook": "mail", "-service": "orders/1"} {
 		code, stdout, stderr := runWith(append([]string{"secret", "generate"}, strings.Fields(flags)...))
 		require.Equal(t, 0, code, stderr)
 		assert.Empty(t, stderr)
 		require.NoError(t, os.WriteFile(filepath.Join(dir, file), []byte(stdout), 0o600))
 	}
-	svc, err := startWith(t, startFile(dir, "https://m.example.com", nil), &testDatabase{events: &events{}}, nil)
+	svc, err := startWith(t, startFile(dir, "https://m.example.com", map[string]string{"services": servicesSection(dir)}), &testDatabase{events: &events{}}, nil)
 	require.NoError(t, err)
 	require.NoError(t, svc.close(t.Context()))
 

@@ -879,8 +879,8 @@ func (v *verifyInput) FromMap(map[string]any) error { return nil }
 // It fires auth.phoneNumber.beforeVerify, .afterVerify and .verifyFailed.
 //
 // It is an admin operation: the caller needs PermissionAddPhone
-// (Access.RequireAdmin), which only a system caller holds today. A user
-// adds a number to their own account with Verify.
+// (Access.RequireAdmin), which a system caller holds, and a service that it
+// is listed for. A user adds a number to their own account with Verify.
 func (p *Plugin) AddNumber(ctx context.Context, userID, phoneNumber, code string) (*models.User, error) {
 	if p.authContext == nil {
 		return nil, errs.NewConfigurationError("phonenumber.AddNumber", "the plugin is not initialized; pass it to Prepare and Boot first", nil)
@@ -1296,8 +1296,8 @@ func (p *Plugin) resetBody(hctx *core.HookContext, in resetInput) (*models.User,
 // ErrorCodePhoneNumberTaken.
 //
 // It is an admin operation: the caller needs PermissionSetPhone
-// (Access.RequireAdmin), which only a system caller holds today. It fires no
-// points of the plugin.
+// (Access.RequireAdmin), which a system caller holds, and a service that it
+// is listed for. It fires no points of the plugin.
 func (p *Plugin) SetPhoneNumber(ctx context.Context, userID, phoneNumber string) (*models.User, error) {
 	if p.authContext == nil {
 		return nil, errs.NewConfigurationError("phonenumber.SetPhoneNumber", "the plugin is not initialized; pass it to Prepare and Boot first", nil)

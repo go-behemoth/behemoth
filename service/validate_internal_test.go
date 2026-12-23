@@ -86,6 +86,7 @@ func TestPrepareAccepts(t *testing.T) {
 		"no level":                                  {"log": "{level: ''}"},
 		"a key-value storage":                       {"key_value": "{adapter: redis, url: {file: /run/secrets/redis-url}}"},
 		"an empty key-value section":                {"key_value": "null"},
+		"a service that may call":                   {"services": "{orders: {key: {dir: /run/secrets/orders}, permissions: ['user:set_password']}}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, _, err := prepare(writeFile(t, fileWith(changes)), nil, Builtin())
@@ -184,6 +185,15 @@ func TestPrepareRefuses(t *testing.T) {
 			"FILE: token.ttl_overrides.password_reset: the lifetime is negative: -1m0s"}},
 		"a rule that nothing declares": {map[string]string{"rate_limit": "{rules: {core.signin.adress: {disabled: true}}}"}, []string{
 			`FILE: rate_limit.rules["core.signin.adress"]: no rule has this name`}},
+		"services that can't call": {map[string]string{"services": "{Orders: {key: {env: K}, permissions: ['user:set_password']}, billing: , reports: {key: {env: K}}}"}, []string{
+			"FILE: services.Orders: a service's name is lowercase snake case of at most 64 characters",
+			"FILE: services.billing: Key is not set",
+			"FILE: services.reports: Permissions is empty"}},
+		"a service's permissions that don't exist": {map[string]string{"services": "{orders: {key: {env: K}, permissions: ['user:set_pasword']}, reports: {key: {env: K}, permissions: ['session:read']}}"}, []string{
+			`FILE: services.orders: Permissions names "user:set_pasword", which no plugin in use declares`,
+			`FILE: services.reports: Permissions names "session:read", a self-service permission`}},
+		"a service's key in the file": {map[string]string{"services": "{orders: {key: bhsvc_hunter2, permissions: ['user:set_password']}}"}, []string{
+			"FILE: services.orders.key: want {file: <path>}, {dir: <path>} or {env: <variable>}, got a string"}},
 		"a plugin that doesn't exist": {map[string]string{"plugins": "{magiclnk: }"}, []string{
 			`FILE: plugins: no plugin is named "magiclnk"; the plugins are: emailpassword,`}},
 		"a plugin whose needs the file lacks": {map[string]string{"plugins": "{username: }"}, []string{
@@ -231,14 +241,16 @@ func TestPrepareNamesTheVariable(t *testing.T) {
 		"BEHEMOTH_CONFIG__PLUGINS__EMAILPASSWORD__MIN_PASSWORD_LENGTH=long",
 		"BEHEMOTH_CONFIG__SESSION__FRESH_AGE=-1s",
 		"BEHEMOTH_CONFIG__SERVER__IDLE_TIMEOUT=0s",
+		"BEHEMOTH_CONFIG__SERVICES__ORDERS={key: {env: ORDERS_KEY}}",
 	}, Builtin())
 	require.Error(t, err)
 	lines := strings.Split(err.Error(), "\n")
-	require.Len(t, lines, 4, "%v", err)
+	require.Len(t, lines, 5, "%v", err)
 	assert.True(t, strings.HasPrefix(lines[0], `BEHEMOTH_CONFIG__DATABASE__ADAPTER: database.adapter: no database is named "oracle"`), lines[0])
 	assert.True(t, strings.HasPrefix(lines[1], "BEHEMOTH_CONFIG__SERVER__IDLE_TIMEOUT: server.idle_timeout: it is 0s"), lines[1])
 	assert.Equal(t, path+": session: SessionConfig.FreshAge is negative: -1s (the environment sets a part of it: BEHEMOTH_CONFIG__SESSION__FRESH_AGE)", lines[2])
-	assert.True(t, strings.HasPrefix(lines[3], "BEHEMOTH_CONFIG__PLUGINS__EMAILPASSWORD__MIN_PASSWORD_LENGTH: plugins.emailpassword.min_password_length: want a whole number"), lines[3])
+	assert.True(t, strings.HasPrefix(lines[3], "BEHEMOTH_CONFIG__SERVICES__ORDERS: services.orders: Permissions is empty"), lines[3])
+	assert.True(t, strings.HasPrefix(lines[4], "BEHEMOTH_CONFIG__PLUGINS__EMAILPASSWORD__MIN_PASSWORD_LENGTH: plugins.emailpassword.min_password_length: want a whole number"), lines[4])
 }
 
 // reservedPlugin has the name that Prepare keeps for the application.

@@ -56,6 +56,79 @@ result, err := verification.RequestChange(ctx, emailverification.ChangeRequest{N
 
 Code that names no caller runs as the zero caller: anonymous. Public flows, such as sign-up and sign-in, work for it, and the audit log records it as the system.
 
+## Let another service call
+
+A service of yours can call Behemoth as itself, with a key. List it in `BootConfig.Services`, under its name, with the source of its key and the admin permissions it needs:
+
+```go
+inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
+	Services: map[string]core.ServiceConfig{
+		"support": {
+			Key:         secretsource.Dir{Path: "/run/secrets/support"},
+			Permissions: []core.Permission{twofactor.PermissionReset},
+		},
+	},
+	// ...
+})
+```
+
+The service sends its key as a bearer token, under every `RouterConfig.Carrier.Delivery`:
+
+```text
+Authorization: Bearer bhsvc_...
+```
+
+The caller's principal is then a `service` with the name as its id, and the audit log records it as the actor. It holds the listed permissions and nothing else, and has no session. A session cookie in the same request is ignored.
+
+None of Behemoth's own routes requires an admin permission. A service calls a route of yours, and the operation behind it checks the permission. Here `twofa` is your `*twofactor.Plugin`:
+
+```go
+func resetTwoFactor(rctx *httpapi.RequestContext) error {
+	// 403 insufficient_scope for a caller without user:reset_two_factor.
+	_, err := twofa.Reset(rctx.Ctx, twofactor.ResetRequest{UserID: rctx.Param("id")})
+	if err != nil {
+		return err
+	}
+	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})
+}
+```
+
+`Boot` stops with a configuration error in these cases:
+
+- a service has no key or no permission
+- its name isn't lowercase snake case of at most 64 characters
+- its key is malformed, or two services have the same one
+- a permission isn't declared by a plugin in use, or is a self-service one, since a service has no account of its own
+
+A call with a key of no service is anonymous. Public flows still run for it, and a flow that requires a caller answers `401` with the code `service_key_invalid`. The metric `behemoth.auth.service_key_refused` counts these calls.
+
+Whoever reads a request reads the key in it, so use TLS between the service and Behemoth.
+
+### Make a key
+
+`behemoth secret generate -service` prints a key: `bhsvc_` and 64 hex characters. These commands fill a directory for `secretsource.Dir`:
+
+```bash
+mkdir support
+(umask 077; behemoth secret generate -service > support/1)
+echo 1 > support/current
+```
+
+`Dir` needs the file `current`, but every key in the directory works, whichever version `current` names.
+
+### Replace a key
+
+With a `Dir`, a service gets a new key without a restart and without a refused call:
+
+1. Write the new key to a file for the next version, such as `support/2`.
+2. Wait until every replica has read it: `Dir.Interval`, 30 seconds by default, and the time that the platform takes to update the files. The log line `the keys of a service changed` says that a replica has it.
+3. Move the service to the new key.
+4. Write `2` to `support/current`, then remove `support/1`. The old key stops working at the next read.
+
+To withdraw a service's only key, replace it in the same way. Emptying the directory has no effect: Behemoth refuses an update without a key, with a malformed key, or with a key of another service, and the service keeps the keys it had. To cut a service off for good, remove it from `BootConfig.Services` and restart.
+
+A key from a `File` or a `Variable` is read once, at `Boot`. A new key then takes a restart, and calls fail until the service has switched too.
+
 ## Authenticate calls from another transport
 
 A transport other than HTTP, such as a gRPC server, authenticates each call through `AuthContext.Authenticator`, as the router does, and puts the caller on the context before it calls a flow:
@@ -66,6 +139,9 @@ func callerContext(ctx context.Context, ac *core.AuthContext, token, address, ag
 	var cred *core.Credential
 	if token != "" {
 		cred = &core.Credential{Kind: core.CredentialSession, Value: token}
+		if core.IsServiceKey(token) {
+			cred.Kind = core.CredentialService
+		}
 	}
 	caller, _ := ac.Authenticator.Authenticate(ctx, cred, peer)
 	return identity.WithCaller(ctx, caller)
@@ -85,17 +161,18 @@ Flows fall into three groups:
 | anonymous, no credential | yes | `401` with `session_missing` | `401` with `session_missing` |
 | anonymous, a credential that failed | yes | `401` with the reason, such as `session_expired` or `session_pending` | `401` with the reason |
 | a user signed in with a session | yes | yes, for their own account | `403` with `insufficient_scope` |
+| a service with a key | yes | `403` with `insufficient_scope` | yes, with the permission listed for it. Otherwise `403` with `insufficient_scope` |
 | `identity.System(name).For(userID)` | yes | yes, for that user | `403` with `insufficient_scope` |
 | `identity.System(name)` | yes | a configuration error: name the user with `For` | yes |
 
 - Public flows need no caller: sign-up, sign-in, the requests for links and codes, and every verify by token or code. A token or code grants its one action.
 - Self-service flows act on the caller's own account, and take the account from the caller, never from their input.
-- Admin operations act on an account named in their input. Only a system caller passes them.
+- Admin operations act on an account named in their input. A system caller passes them, and so does a service that the permission is listed for.
 - A failed lookup of the session, such as a database that is down, is returned unchanged and answered with `500`.
 
 ## Built-in permissions
 
-Each flow that requires a caller requires a permission. A signed-in user holds every self-service permission, and a system caller every permission.
+Each flow that requires a caller requires a permission. A signed-in user holds every self-service permission, a system caller every permission, and a service the admin permissions listed for it.
 
 | Permission | Kind | Required by |
 | --- | --- | --- |

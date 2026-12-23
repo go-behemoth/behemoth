@@ -138,7 +138,7 @@ No code can write a struct literal that claims to be a signed-in user.
 | An admin who impersonates a user | the user | the admin | no. `sessions.impersonator_id` exists, and no flow sets it. |
 | A job | the system, by name | none | with this plan |
 | A job that acts for a user | the user | the system, by name | with this plan |
-| A service with a key of its own | the service | none | in part. The caller and the check of its key are built. `BootConfig` has no setting for the keys, so an application refuses every service key. |
+| A service with a key of its own | the service | none | yes, listed in `BootConfig.Services` ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)). No route of Behemoth requires an admin permission, so a service calls the application's own. |
 | An agent that acts for a user | the user | the agent | no. It needs Behemoth as an OAuth provider. |
 
 An agent is not a principal type. An autonomous agent is a service, and an agent that acts for a user is a delegate whose grant limits what it may do. That is the shape of the `act` claim in OAuth token exchange (RFC 8693).

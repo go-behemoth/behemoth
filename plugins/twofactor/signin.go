@@ -489,8 +489,9 @@ type ResetRequest struct {
 // ReasonAdminReset and no method.
 //
 // It is an admin operation: the caller needs PermissionReset
-// (Access.RequireAdmin), which only a system caller holds today. A user
-// without a method gets a conflict with ErrorCodeNotEnabled.
+// (Access.RequireAdmin), which a system caller holds, and a service that it
+// is listed for. A user without a method gets a conflict with
+// ErrorCodeNotEnabled.
 func (p *Plugin) Reset(ctx context.Context, req ResetRequest) (*DisableResult, error) {
 	const op = "twofactor.Reset"
 	if err := p.ready(op); err != nil {

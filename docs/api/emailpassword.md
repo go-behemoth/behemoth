@@ -231,7 +231,7 @@ if err := plugin.ValidatePassword(newPassword); err != nil { /* password_invalid
 user, err := plugin.SetPassword(admin, userID, newPassword)
 ```
 
-`SetPassword` sets the password of the account you name. It is an admin operation: it requires `emailpassword.PermissionSetPassword` (`user:set_password`), which only a system caller holds. A signed-in user gets `403` with the code `insufficient_scope`, and an anonymous caller the session error. Your code names itself with `identity.System(name)`, and the audit log records that name.
+`SetPassword` sets the password of the account you name. It is an admin operation: it requires `emailpassword.PermissionSetPassword` (`user:set_password`), which a system caller holds, and a [service](callers.md#let-another-service-call) that it is listed for. A signed-in user gets `403` with the code `insufficient_scope`, and an anonymous caller the session error. Your code names itself with `identity.System(name)`, and the audit log records that name.
 
 `plugin.SetPasswordUnchecked(ctx, userID, newPassword)` is the same without the check of the caller. It is for a plugin that has established the right by its own means: the [phone number](phonenumber.md) plugin calls it after a code sent to the user's number was confirmed, for a caller who is anonymous. Don't call it from a route that takes the user id from its input.
 

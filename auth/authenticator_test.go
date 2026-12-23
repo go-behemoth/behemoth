@@ -10,7 +10,6 @@ import (
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 // noSessions is a session manager for calls that must not look up a session.
@@ -21,7 +20,7 @@ type noSessions struct{ core.SessionManager }
 // anonymous, and neither looks up a session.
 func TestAuthenticateServiceKey(t *testing.T) {
 	services := NewServiceKeys()
-	require.NoError(t, services.Set("orders", []core.Permission{permAdmin}, []string{testKey("a")}))
+	setKeys(t, services, "orders", []core.Permission{permAdmin}, []string{testKey("a")})
 	peer := identity.Peer{Transport: "http", IPAddress: "203.0.113.7"}
 
 	tel, recorder := telemetrytest.New()
@@ -57,7 +56,7 @@ func TestAuthenticateServiceKey(t *testing.T) {
 // The key isn't looked up as a session, and the caller isn't the service.
 func TestAuthenticateNeverTakesAServiceKeyForASession(t *testing.T) {
 	services := NewServiceKeys()
-	require.NoError(t, services.Set("orders", []core.Permission{permAdmin}, []string{testKey("a")}))
+	setKeys(t, services, "orders", []core.Permission{permAdmin}, []string{testKey("a")})
 	a := NewAuthenticator(noSessions{}, services, nil)
 	for name, cred := range map[string]core.Credential{
 		"a service key as a session": {Kind: core.CredentialSession, Value: testKey("a")},

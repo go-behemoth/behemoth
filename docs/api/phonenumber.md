@@ -191,7 +191,7 @@ The flows behave as follows:
 - `SendCode` and `Verify` read the caller on `ctx`, as the routes do. For a caller that acts for a user they add a number to that user, and require `phonenumber.PermissionPhoneChange` (`phone:change`), which a signed-in user holds. For an anonymous caller they sign in. A caller whose session token failed gets the reason, and a system caller that names no user is a configuration error.
 - `Verify(ctx, VerifyRequest{...})` is `AddNumber` for the caller's user, and `SignInWithCode` for an anonymous caller. The route calls it.
 - `SignIn` and `SignInWithCode` return the raw session token and deliver nothing. From a route of your own, hand the result to `httpapi.WriteSignIn`.
-- `AddNumber` and `SetPhoneNumber` are admin operations. They require `phonenumber.PermissionAddPhone` (`user:add_phone`) and `phonenumber.PermissionSetPhone` (`user:set_phone`), which only a system caller holds: a signed-in user gets `403` with the code `insufficient_scope`.
+- `AddNumber` and `SetPhoneNumber` are admin operations. They require `phonenumber.PermissionAddPhone` (`user:add_phone`) and `phonenumber.PermissionSetPhone` (`user:set_phone`). A system caller holds both, and a [service](callers.md#let-another-service-call) those listed for it. A signed-in user gets `403` with the code `insufficient_scope`.
 - Before `Boot`, the flows return a configuration error.
 
 ## Hooks

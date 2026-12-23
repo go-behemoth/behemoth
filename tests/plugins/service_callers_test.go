@@ -33,6 +33,13 @@ func (s *countedSessions) Get(ctx context.Context, token string) (*models.Sessio
 	return s.SessionManager.Get(ctx, token)
 }
 
+// setKeys gives the service called name its permissions and its key.
+func setKeys(t *testing.T, keys *auth.ServiceKeys, name string, permissions []core.Permission, held []string) {
+	t.Helper()
+	_, err := keys.Set(name, permissions, held)
+	require.NoError(t, err)
+}
+
 // A service is let through the one admin operation whose permission it has,
 // and the audit log names it. It is refused every other operation.
 func TestServiceRunsItsAdminOperationOnly(t *testing.T) {
@@ -46,8 +53,8 @@ func TestServiceRunsItsAdminOperationOnly(t *testing.T) {
 
 	setter, reader := core.ServiceKeyPrefix+strings.Repeat("a", 64), core.ServiceKeyPrefix+strings.Repeat("b", 64)
 	keys := auth.NewServiceKeys()
-	require.NoError(t, keys.Set("support", []core.Permission{emailpassword.PermissionSetPassword}, []string{setter}))
-	require.NoError(t, keys.Set("orders", []core.Permission{"session:introspect"}, []string{reader}))
+	setKeys(t, keys, "support", []core.Permission{emailpassword.PermissionSetPassword}, []string{setter})
+	setKeys(t, keys, "orders", []core.Permission{"session:introspect"}, []string{reader})
 	authn := auth.NewAuthenticator(ac.SessionManager, keys, nil)
 	as := func(key string) context.Context {
 		caller, _ := authn.Authenticate(ctx, &core.Credential{Kind: core.CredentialService, Value: key}, identity.Peer{Transport: "test"})
@@ -86,7 +93,7 @@ func TestServiceKeyOverHTTP(t *testing.T) {
 	_, token := app.signIn(models.SessionActive)
 	known, unknown := core.ServiceKeyPrefix+strings.Repeat("a", 64), core.ServiceKeyPrefix+strings.Repeat("b", 64)
 	keys := auth.NewServiceKeys()
-	require.NoError(t, keys.Set("orders", nil, []string{known}))
+	setKeys(t, keys, "orders", nil, []string{known})
 
 	for _, delivery := range []httpapi.TokenDelivery{httpapi.DeliveryCookie, httpapi.DeliveryHeader, httpapi.DeliveryBody, httpapi.DeliveryBoth} {
 		t.Run(string(delivery), func(t *testing.T) {

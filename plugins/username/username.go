@@ -660,9 +660,9 @@ func (p *Plugin) Available(ctx context.Context, username string) (bool, error) {
 // plugin.
 //
 // It is an admin operation: the caller needs PermissionSetUsername
-// (Access.RequireAdmin), which only a system caller holds today, so
-// application code names itself with identity.System(name). The old
-// username is free for another user at once.
+// (Access.RequireAdmin), which a system caller holds, and a service that it
+// is listed for. Application code names itself with identity.System(name).
+// The old username is free for another user at once.
 func (p *Plugin) SetUsername(ctx context.Context, userID, username string) (*models.User, error) {
 	if p.authContext == nil {
 		return nil, errs.NewConfigurationError("username.SetUsername", "the plugin is not initialized; pass it to Prepare and Boot first", nil)

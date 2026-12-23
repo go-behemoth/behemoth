@@ -43,11 +43,14 @@ type Instance struct {
 	kv     behemoth.KeyValueStorage // the key-value storage Boot was given, for Ready; nil without one
 	closed atomic.Bool              // set by Close, so that Ready fails from then on
 
-	cancel    context.CancelFunc // ends the secret watch and the purges
+	cancel    context.CancelFunc // ends the watches and the purges
 	watchDone chan struct{}      // closed when the secret watch returns; nil when Boot started none
-	purgeDone chan struct{}      // closed when the purges have stopped; nil when Boot started none
-	mail      *messaging.DefaultMailer
-	sms       *messaging.DefaultSMS
+	// servicesDone is closed when the watches of the services' keys have
+	// returned; nil when Boot started none.
+	servicesDone chan struct{}
+	purgeDone    chan struct{} // closed when the purges have stopped; nil when Boot started none
+	mail         *messaging.DefaultMailer
+	sms          *messaging.DefaultSMS
 	// plugins are the booted plugins in the order Boot registered them,
 	// which is their dependency order. Under ADR-0016, the methods that
 	// retire a version of the master secret go through the plugins that own
@@ -58,15 +61,15 @@ type Instance struct {
 	skipSecretVersions bool
 }
 
-// Close stops what Boot started: it ends the secret watch and the purges
-// (BootConfig.Purge), stops the mail and SMS queues from taking background
-// sends, and waits until the watch and the purges have stopped and the queued
-// messages were sent, or until ctx is done. A purge that is running is
-// interrupted, and leaves its rows for the next one. Each
-// error names what did not finish, such as "mail queue: context deadline
-// exceeded". A part that had nothing left to do is not named, even when ctx
-// has already ended. Close can be called again, with a later deadline, to
-// wait for what is still running.
+// Close stops what Boot started: it ends the secret watch, the watches of the
+// services' keys (BootConfig.Services) and the purges (BootConfig.Purge), stops
+// the mail and SMS queues from taking background sends, and waits until the
+// watches and the purges have stopped and the queued messages were sent, or
+// until ctx is done. A purge that is running is interrupted, and leaves its
+// rows for the next one. Each error names what did not finish, such as "mail
+// queue: context deadline exceeded". A part that had nothing left to do is not
+// named, even when ctx has already ended. Close can be called again, with a
+// later deadline, to wait for what is still running.
 //
 // Close closes nothing Boot was given, such as the database, the key-value
 // store, or the telemetry. From the start of Close, Ready returns
@@ -77,7 +80,7 @@ type Instance struct {
 func (i *Instance) Close(ctx context.Context) error {
 	i.closed.Store(true)
 	i.cancel()
-	var mailErr, smsErr, watchErr, purgeErr error
+	var mailErr, smsErr, watchErr, servicesErr, purgeErr error
 	var wg sync.WaitGroup
 
 	// At the same time, so that a slow mail provider doesn't use up the
@@ -85,9 +88,11 @@ func (i *Instance) Close(ctx context.Context) error {
 	wg.Go(func() { mailErr = i.mail.Close(ctx) })
 	wg.Go(func() { smsErr = i.sms.Close(ctx) })
 	wg.Go(func() { watchErr = waitFor(ctx, i.watchDone) })
+	wg.Go(func() { servicesErr = waitFor(ctx, i.servicesDone) })
 	wg.Go(func() { purgeErr = waitFor(ctx, i.purgeDone) })
 	wg.Wait()
-	return errors.Join(named("mail queue", mailErr), named("sms queue", smsErr), named("secret watch", watchErr), named("purge", purgeErr))
+	return errors.Join(named("mail queue", mailErr), named("sms queue", smsErr), named("secret watch", watchErr),
+		named("service key watch", servicesErr), named("purge", purgeErr))
 }
 
 // Ready reports whether the instance can serve requests: whether the

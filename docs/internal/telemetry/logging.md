@@ -28,7 +28,8 @@ Each component takes a named logger once, at construction, so its lines carry a 
 | `DefaultSessionManager` | `session` | `NewSessionManager` | cache write and invalidation failures (Warn) |
 | `DefaultTokenManager` | `token` | `log()`, on use | undecodable key-value entry (Warn) |
 | `DefaultKeyManager` | `crypto` | `NewDefaultKeyManager` | rotation applied, rotation rejected, watch stopped |
-| `PollingWatcher` | `crypto` | `Watch`, from the telemetry given to `NewPollingWatcher` | secret source load failed (Warn) |
+| `serviceWatch` | `auth` | `Boot`, when a service's source can be watched | the keys of a service changed (Info), an update refused (Error), the watch stopped (Warn) |
+| `PollingWatcher` | `crypto` | `Watch`, from the telemetry given to `NewPollingWatcher`, or else that of the key manager or of `Boot` | secret source load failed (Warn) |
 | `runPurges` | `purge` | `Boot`, when `BootConfig.Purge` has an interval | purge of old rows failed (Warn) |
 | `DefaultMigrationRunner`, managed path | `migration` | `NewMigrationRunner`, `warn` | atomicity warning, script render and write failures |
 | email/password plugin | `emailpassword` | `Plugin.Init` | nothing at present |
@@ -155,6 +156,8 @@ One Info line, `behemoth booted`:
 | `routes_mounted` | false when `BootConfig.HTTP` is nil: the table was built and checked but is not served |
 | `kv` | false when `BootConfig.KV` is nil: sessions and rate-limit counters use the database only |
 | `secret_watch` | false when the secret source can't report new secrets: rotating a secret needs a restart |
+| `services` | the names of the services in `BootConfig.Services` |
+| `services_watched` | of those, the ones whose source reports changes: a new key for any other needs a restart |
 | `purge_interval` | the time between two purges; `0s` when `BootConfig.Purge` has no interval and the application schedules `Store.Purge` |
 
 With `BootConfig.CheckOnly`, the line says that behemoth can boot, and that nothing was recorded or started. The Warn lines that depend on a process serving routes are then logged as for one that does, since the check can't know which start it is for.

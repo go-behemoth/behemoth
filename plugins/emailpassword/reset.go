@@ -742,8 +742,8 @@ func (p *Plugin) ValidatePassword(password string) error {
 // SetPassword sets a user's password and returns the updated user.
 //
 // This is an administrative operation requiring PermissionSetPassword
-// through Access.RequireAdmin. Currently, only system callers have this
-// permission, so application code must identify itself using
+// through Access.RequireAdmin. System callers have this permission, and so do
+// services that it is listed for. Application code must identify itself using
 // identity.System(name). Anonymous callers receive a session error with
 // the reason, while signed-in users receive a forbidden error with
 // errs.CodeInsufficientScope.

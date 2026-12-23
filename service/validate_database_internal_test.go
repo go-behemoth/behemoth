@@ -86,6 +86,7 @@ func TestValidateWithTheDatabaseLoadsTheCertificate(t *testing.T) {
 
 func TestValidateReportsAServiceThatCantStart(t *testing.T) {
 	dir := secretFiles(t)
+	writeServiceKey(t, dir, "bhsvc_"+masterSecret[1:])
 	for name, tc := range map[string]struct {
 		db      testDatabase
 		changes map[string]string
@@ -94,6 +95,7 @@ func TestValidateReportsAServiceThatCantStart(t *testing.T) {
 		"no database":       {testDatabase{openErr: errors.New("connection refused for the-dsn")}, nil, "connection refused"},
 		"no tables":         {testDatabase{empty: true}, nil, `the database needs a migration. It lacks: table `},
 		"no master secret":  {testDatabase{}, map[string]string{"secrets": "{dir: " + dir + "/nowhere}"}, "nowhere"},
+		"a service's key":   {testDatabase{}, map[string]string{"services": servicesSection(dir)}, `BootConfig.Services["orders"]: `},
 		"no mail sender":    {testDatabase{}, map[string]string{"mail": ""}, "no mail sender is configured"},
 		"it fails to close": {testDatabase{closeErr: errors.New("the pool is stuck")}, nil, "close the database: the pool is stuck"},
 	} {
@@ -104,7 +106,7 @@ func TestValidateReportsAServiceThatCantStart(t *testing.T) {
 			assert.Contains(t, stderr, path+": the file has no problem, and the service can't start with it: ")
 			assert.Contains(t, stderr, tc.want)
 			assert.NotContains(t, stderr, "the-dsn")
-			assert.NotContains(t, stderr, masterSecret)
+			assert.NotContains(t, stderr, masterSecret[1:])
 		})
 	}
 }

@@ -103,7 +103,7 @@ The sign-in follows these rules:
 - Failures count per user, whichever pending session they come from. After `MaxFailures` in a row, only a recovery code passes: the other methods get `403` with `two_factor_locked`, and `Challenge` reports `Locked`. A recovery code that passes lifts the lock. The user should then change their password, which someone else knows.
 - The session records both factors in `Session.Factors`, such as `password` and `totp`.
 
-An admin turns every method of a user off with `Reset`, for a user who lost every method and every recovery code. It requires `twofactor.PermissionReset` (`user:reset_two_factor`), which only a system caller holds.
+An admin turns every method of a user off with `Reset`, for a user who lost every method and every recovery code. It requires `twofactor.PermissionReset` (`user:reset_two_factor`), which a system caller holds, and a [service](callers.md#let-another-service-call) that it is listed for.
 
 ## Routes
 

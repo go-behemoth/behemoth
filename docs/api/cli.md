@@ -13,7 +13,7 @@ When a difference has more than one answer, such as a column that becomes shorte
 
 The command reads your plugins, your schema, and your migration settings from your own code. You don't describe them a second time in a config file.
 
-`behemoth secret generate` prints a new master secret, or a webhook secret with `-webhook`. It needs no setup and works in any directory. See [`secret generate`](#secret-generate).
+`behemoth secret generate` prints a new master secret, a webhook secret with `-webhook`, or the key of a calling service with `-service`. It needs no setup and works in any directory. See [`secret generate`](#secret-generate).
 
 Experimental: the command line is a first version, with a ready-made setup for PostgreSQL and MySQL. See [Limits](#limits) for what it does not cover.
 
@@ -349,6 +349,16 @@ With `-webhook`, the command prints a secret that signs the requests Behemoth po
 ```
 
 Give the same secret to the service that receives the requests, which checks the signatures with it. [Post messages to a URL](message-posting.md) shows both sides. Don't use a master secret for this: whoever holds the master secret can derive every key Behemoth uses.
+
+### Service keys
+
+With `-service`, the command prints a key for a service that calls Behemoth, `bhsvc_` followed by 32 random bytes as 64 hex characters:
+
+```bash
+(umask 077; behemoth secret generate -service > support/1)
+```
+
+[Let another service call](callers.md#let-another-service-call) shows where the key goes. `-webhook` and `-service` can't be used together.
 
 ## How the launcher finds your code
 

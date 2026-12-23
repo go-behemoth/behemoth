@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/go-behemoth/behemoth/config"
+	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/secretsource"
 )
@@ -53,6 +54,11 @@ func TestLoadOverrides(t *testing.T) {
 		}},
 		"a section that the file lacks": {[]string{"BEHEMOTH_CONFIG__PURGE__INTERVAL=10m"}, func(t *testing.T, cfg *Config) {
 			assert.Equal(t, 10*time.Minute, cfg.Purge.Interval)
+		}},
+		"a service of its own, in parts": {[]string{"BEHEMOTH_CONFIG__SERVICES__ORDERS__KEY={env: ORDERS_KEY}", "BEHEMOTH_CONFIG__SERVICES__ORDERS__PERMISSIONS=['user:set_password']"}, func(t *testing.T, cfg *Config) {
+			assert.Equal(t, map[string]core.ServiceConfig{"orders": {
+				Key: secretsource.Variable{Name: "ORDERS_KEY"}, Permissions: []core.Permission{"user:set_password"},
+			}}, cfg.Services)
 		}},
 		"a top-level key": {[]string{"BEHEMOTH_CONFIG__SKIP_SECRET_VERSIONS=true"}, func(t *testing.T, cfg *Config) {
 			assert.True(t, cfg.SkipSecretVersions)
