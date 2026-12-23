@@ -259,6 +259,8 @@ The two `X-Auth-` headers repeat the IDs of the user and the session for a gatew
 
 Without a usable session the answer is `401`, with the same codes as a route behind `httpapi.RequireSession`. `session_pending` means that the sign-in waits for its second factor. [Protect your own routes](#protect-your-own-routes) lists the codes.
 
+A service that has a user's session ID, and not the session's token, asks about it with [a key of its own](callers.md#ask-about-a-users-session).
+
 From Go, call `CallerSessions.Current` on the `AuthContext`. It reads the caller on the context, and needs the permission `core.PermissionSessionRead` (`session:read`).
 
 ## Sign out

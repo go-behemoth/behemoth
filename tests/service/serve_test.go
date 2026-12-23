@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/webhook"
 )
 
@@ -197,6 +198,54 @@ func (d deployment) writeSecrets() {
 	}
 }
 
+// introspected checks that a service with key learns of a sign-out at once,
+// whether it names the session of cookie by its token or by its ID. An ID that
+// a database could fail on, or could take for another one, is no session.
+func introspected(t *testing.T, base, key string, cookie *http.Cookie) {
+	t.Helper()
+	// ask returns whether the session that body names is active, and its ID.
+	ask := func(body map[string]string) (active bool, id string) {
+		t.Helper()
+		data, err := json.Marshal(body)
+		require.NoError(t, err)
+		request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/session/introspect", bytes.NewReader(data))
+		require.NoError(t, err)
+		request.Header.Set("Content-Type", "application/json")
+		request.Header.Set("Authorization", "Bearer "+key)
+		response, err := http.DefaultClient.Do(request)
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode, "%q", body)
+		var answer struct {
+			Active  bool
+			Session struct{ ID string }
+		}
+		require.NoError(t, json.NewDecoder(response.Body).Decode(&answer))
+		return answer.Active, answer.Session.ID
+	}
+	active, id := ask(map[string]string{"token": cookie.Value})
+	require.True(t, active)
+	require.NotEmpty(t, id)
+	active, _ = ask(map[string]string{"session_id": id})
+	assert.True(t, active)
+	for _, other := range []string{strings.ToUpper(id), id + " ", id + "\x00", "\x00", strings.Repeat("a", 10_000), "é"} {
+		active, _ = ask(map[string]string{"session_id": other})
+		assert.False(t, active, "%.50q", other)
+	}
+
+	request, err := http.NewRequestWithContext(t.Context(), http.MethodPost, base+"/sign-out", nil)
+	require.NoError(t, err)
+	request.AddCookie(cookie)
+	response, err := http.DefaultClient.Do(request)
+	require.NoError(t, err)
+	require.NoError(t, response.Body.Close())
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	for name, value := range map[string]string{"token": cookie.Value, "session_id": id} {
+		active, _ = ask(map[string]string{name: value})
+		assert.False(t, active, "by %s, after the sign-out", name)
+	}
+}
+
 // serve runs the service on a database: a start that the missing migration
 // refuses, then a sign-up and a sign-in, and a stop on SIGTERM. During the
 // stop's delay, /readyz fails and a sign-in still works. Then the stop
@@ -206,8 +255,11 @@ func serve(t *testing.T, dialect dialect, dsn string) {
 	d := newDeployment(t, dialect.adapter, dsn)
 	const delay = 2 * time.Second
 	d.configure("{}", "{emailpassword: , magiclink: {link_url: https://app.example.com/auth/magic}}",
-		"mail: {url: "+mail.URL+"/mail, secret: {file: "+d.dir+"/mail}}", "server: {shutdown_delay: "+delay.String()+"}")
+		"mail: {url: "+mail.URL+"/mail, secret: {file: "+d.dir+"/mail}}", "server: {shutdown_delay: "+delay.String()+"}",
+		"services: {orders: {key: {file: "+d.dir+"/orders}, permissions: ['session:introspect']}}")
 	d.writeSecrets()
+	serviceKey := core.ServiceKeyPrefix + strings.Repeat("cd", 32)
+	require.NoError(t, os.WriteFile(filepath.Join(d.dir, "orders"), []byte(serviceKey+"\n"), 0o600))
 
 	// Before its migration, the service doesn't start.
 	refused := d.start("serve")
@@ -264,7 +316,9 @@ func serve(t *testing.T, dialect dialect, dsn string) {
 	assert.Equal(t, http.StatusOK, signedIn.StatusCode)
 	assert.Equal(t, app, signedIn.Header.Get("Access-Control-Allow-Origin"))
 	assert.Equal(t, "true", signedIn.Header.Get("Access-Control-Allow-Credentials"))
-	assert.NotEmpty(t, signedIn.Cookies(), "the sign-in set no cookie")
+	require.NotEmpty(t, signedIn.Cookies(), "the sign-in set no cookie")
+
+	introspected(t, base, serviceKey, signedIn.Cookies()[0])
 
 	// The mail of a magic link is sent in the background. The receiver holds
 	// it until the end.

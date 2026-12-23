@@ -6,6 +6,7 @@ import (
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/identity"
 )
 
 // The routes on the caller's own session, below the router's base path.
@@ -55,22 +56,27 @@ func currentSessionHandler(sessions core.CallerSessions) HandlerFunc {
 		if err != nil {
 			return err
 		}
-		factors := current.Session.Factors
-		if factors == nil {
-			factors = []string{} // an empty list in JSON, not null
-		}
 		rctx.Response.SetHeader("Cache-Control", "no-store")
 		rctx.Response.SetHeader(AuthUserIDHeader, current.Session.UserID)
 		rctx.Response.SetHeader(AuthSessionIDHeader, current.Session.ID)
 		return rctx.Response.JSON(http.StatusOK, behemoth.M{
-			"session": behemoth.M{
-				"id":         current.Session.ID,
-				"expires_at": current.Session.ExpiresAt.UTC().Format(time.RFC3339),
-				"fresh":      current.Fresh,
-				"factors":    factors,
-			},
+			"session":     sessionBody(current.Session, current.Fresh),
 			SignInUserKey: user,
 		})
+	}
+}
+
+// sessionBody is what a client is sent of a session.
+func sessionBody(session identity.SessionRef, fresh bool) behemoth.M {
+	factors := session.Factors
+	if factors == nil {
+		factors = []string{} // an empty list in JSON, not null
+	}
+	return behemoth.M{
+		"id":         session.ID,
+		"expires_at": session.ExpiresAt.UTC().Format(time.RFC3339),
+		"fresh":      fresh,
+		"factors":    factors,
 	}
 }
 

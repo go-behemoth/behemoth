@@ -41,6 +41,7 @@ func TestFlowsDeclareTheirPermissions(t *testing.T) {
 	assert.Equal(t, map[core.Permission]declared{
 		core.PermissionSessionRead:              {"core", self},
 		core.PermissionSessionTokenIssue:        {"core", self},
+		core.PermissionSessionIntrospect:        {"core", admin},
 		core.PermissionSignOut:                  {"core", self},
 		emailpassword.PermissionSetPassword:     {emailpassword.PluginName, admin},
 		emailverification.PermissionEmailChange: {emailverification.PluginName, self},
