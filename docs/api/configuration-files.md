@@ -520,7 +520,7 @@ services:
     permissions: ["user:reset_two_factor"]
 ```
 
-[Let another service call](callers.md#let-another-service-call) covers the keys and the permissions.
+[Service keys](service-keys.md) covers the keys and the permissions.
 
 ### Router settings
 

@@ -58,134 +58,7 @@ Code that names no caller runs as the zero caller: anonymous. Public flows, such
 
 ## Let another service call
 
-A service of yours can call Behemoth as itself, with a key. List it in `BootConfig.Services`, under its name, with the source of its key and the admin permissions it needs:
-
-```go
-inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
-	Services: map[string]core.ServiceConfig{
-		"support": {
-			Key:         secretsource.Dir{Path: "/run/secrets/support"},
-			Permissions: []core.Permission{twofactor.PermissionReset},
-		},
-	},
-	// ...
-})
-```
-
-The service sends its key as a bearer token, under every `RouterConfig.Carrier.Delivery`:
-
-```text
-Authorization: Bearer bhsvc_...
-```
-
-The caller's principal is then a `service` with the name as its id, and the audit log records it as the actor. It holds the listed permissions and nothing else, and has no session. A session cookie in the same request is ignored.
-
-With the permission `session:introspect`, a service can [ask about a user's session](#ask-about-a-users-session). This is the only route of Behemoth's own that is for services.
-
-For every other operation, a service calls a route of yours, and the operation behind it checks the permission. Here `twofa` is your `*twofactor.Plugin`:
-
-```go
-func resetTwoFactor(rctx *httpapi.RequestContext) error {
-	// 403 insufficient_scope for a caller without user:reset_two_factor.
-	_, err := twofa.Reset(rctx.Ctx, twofactor.ResetRequest{UserID: rctx.Param("id")})
-	if err != nil {
-		return err
-	}
-	return rctx.Response.JSON(http.StatusOK, behemoth.M{"status": "ok"})
-}
-```
-
-`Boot` stops with a configuration error in these cases:
-
-- a service has no key or no permission
-- its name isn't lowercase snake case of at most 64 characters
-- its key is malformed, or two services have the same one
-- a permission isn't declared by a plugin in use, or is a self-service one, since a service has no account of its own
-
-A call with a key of no service is anonymous. Public flows still run for it, and a flow that requires a caller answers `401` with the code `service_key_invalid`. The metric `behemoth.auth.service_key_refused` counts these calls.
-
-Whoever reads a request reads the key in it, so use TLS between the service and Behemoth.
-
-### Ask about a user's session
-
-`POST /session/introspect` (`httpapi.PathSessionIntrospect`), below the base path, tells a service whether a user's session is active, and whose it is. `Boot` mounts it when `BootConfig.Services` lists a service. The service needs the permission `core.PermissionSessionIntrospect` (`session:introspect`).
-
-Use it when a service has to see a sign-out at once. A [session token](session-tokens.md) stays valid until it expires, 15 minutes by default. A service can accept it for most requests, and ask about the session before a sensitive one, such as a refund:
-
-```bash
-curl -X POST localhost:8080/api/auth/session/introspect \
-  -H 'Authorization: Bearer bhsvc_...' \
-  -H 'Content-Type: application/json' \
-  -d '{"session_id": "52c1..."}'
-# {"active":true,"session":{"id":"52c1...","expires_at":"2026-10-16T18:16:16Z","fresh":true,"factors":["password"]},"user":{"id":"8b41...","email":"ada@example.com", ...}}
-```
-
-The body names the session by one of two keys:
-
-| Key | Value |
-| --- | --- |
-| `session_id` | The session's ID, which is the `sid` claim of a session token. Each lookup reads the database. |
-| `token` | The session's own token, from the cookie or the bearer header of the user's request. The lookup reads the session cache first. |
-
-`session` and `user` are the same as in the answer of [`GET /session`](sessions.md#read-the-current-session). For a session that isn't active, the answer is `200` with this body:
-
-```json
-{"active": false}
-```
-
-An unknown, revoked, or expired session isn't active, and neither is one that waits for its second factor or whose user was deleted. The answer doesn't say which it is.
-
-| When | Status | Code |
-| --- | --- | --- |
-| the body isn't JSON | `400` | `request_validation_error` |
-| the body has neither key, or both | `400` | `request_invalid_input` |
-| a value isn't a string | `400` | `session_id_invalid_input`, `token_invalid_input` |
-| the request has no key | `401` | `service_key_missing` |
-| the key belongs to no service | `401` | `service_key_invalid` |
-| the service lacks the permission, or the caller is a signed-in user | `403` | `insufficient_scope` |
-
-Behemoth answers `500` when it can't read the session. Don't sign the user out on an error status, since it says nothing about the session.
-
-Asking about a session doesn't count as a use of it, so it doesn't extend a session with [rolling expiration](sessions.md#rolling-expiration).
-
-From Go, call `SessionIntrospector.Introspect` on the `AuthContext`:
-
-```go
-found, err := inst.Auth.SessionIntrospector.Introspect(ctx, core.IntrospectionRequest{SessionID: sid})
-if err != nil {
-	return err
-}
-if !found.Active {
-	return errSignedOut
-}
-```
-
-The caller on `ctx` is a service with the permission, or [your own code](#name-your-code-as-the-caller).
-
-### Make a key
-
-`behemoth secret generate -service` prints a key: `bhsvc_` and 64 hex characters. These commands fill a directory for `secretsource.Dir`:
-
-```bash
-mkdir support
-(umask 077; behemoth secret generate -service > support/1)
-echo 1 > support/current
-```
-
-`Dir` needs the file `current`, but every key in the directory works, whichever version `current` names.
-
-### Replace a key
-
-With a `Dir`, a service gets a new key without a restart and without a refused call:
-
-1. Write the new key to a file for the next version, such as `support/2`.
-2. Wait until every replica has read it: `Dir.Interval`, 30 seconds by default, and the time that the platform takes to update the files. The log line `the keys of a service changed` says that a replica has it.
-3. Move the service to the new key.
-4. Write `2` to `support/current`, then remove `support/1`. The old key stops working at the next read.
-
-To withdraw a service's only key, replace it in the same way. Emptying the directory has no effect: Behemoth refuses an update without a key, with a malformed key, or with a key of another service, and the service keeps the keys it had. To cut a service off for good, remove it from `BootConfig.Services` and restart.
-
-A key from a `File` or a `Variable` is read once, at `Boot`. A new key then takes a restart, and calls fail until the service has switched too.
+A service of yours can call Behemoth as itself, with a key that it sends as a bearer token. Its caller has a principal of type `service`, with the service's name as its id. It holds the admin permissions that you list for the service and nothing else, and it has no session. [Service keys](service-keys.md) shows how to set one up.
 
 ## Authenticate calls from another transport
 
@@ -225,7 +98,7 @@ Flows fall into three groups:
 
 - Public flows need no caller: sign-up, sign-in, the requests for links and codes, and every verify by token or code. A token or code grants its one action.
 - Self-service flows act on the caller's own account, and take the account from the caller, never from their input.
-- Admin operations act on an account named in their input. A system caller passes them, and so does a service that the permission is listed for.
+- Admin operations act on an account named in their input. A system caller passes them, and so does a service that the permission is listed for. `SessionIntrospector.Introspect`, which is for services, answers a caller without a credential with `service_key_missing` in place of `session_missing`.
 - A failed lookup of the session, such as a database that is down, is returned unchanged and answered with `500`.
 
 ## Built-in permissions
@@ -244,6 +117,7 @@ Each flow that requires a caller requires a permission. A signed-in user holds e
 | `oauth_token:read` | self | `oauth.Plugin.AccessToken` |
 | `two_factor:read` | self | `twofactor.Plugin.Status` |
 | `two_factor:manage` | self, with a fresh session | `twofactor.Plugin.Enroll`, `Confirm`, `Disable`, and `RegenerateRecoveryCodes` |
+| `session:introspect` | admin | `core.SessionIntrospector.Introspect` |
 | `user:set_password` | admin | `emailpassword.Plugin.SetPassword` |
 | `user:set_username` | admin | `username.Plugin.SetUsername` |
 | `user:set_phone` | admin | `phonenumber.Plugin.SetPhoneNumber` |

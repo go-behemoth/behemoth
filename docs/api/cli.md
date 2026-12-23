@@ -358,7 +358,7 @@ With `-service`, the command prints a key for a service that calls Behemoth, `bh
 (umask 077; behemoth secret generate -service > support/1)
 ```
 
-[Let another service call](callers.md#let-another-service-call) shows where the key goes. `-webhook` and `-service` can't be used together.
+[Service keys](service-keys.md) shows where the key goes. `-webhook` and `-service` can't be used together.
 
 ## How the launcher finds your code
 

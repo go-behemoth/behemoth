@@ -29,5 +29,13 @@ router:
   carrier:
     cookie_insecure: true
 
+# The services of yours that may call this one, each with a key and the
+# permissions it needs. orders may ask whether a user's session is active.
+services:
+  orders:
+    key:
+      dir: /run/secrets/orders
+    permissions: ["session:introspect"]
+
 plugins:
   emailpassword:

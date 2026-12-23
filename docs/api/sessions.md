@@ -259,7 +259,7 @@ The two `X-Auth-` headers repeat the IDs of the user and the session for a gatew
 
 Without a usable session the answer is `401`, with the same codes as a route behind `httpapi.RequireSession`. `session_pending` means that the sign-in waits for its second factor. [Protect your own routes](#protect-your-own-routes) lists the codes.
 
-A service that has a user's session ID, and not the session's token, asks about it with [a key of its own](callers.md#ask-about-a-users-session).
+A service that has a user's session ID, and not the session's token, asks about it with [a key of its own](service-keys.md#ask-about-a-users-session).
 
 From Go, call `CallerSessions.Current` on the `AuthContext`. It reads the caller on the context, and needs the permission `core.PermissionSessionRead` (`session:read`).
 
@@ -416,7 +416,7 @@ func (p *Plugin) Routes() []httpapi.Route {
 
 Nothing refreshes a session in place. Signing in again is how a user gets a fresh one.
 
-To tell another service who a request is from, exchange the session for a short-lived JWT (see [Session tokens](session-tokens.md)), or put a gateway that checks the session in front of the service (see [Gateways](gateways.md)).
+To tell another service who a request is from, exchange the session for a short-lived JWT (see [Session tokens](session-tokens.md)), or put a gateway that checks the session in front of the service (see [Gateways](gateways.md)). [Service keys](service-keys.md#choose-how-a-service-learns-who-the-user-is) compares the ways.
 
 ### What a session proved
 

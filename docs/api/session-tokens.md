@@ -106,7 +106,7 @@ verified, err := crypto.VerifyJWT(ctx, token, keys, crypto.VerifyOptions{
 
 `verified.Subject` is the user's id, and `verified.Claims` decodes `sid` and `custom`. The key set keeps the keys for five minutes, the `max-age` of the route, and fetches them again when a token names a `kid` it lacks. See [JWT verification](jwt-verification.md) for the checks, the errors, and the cache.
 
-A session token stays valid until it expires, also after a sign-out. A service that has to see a sign-out at once can [ask about the session](callers.md#ask-about-a-users-session) with the token's `sid`.
+A session token stays valid until it expires, also after a sign-out. A service that has to see a sign-out at once can [ask about the session](service-keys.md#ask-about-a-users-session) with the token's `sid`.
 
 With another library, decode each key's `x` member (`OKP`, `Ed25519`), look it up by `kid`, and fetch the set again when a token names a `kid` you don't have.
 

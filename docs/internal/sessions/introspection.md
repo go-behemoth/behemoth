@@ -8,7 +8,7 @@ The code lives in:
 - `auth/introspection.go`: `DefaultSessionIntrospector`, which `Boot` puts on `AuthContext.SessionIntrospector`
 - `httpapi/introspection.go`: `IntrospectionRoutes`
 
-The caller is a service with a key of its own ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)). The flows on the caller's own session are in [`caller_sessions.md`](caller_sessions.md).
+The caller is a service with a key of its own ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)). The page for an application is [Service keys](../../api/service-keys.md). The flows on the caller's own session are in [`caller_sessions.md`](caller_sessions.md).
 
 `[Status]` Built. Not built: the request and answer of RFC 7662, for clients that expect the standard. See *JSON with Behemoth's own keys* below.
 
