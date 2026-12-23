@@ -301,7 +301,9 @@ type BootConfig struct {
 	// characters, and the audit log records it as the actor. Boot loads the
 	// keys, and fails on a service whose name or settings
 	// core.ServiceConfig refuses, on a malformed key, and on one key in two
-	// services. Default empty: every service key is refused.
+	// services. With a service listed, Boot also mounts
+	// POST /session/introspect (httpapi.IntrospectionRoutes). Default empty:
+	// every service key is refused.
 	Services map[string]core.ServiceConfig
 
 	// Purge makes the instance delete old rows on a timer: ended sessions
@@ -583,6 +585,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 	ac.Authenticator = auth.NewAuthenticator(ac.SessionManager, services.keys, tel)
 	ac.CallerSessions = auth.NewCallerSessions(ac)
+	ac.SessionIntrospector = auth.NewSessionIntrospector(ac)
 
 	// JWTs: internal ones always, external ones and session tokens when an
 	// external audience is named. The external keys are derived from the
@@ -636,6 +639,13 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	// however its user signs in.
 	if err := router.Mount(coreOwner, "", httpapi.SessionRoutes(ac.CallerSessions)); err != nil {
 		return nil, err
+	}
+
+	// Only a service can call it, so without one, the routes are not mounted.
+	if len(cfg.Services) > 0 {
+		if err := router.Mount(coreOwner, "", httpapi.IntrospectionRoutes(ac.SessionIntrospector)); err != nil {
+			return nil, err
+		}
 	}
 
 	// Session tokens, when on: the exchange below the base path, and the
@@ -1270,15 +1280,19 @@ func CoreDeclareSecretVersions(ic *core.PluginInitContext) error {
 }
 
 // CoreDeclarePermissions declares the permissions core's own flows require:
-// one for each flow of CallerSessions, and core.PermissionSessionTokenIssue
-// for SessionTokens.Issue. The last is declared whether or not session tokens
-// are on, so that the catalog does not depend on BootConfig.
+// one for each flow of CallerSessions, core.PermissionSessionTokenIssue for
+// SessionTokens.Issue, and core.PermissionSessionIntrospect for
+// SessionIntrospector.Introspect. The last two are declared whether or not
+// session tokens are on and a service is configured, so that the catalog does
+// not depend on BootConfig.
 func CoreDeclarePermissions(ic *core.PluginInitContext) error {
 	for _, def := range []core.PermissionDef{
 		{Name: core.PermissionSessionRead, Kind: core.PermissionSelf, Description: "See this session and your user"},
 		{Name: core.PermissionSignOut, Kind: core.PermissionSelf, Description: "Sign out of this session"},
 		{Name: core.PermissionSessionTokenIssue, Kind: core.PermissionSelf,
 			Description: "Get a short-lived token that proves your session to another service"},
+		{Name: core.PermissionSessionIntrospect, Kind: core.PermissionAdmin,
+			Description: "Ask whether a user's session is active, and whose it is"},
 	} {
 		if err := ic.Permissions.Declare(def); err != nil {
 			return err

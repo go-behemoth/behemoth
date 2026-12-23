@@ -80,7 +80,9 @@ Authorization: Bearer bhsvc_...
 
 The caller's principal is then a `service` with the name as its id, and the audit log records it as the actor. It holds the listed permissions and nothing else, and has no session. A session cookie in the same request is ignored.
 
-None of Behemoth's own routes requires an admin permission. A service calls a route of yours, and the operation behind it checks the permission. Here `twofa` is your `*twofactor.Plugin`:
+With the permission `session:introspect`, a service can [ask about a user's session](#ask-about-a-users-session). This is the only route of Behemoth's own that is for services.
+
+For every other operation, a service calls a route of yours, and the operation behind it checks the permission. Here `twofa` is your `*twofactor.Plugin`:
 
 ```go
 func resetTwoFactor(rctx *httpapi.RequestContext) error {
@@ -103,6 +105,62 @@ func resetTwoFactor(rctx *httpapi.RequestContext) error {
 A call with a key of no service is anonymous. Public flows still run for it, and a flow that requires a caller answers `401` with the code `service_key_invalid`. The metric `behemoth.auth.service_key_refused` counts these calls.
 
 Whoever reads a request reads the key in it, so use TLS between the service and Behemoth.
+
+### Ask about a user's session
+
+`POST /session/introspect` (`httpapi.PathSessionIntrospect`), below the base path, tells a service whether a user's session is active, and whose it is. `Boot` mounts it when `BootConfig.Services` lists a service. The service needs the permission `core.PermissionSessionIntrospect` (`session:introspect`).
+
+Use it when a service has to see a sign-out at once. A [session token](session-tokens.md) stays valid until it expires, 15 minutes by default. A service can accept it for most requests, and ask about the session before a sensitive one, such as a refund:
+
+```bash
+curl -X POST localhost:8080/api/auth/session/introspect \
+  -H 'Authorization: Bearer bhsvc_...' \
+  -H 'Content-Type: application/json' \
+  -d '{"session_id": "52c1..."}'
+# {"active":true,"session":{"id":"52c1...","expires_at":"2026-10-16T18:16:16Z","fresh":true,"factors":["password"]},"user":{"id":"8b41...","email":"ada@example.com", ...}}
+```
+
+The body names the session by one of two keys:
+
+| Key | Value |
+| --- | --- |
+| `session_id` | The session's ID, which is the `sid` claim of a session token. Each lookup reads the database. |
+| `token` | The session's own token, from the cookie or the bearer header of the user's request. The lookup reads the session cache first. |
+
+`session` and `user` are the same as in the answer of [`GET /session`](sessions.md#read-the-current-session). For a session that isn't active, the answer is `200` with this body:
+
+```json
+{"active": false}
+```
+
+An unknown, revoked, or expired session isn't active, and neither is one that waits for its second factor or whose user was deleted. The answer doesn't say which it is.
+
+| When | Status | Code |
+| --- | --- | --- |
+| the body isn't JSON | `400` | `request_validation_error` |
+| the body has neither key, or both | `400` | `request_invalid_input` |
+| a value isn't a string | `400` | `session_id_invalid_input`, `token_invalid_input` |
+| the request has no key | `401` | `service_key_missing` |
+| the key belongs to no service | `401` | `service_key_invalid` |
+| the service lacks the permission, or the caller is a signed-in user | `403` | `insufficient_scope` |
+
+Behemoth answers `500` when it can't read the session. Don't sign the user out on an error status, since it says nothing about the session.
+
+Asking about a session doesn't count as a use of it, so it doesn't extend a session with [rolling expiration](sessions.md#rolling-expiration).
+
+From Go, call `SessionIntrospector.Introspect` on the `AuthContext`:
+
+```go
+found, err := inst.Auth.SessionIntrospector.Introspect(ctx, core.IntrospectionRequest{SessionID: sid})
+if err != nil {
+	return err
+}
+if !found.Active {
+	return errSignedOut
+}
+```
+
+The caller on `ctx` is a service with the permission, or [your own code](#name-your-code-as-the-caller).
 
 ### Make a key
 

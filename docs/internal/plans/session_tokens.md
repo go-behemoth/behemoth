@@ -112,16 +112,16 @@ The route follows these security rules:
 
 ## Other approaches
 
-These answer other needs, and any of them can exist next to session tokens. Forward authentication is built. The others are not.
+These answer other needs, and any of them can exist next to session tokens. Introspection and forward authentication are built. The others are not.
 
 ### Introspection
 
-A service posts a session's token to Behemoth and gets back whether it is active, and for whom (RFC 7662).
+Built on 2026-12-23 as `POST /session/introspect`. A service posts a session's token or its ID to Behemoth, with a key of its own, and gets back whether the session is active, and for whom. The idea is that of RFC 7662, and the format is Behemoth's. See [`../sessions/introspection.md`](../sessions/introspection.md).
 
 Introspection has these properties:
 
 - **Revocation:** immediate.
-- **Cost:** one call per request, which a service may cache for a few seconds, and the service has to authenticate to Behemoth, so that the route is not an oracle for stolen tokens.
+- **Cost:** one call per request, which a service may cache for a few seconds. The service has to authenticate to Behemoth, so that the route is not an oracle for stolen tokens.
 - **Fits:** a few services, or an operation that has to see a sign-out at once. With `sid`, a service can use session tokens for most requests and introspect only for the sensitive ones.
 
 ### Forward authentication

@@ -252,9 +252,10 @@ func writeServiceKey(t *testing.T, dir, key string) {
 func TestStartWithAServiceThatCalls(t *testing.T) {
 	dir, key := secretFiles(t), core.ServiceKeyPrefix+masterSecret
 	writeServiceKey(t, dir, key)
-	db := &testDatabase{events: &events{}}
-	svc, err := startWith(t, startFile(dir, "https://m.example.com", map[string]string{"services": servicesSection(dir)}), db, &routes{})
+	db, driver := &testDatabase{events: &events{}}, &routes{}
+	svc, err := startWith(t, startFile(dir, "https://m.example.com", map[string]string{"services": servicesSection(dir)}), db, driver)
 	require.NoError(t, err)
+	assert.Contains(t, driver.paths, "/api/auth/session/introspect")
 	auth := svc.instance.Auth
 	caller, _ := auth.Authenticator.Authenticate(t.Context(), &core.Credential{Kind: core.CredentialService, Value: key}, identity.Peer{})
 	assert.Equal(t, identity.Principal{Type: identity.PrincipalService, ID: "orders"}, caller.Principal())
@@ -286,6 +287,7 @@ func TestStartAndClose(t *testing.T) {
 	assert.Equal(t, "the-url", db.keyValue.url)
 	assert.Same(t, &db.keyValue, svc.instance.Auth.KV)
 	assert.Contains(t, driver.paths, "/api/auth/sign-in/email")
+	assert.NotContains(t, driver.paths, "/api/auth/session/introspect", "no service may call")
 
 	require.NoError(t, svc.instance.Auth.Mailer.SendAsync(t.Context(), core.MailMessage{Kind: core.MailPasswordChanged, To: "ada@example.com"}))
 	require.NoError(t, svc.instance.Auth.SMS.SendAsync(t.Context(), core.SMSMessage{Kind: "test", To: "+14155550123"}))

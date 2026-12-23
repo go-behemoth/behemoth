@@ -118,7 +118,7 @@ The flow holds the rules: it checks the caller's permissions, fires its hook poi
 | --- | --- |
 | Requests and HTTP | [`http/request_routing.md`](http/request_routing.md), [`http/origin_check.md`](http/origin_check.md), [`http/outbound.md`](http/outbound.md) |
 | Hooks | [`hooks/hooks.md`](hooks/hooks.md) |
-| Sessions, tokens, and codes | [`sessions/token_delivery.md`](sessions/token_delivery.md), [`sessions/caller_sessions.md`](sessions/caller_sessions.md), [`codes/codes.md`](codes/codes.md) |
+| Sessions, tokens, and codes | [`sessions/token_delivery.md`](sessions/token_delivery.md), [`sessions/caller_sessions.md`](sessions/caller_sessions.md), [`sessions/introspection.md`](sessions/introspection.md), [`codes/codes.md`](codes/codes.md) |
 | Cryptography | [`crypto/keys.md`](crypto/keys.md), [`crypto/passwords.md`](crypto/passwords.md), [`crypto/key_sets.md`](crypto/key_sets.md) |
 | Data | [`models/models.md`](models/models.md), [`database/adapters/transactions.md`](database/adapters/transactions.md), [`migrations/migration_design_decision.md`](migrations/migration_design_decision.md) |
 | Rate limiting | [`ratelimit/rate_limiter.md`](ratelimit/rate_limiter.md) |

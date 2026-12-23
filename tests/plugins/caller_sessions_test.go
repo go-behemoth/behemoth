@@ -40,6 +40,12 @@ type sessionApp struct {
 
 func bootSessionApp(t *testing.T, session core.SessionConfig, plugins ...core.Plugin) *sessionApp {
 	t.Helper()
+	return bootSessionAppFor(t, session, nil, plugins...)
+}
+
+// bootSessionAppFor is bootSessionApp with services that may call.
+func bootSessionAppFor(t *testing.T, session core.SessionConfig, services map[string]core.ServiceConfig, plugins ...core.Plugin) *sessionApp {
+	t.Helper()
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "sessions.db")+"?_foreign_keys=on")
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
@@ -53,8 +59,9 @@ func bootSessionApp(t *testing.T, session core.SessionConfig, plugins ...core.Pl
 		Crypto: crypto.Config{
 			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
 		},
-		Session: session,
-		HTTP:    nethttp.New(mux),
+		Session:  session,
+		Services: services,
+		HTTP:     nethttp.New(mux),
 	})
 	require.NoError(t, err)
 	server := httptest.NewServer(mux)
