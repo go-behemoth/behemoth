@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -92,6 +94,81 @@ func TestRedactionOptions(t *testing.T) {
 	}
 	if got["api_key"] != telemetry.Redacted || got["password"] != telemetry.Redacted {
 		t.Errorf("api_key, password = %v, %v; want both redacted", got["api_key"], got["password"])
+	}
+}
+
+// A password inside a list stays out of log lines and audit metadata, however
+// deep the list is. The caller's values are not changed.
+func TestRedactionLooksInsideLists(t *testing.T) {
+	fields := func() behemoth.M {
+		return behemoth.M{
+			"any": []any{
+				map[string]any{"password": "hunter2", "name": "ada"},
+				behemoth.M{"list": []any{[]any{map[string]any{"token": "abc"}}}},
+				"plain", 7, nil,
+			},
+			"typed":  []behemoth.M{{"secret": "s", "kind": "reset"}, nil},
+			"maps":   []map[string]any{{"deep": map[string]any{"cookie": "c"}}},
+			"names":  []string{"password"},
+			"none":   []any(nil),
+			"empty":  []any{},
+			"tokens": []string{"t1"}, // the key ends with "tokens", not "token"
+			"hash":   []any{"a", "b"},
+		}
+	}
+	want := behemoth.M{
+		"any": []any{
+			map[string]any{"password": telemetry.Redacted, "name": "ada"},
+			behemoth.M{"list": []any{[]any{map[string]any{"token": telemetry.Redacted}}}},
+			"plain", 7, nil,
+		},
+		"typed":  []behemoth.M{{"secret": telemetry.Redacted, "kind": "reset"}, nil},
+		"maps":   []map[string]any{{"deep": map[string]any{"cookie": telemetry.Redacted}}},
+		"names":  []string{"password"},
+		"none":   []any(nil),
+		"empty":  []any{},
+		"tokens": []string{"t1"},
+		"hash":   telemetry.Redacted,
+	}
+
+	in := fields()
+	tel, rec := telemetrytest.New()
+	tel.Logger.Info(context.Background(), "x", in)
+	if got := rec.Logger.Entries()[0].Fields; !reflect.DeepEqual(got, want) {
+		t.Errorf("log fields = %#v, want %#v", got, want)
+	}
+	event := telemetry.NormalizeAuditEvent(context.Background(), telemetry.AuditEvent{Metadata: in})
+	if !reflect.DeepEqual(event.Metadata, want) {
+		t.Errorf("metadata = %#v, want %#v", event.Metadata, want)
+	}
+	if !reflect.DeepEqual(in, fields()) {
+		t.Errorf("the caller's fields were modified: %#v", in)
+	}
+}
+
+// RedactsKey agrees with Redact on every key, under the same options.
+func TestRedactsKeyAgreesWithRedact(t *testing.T) {
+	keys := []string{"password", "newPassword", "Authorization", "tokenID", "email", "user_email", "api_key", "name", ""}
+	for name, tc := range map[string]struct {
+		opts []telemetry.Option
+		want []string
+	}{
+		"no options": {nil, []string{"password", "newPassword", "Authorization", "email", "user_email"}},
+		"options": {[]telemetry.Option{telemetry.WithEmailsInLogs(), telemetry.WithRedactedKeys("API_Key")},
+			[]string{"password", "newPassword", "Authorization", "api_key"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			redacts := telemetry.RedactsKey(tc.opts...)
+			for _, key := range keys {
+				want := slices.Contains(tc.want, key)
+				if got := redacts(key); got != want {
+					t.Errorf("RedactsKey(%q) = %v, want %v", key, got, want)
+				}
+				if got := telemetry.Redact(behemoth.M{key: "v"}, tc.opts...)[key] == telemetry.Redacted; got != want {
+					t.Errorf("Redact replaced %q: %v, want %v", key, got, want)
+				}
+			}
+		})
 	}
 }
 

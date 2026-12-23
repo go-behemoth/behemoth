@@ -87,9 +87,9 @@ backend                slogLogger, an OpenTelemetry adapter, the application's o
 | `tokenID`, `token_kind` | no | an identifier or a label; the key does not end with `token` |
 | `user_email` | yes, by default | suffix `email` |
 
-Values that are a `behemoth.M` or a `map[string]any` are redacted recursively. Slices and structs are passed through as they are.
+The rules reach into maps and lists at any depth: a `behemoth.M`, a `map[string]any`, and a `[]any`, `[]behemoth.M`, or `[]map[string]any`. Decoded JSON has no other containers. A value of another type, such as a struct or a `map[string]string`, is passed through as it is.
 
-`WithRedactedKeys` adds keys with the same matching. `telemetry.Redact(fields, opts...)` applies the rules outside a logger.
+`WithRedactedKeys` adds keys with the same matching. `telemetry.Redact(fields, opts...)` applies the rules outside a logger. `telemetry.RedactsKey(opts...)` returns the check of a key alone, for code that leaves a value out where a log line shows `[REDACTED]`.
 
 Limits: matching is by key. A secret inside a message string, or under a key that does not match, is not detected. Call sites still have to avoid logging secrets; redaction is the second line of defense.
 
