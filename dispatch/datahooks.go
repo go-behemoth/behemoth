@@ -3,6 +3,8 @@ package dispatch
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
@@ -162,7 +164,13 @@ func (h dataHooks) BeforeUpdate(ctx context.Context, tx *store.Store, table stri
 	}
 	hctx := h.hookContext(ctx, tx, p.beforeUpdate, core.BeforeHookPhase)
 	hctx.Values[p.idValue] = id
-	return h.ac.Dispatcher.RunBefore(hctx, p.beforeUpdate, changes)
+	changes, err := h.ac.Dispatcher.RunBefore(hctx, p.beforeUpdate, changes)
+	if err != nil {
+		return nil, err
+	}
+	// The handlers may have changed which columns the update writes.
+	hctx.Values[hooks.HookValueColumns] = slices.Sorted(maps.Keys(changes))
+	return changes, nil
 }
 
 func (h dataHooks) AfterUpdate(ctx context.Context, tx *store.Store, table string, updated behemoth.Model) error {

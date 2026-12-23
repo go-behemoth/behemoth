@@ -55,6 +55,11 @@ const (
 	HookValueState     = "state"
 	HookValueReason    = "reason"
 	HookValueEmail     = "email"
+	// HookValueColumns holds the canonical names of the columns an update
+	// writes, a sorted []string, without updated_at. The operation's Values
+	// have it on data.user.afterUpdate and data.user.updated, whose result
+	// is the whole row, and the update's audit event records it.
+	HookValueColumns = "columns"
 	// HookValueMethod is how a sign-in or a sign-up is done: the name of
 	// the plugin whose flow runs it, such as "emailpassword" or
 	// "magiclink". Every sign-in and sign-up flow publishes it in the

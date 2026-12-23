@@ -72,9 +72,10 @@ func (p *Plugin) Version() string {
 const PermissionSetPassword core.Permission = "user:set_password"
 
 // Declare implements [core.Plugin]. Without password reset the plugin
-// declares one permission, PermissionSetPassword, and nothing else:
-//   - hook points: it fires core's auth.signUp.* and auth.signIn.* points,
-//     which core declares before any plugin's Declare runs
+// declares one permission, PermissionSetPassword, and one hook point,
+// HookPasswordAfterSet. It declares nothing else:
+//   - other hook points: it fires core's auth.signUp.* and auth.signIn.*
+//     points, which core declares before any plugin's Declare runs
 //     (CoreDeclareHookPoints);
 //   - tables: the password hash lives on the core accounts table;
 //   - token kinds: none. Email verification is a plugin of its own
@@ -89,6 +90,11 @@ const PermissionSetPassword core.Permission = "user:set_password"
 func (p *Plugin) Declare(ic *core.PluginInitContext) error {
 	if err := ic.Permissions.Declare(core.PermissionDef{
 		Name: PermissionSetPassword, Kind: core.PermissionAdmin, Description: "Set the password of any account",
+	}); err != nil {
+		return err
+	}
+	if err := ic.Hooks.Declare(core.HookPointDef{
+		Point: HookPasswordAfterSet, Phase: core.AfterHookPhase, Audit: &core.AuditSpec{},
 	}); err != nil {
 		return err
 	}

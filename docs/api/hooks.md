@@ -429,9 +429,9 @@ Data points exist for the `users` table.
 | `data.user.beforeCreate` | before | the full row, keyed by column name (for example `models.UserEmail`) | |
 | `data.user.afterCreate` | after | the stored `*models.User` | |
 | `data.user.beforeUpdate` | before | only the columns being changed | `HookValueUserID`: the row's id |
-| `data.user.afterUpdate` | after | the stored row, read back after the update | `HookValueUserID`: the row's id |
+| `data.user.afterUpdate` | after | the stored row, read back after the update | `HookValueUserID`: the row's id. `HookValueColumns`: the names of the columns written, a sorted `[]string` without `updated_at` |
 | `data.user.created` | after, once committed | the stored `*models.User` | |
-| `data.user.updated` | after, once committed | the stored row, read back after the update | `HookValueUserID`: the row's id |
+| `data.user.updated` | after, once committed | the stored row, read back after the update | the same as `data.user.afterUpdate` |
 | `data.user.beforeDelete` | before | the user's row. Veto only: a change to it has no effect | `HookValueUserID`: the row's id |
 | `data.user.afterDelete` | after | the `*models.User` as it was before the delete | `HookValueUserID`: the row's id |
 | `data.user.deleted` | after, once committed | the same | `HookValueUserID`: the row's id |
@@ -730,5 +730,5 @@ The email/password plugin (`plugins/emailpassword`) fires the `auth.signUp.*` an
 - The username plugin (`plugins/username`) signs in through the email/password plugin, so its sign-ins fire the same points. See [Username](username.md#hooks).
 - The OAuth plugin (`plugins/oauth`) fires the `auth.signIn.*` points when `Complete` finishes a sign-in, with the `auth.signIn.before` payload `method` and `provider`, and the failed codes `invalid_oauth_state`, `oauth_provider_mismatch`, `oauth_binding_mismatch`, `oauth_exchange_refused`, `user_not_found`, `email_not_provided`, `account_not_linked`, and `rejected_by_hook`. For a user it creates, it fires the `auth.signUp.*` points with the payload `method`, `provider`, `email`, `email_verified`, `firstname`, `lastname`, and `image_url`. Both payloads are veto only. It also declares nine points of its own: `auth.oauth.beforeBegin`, `.afterBegin`, and `.beginFailed` around starting a sign-in or a link, `auth.oauth.beforeLink`, `.afterLink`, and `.linkFailed` around linking a provider account, and `auth.oauth.beforeUnlink`, `.afterUnlink`, and `.unlinkFailed` around unlinking one. A sign-in that links by a verified email fires the link points inside the sign-in. See [OAuth](oauth.md#hooks).
 - The phone number plugin (`plugins/phonenumber`) fires the `auth.signIn.*` points for a sign-in by code and by password, and declares nine points of its own. See [Phone number](phonenumber.md#hooks).
-- With password reset on, the email/password plugin declares six `auth.passwordReset.*` points. See [Email and password](emailpassword.md#hooks).
+- The email/password plugin declares `auth.password.afterSet`, which fires when `SetPassword` changed a password, and with password reset on, six `auth.passwordReset.*` points. See [Email and password](emailpassword.md#hooks).
 - The email verification plugin declares six points around sending and verifying a link, and nine more for its email change flow. See [Email verification](emailverification.md#hooks).
