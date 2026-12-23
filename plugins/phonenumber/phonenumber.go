@@ -1288,7 +1288,8 @@ func (p *Plugin) resetBody(hctx *core.HookContext, in resetInput) (*models.User,
 
 // SetPhoneNumber gives the user with userID the phone number without a
 // code, or removes the user's number when phoneNumber is empty, and returns
-// the stored user. It is for the application's own code, which vouches for
+// the stored user. The update's audit event, user.updated, names the caller
+// and the column. It is for the application's own code, which vouches for
 // the number: an admin screen, an import of users whose numbers were
 // confirmed elsewhere. A number that is not in E.164 form is a validation
 // error, and one another user holds a conflict with

@@ -86,6 +86,7 @@ An event recorded for a hook point is named after the point unless its `AuditSpe
 | `user.created` | `data.user.afterCreate` | success | in the insert's transaction |
 | `user.updated` | `data.user.afterUpdate` | success | in the update's transaction |
 | `user.deleted` | `data.user.afterDelete` | success | in the delete's transaction |
+| `auth.password.afterSet` | `emailpassword.Plugin.SetPassword` | success | best effort |
 | `auth.signUp.after` | sign-up | success | best effort |
 | `auth.signUp.failed` | sign-up | failure | best effort |
 | `auth.signIn.after` | sign-in | success | best effort |
@@ -104,7 +105,11 @@ An event recorded for a hook point is named after the point unless its `AuditSpe
 
 The two data events have types of their own (`user.created`, not `data.user.afterCreate`) because the hook point name describes when a handler runs, and the event describes what happened to the user.
 
-`[Not built]` There is no "password changed" event, because no flow changes a password yet. The flow that adds it declares the audited point.
+`user.updated` carries `columns` in its metadata: the names of the columns the update wrote, sorted, without `updated_at`. No value is recorded, since a column can hold an address or a phone number. `dataHooks.BeforeUpdate` puts them in the write's `Values` (`HookValueColumns`) once the handlers have run, and `auditEvent` copies them for this point only. `username.SetUsername` and `phonenumber.SetPhoneNumber` fire no points of their own, so these names are how the log shows what they changed.
+
+A changed password has no single event, because the hash is on `accounts`, which has no data points. Each flow that changes one declares an audited point: `auth.passwordReset.after`, `auth.phoneNumber.afterPasswordReset`, and `auth.password.afterSet`.
+
+`[Limit]` An admin operation that is refused, for a missing permission or a value that breaks the rules, records nothing. `twofactor.Reset` and `phonenumber.AddNumber` are the exceptions: their failed points are audited, for a refusal that comes after the permission check.
 
 ## How the dispatcher builds an event
 

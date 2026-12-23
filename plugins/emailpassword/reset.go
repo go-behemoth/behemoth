@@ -33,6 +33,14 @@ import (
 // DefaultResetTTL defines how long a reset link remains valid when ResetOptions.TTL is zero.
 const DefaultResetTTL = time.Hour
 
+// HookPasswordAfterSet runs after SetPassword has stored a new password and
+// ended the user's sessions, with the *models.User as its result. It is
+// audited, and declared whether or not password reset is enabled.
+//
+// It also runs when ending the sessions failed and SetPassword returns that
+// error, because the password has changed by then.
+const HookPasswordAfterSet core.HookPoint = "auth.password.afterSet"
+
 // The points the plugin declares and fires around a password reset, when
 // reset is enabled.
 const (
@@ -747,8 +755,9 @@ func (p *Plugin) ValidatePassword(password string) error {
 // no new session is created. A core.MailPasswordChanged notice is sent when
 // a mail sender is configured.
 //
-// Unlike ResetPassword, this does not change EmailVerified or fire any
-// lifecycle hooks; the calling flow is responsible for its own hooks.
+// Unlike ResetPassword, this does not change EmailVerified or fire the
+// points of a reset. It fires HookPasswordAfterSet, whose audit event names
+// the caller. A refused call fires nothing.
 //
 // Works independently of email password reset. The plugin must be
 // initialized through Boot.
@@ -760,7 +769,25 @@ func (p *Plugin) SetPassword(ctx context.Context, userID, password string) (*mod
 	if err := p.authContext.Access.RequireAdmin(ctx, PermissionSetPassword); err != nil {
 		return nil, err
 	}
-	return p.setPassword(ctx, op, userID, password)
+	hctx, err := p.operation(ctx, op)
+	if err != nil {
+		return nil, err
+	}
+	hctx = core.AsOperation(hctx)
+	user, err := p.storePassword(hctx, op, userID, password)
+	if err != nil {
+		return nil, err
+	}
+	// The password has changed from here on, so the point fires, and its
+	// audit event is recorded, whether or not the sessions could be ended.
+	revokeErr := p.afterPasswordChange(hctx.Ctx, user)
+	if err := p.authContext.Dispatcher.RunAfter(hctx, HookPasswordAfterSet, user); err != nil {
+		return nil, err
+	}
+	if revokeErr != nil {
+		return nil, revokeErr
+	}
+	return user, nil
 }
 
 // SetPasswordUnchecked sets a user's password without checking the caller's
@@ -769,26 +796,37 @@ func (p *Plugin) SetPassword(ctx context.Context, userID, password string) (*mod
 // before allowing an anonymous caller to set a password.
 //
 // The original caller in ctx is preserved, so audit events and rate limits
-// continue to reflect the actual client.
+// continue to reflect the actual client. It fires no point of its own: the
+// calling flow declares and audits one.
 //
 // Application code should use SetPassword instead. Exposing this method
 // through a route that accepts an arbitrary user ID would let anyone change
 // another user's password.
 func (p *Plugin) SetPasswordUnchecked(ctx context.Context, userID, password string) (*models.User, error) {
-	return p.setPassword(ctx, "emailpassword.SetPasswordUnchecked", userID, password)
-}
-
-// setPassword is SetPassword after the check.
-func (p *Plugin) setPassword(ctx context.Context, op, userID, password string) (*models.User, error) {
+	const op = "emailpassword.SetPasswordUnchecked"
 	hctx, err := p.operation(ctx, op)
 	if err != nil {
 		return nil, err
 	}
+	user, err := p.storePassword(hctx, op, userID, password)
+	if err != nil {
+		return nil, err
+	}
+	if err := p.afterPasswordChange(ctx, user); err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
+// storePassword checks password against the rules, hashes it, and stores it
+// for the user with userID, whom it returns. The caller runs
+// afterPasswordChange next.
+func (p *Plugin) storePassword(hctx *core.HookContext, op, userID, password string) (*models.User, error) {
 	if err := p.validatePassword(password); err != nil {
 		return nil, errInvalidPassword(op, err)
 	}
 	ac := p.authContext
-	user, err := ac.Store.FindUserByID(ctx, userID)
+	user, err := ac.Store.FindUserByID(hctx.Ctx, userID)
 	if err != nil {
 		return nil, err
 	}
@@ -796,12 +834,9 @@ func (p *Plugin) setPassword(ctx context.Context, op, userID, password string) (
 	if err != nil {
 		return nil, err
 	}
-	if err := ac.Store.Transaction(ctx, func(ctx context.Context, tx *store.Store) error {
+	if err := ac.Store.Transaction(hctx.Ctx, func(ctx context.Context, tx *store.Store) error {
 		return storePasswordHash(ctx, tx, user.ID, passwordHash)
 	}); err != nil {
-		return nil, err
-	}
-	if err := p.afterPasswordChange(ctx, user); err != nil {
 		return nil, err
 	}
 	return user, nil

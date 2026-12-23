@@ -209,7 +209,8 @@ The audit log records actions on accounts: who signed up and signed in, which si
 
 | Event type | When | Outcome |
 | --- | --- | --- |
-| `user.created`, `user.updated`, `user.deleted` | a user row is inserted, updated, or deleted, by any flow | success |
+| `user.created`, `user.updated`, `user.deleted` | a user row is inserted, updated, or deleted, by any flow. `user.updated` names the columns that were written. | success |
+| `auth.password.afterSet` | `emailpassword.Plugin.SetPassword` set a user's password | success |
 | `auth.signUp.after`, `auth.signUp.failed` | a sign-up finished, or was refused | success, failure |
 | `auth.signIn.after`, `auth.signIn.failed` | a sign-in finished, or was refused | success, failure |
 | `auth.signOut.after` | a sign-out finished | success |
@@ -232,12 +233,13 @@ Each event has:
 | `SubjectType`, `SubjectID` | what it was done to: a table name such as `users` or `sessions`, and the row's id |
 | `SessionID`, `RequestID` | the session and request involved, when there is one |
 | `IPAddress`, `UserAgent` | of the request, when there is one, unless `BootConfig.Audit.OmitIPAndAgent` is set |
-| `Metadata` | details of the event type: the failure `code`, with `cause` and `causeCode` (the text and the error code of the error behind it, when there is one), a token's `kind`, the `email` tried in a sign-in for an unknown address |
+| `Metadata` | details of the event type: the failure `code`, with `cause` and `causeCode` (the text and the error code of the error behind it, when there is one), a token's `kind`, the `columns` that a user update wrote, the `email` tried in a sign-in for an unknown address |
 | `Timestamp` | when it was recorded |
 
 These points affect how you read events:
 
 - A failed sign-in names the account, not the person. A wrong password for an existing user has that user as subject and an anonymous actor. Behemoth does not know who typed it.
+- `user.updated` holds only the names of the columns, such as `["phone_number"]`. A change made by `SetUsername` or `SetPhoneNumber` is recorded this way, with the caller as the actor.
 - Email addresses are kept in audit metadata, where logs redact them. Passwords, tokens, and other secrets are redacted in both.
 - IP address and user agent are recorded unless you turn them off. `SessionConfig.CaptureIPAndAgent` covers session rows only. Audit events have a setting of their own:
 

@@ -651,7 +651,8 @@ func (p *Plugin) Available(ctx context.Context, username string) (bool, error) {
 }
 
 // SetUsername gives the user with userID a username, or removes it when
-// username is empty, and returns the stored user. The display form is the
+// username is empty, and returns the stored user. The update's audit event,
+// user.updated, names the caller and the columns. The display form is the
 // username as it is passed, so "Ada_L" stores "ada_l" and shows "Ada_L". The rules and the taken
 // check are the same as at sign-up, and the errors carry the same codes. It
 // is for the application's own code: a settings screen, or a job that

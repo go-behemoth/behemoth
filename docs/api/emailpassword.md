@@ -239,8 +239,10 @@ Both behave as follows:
 
 - They apply the password rules, give a user without a password one, end every session of the user, and create none.
 - They send the `core.MailPasswordChanged` notice when a mail sender is configured.
-- They fire no points, and work with password reset by email off.
+- They work with password reset by email off, and fire none of its points.
 - Call `ValidatePassword` first when a later refusal would cost you something, such as a code already used up.
+
+`SetPassword` fires `auth.password.afterSet` (`emailpassword.HookPasswordAfterSet`) with the `*models.User`, once the sessions are ended. The point is audited, so the log says who changed the password and when. If ending the sessions fails, `SetPassword` returns the error, and the point still fires: the password has changed. `SetPasswordUnchecked` fires nothing, so a plugin that calls it declares a point of its own.
 
 ## Reject a sign-up from a hook
 

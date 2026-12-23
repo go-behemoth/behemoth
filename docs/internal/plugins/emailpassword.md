@@ -7,7 +7,7 @@ This document explains how `plugins/emailpassword` fits into `Prepare` and `Boot
 | `core.Plugin` method | Result | Why |
 | --- | --- | --- |
 | `Meta` | name `emailpassword`, no dependencies, no mount path | routes sit directly under the base path (`/sign-in/email`) |
-| `Declare` | the admin permission `user:set_password` (`PermissionSetPassword`), and with reset on: the `password_reset` token kind, six `auth.passwordReset.*` points and three rate-limit rules | core declares the sign-up and sign-in points (`CoreDeclareHookPoints`) and owns `users`, `accounts` and `sessions` |
+| `Declare` | the admin permission `user:set_password` (`PermissionSetPassword`), the point `auth.password.afterSet`, and with reset on: the `password_reset` token kind, six `auth.passwordReset.*` points and three rate-limit rules | core declares the sign-up and sign-in points (`CoreDeclareHookPoints`) and owns `users`, `accounts` and `sessions` |
 | `Register` | nothing | the plugin fires points; it does not handle any |
 | `Middlewares` | nothing | no route needs a session |
 | `Init` | checks `Options`, wraps the flows with `core.WithLifecycle`; with reset on, also requires a mail sender | runs in `Boot`, after the dispatcher exists |
@@ -160,7 +160,7 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 
 ## Setting a password for another plugin
 
-`Plugin.SetPassword(ctx, userID, password)` is an admin operation: it requires `user:set_password` (`PermissionSetPassword`) through `Access.RequireAdmin`. `SetPasswordUnchecked` is the same without that check, for a plugin with its own proof; the phone number plugin's reset calls it for an anonymous caller, who stays the caller of the sessions it ends. Both are the write half of a reset without the link: `validatePassword`, `hashPassword`, `storePasswordHash` in a transaction, then `afterPasswordChange`. `resetBody` uses the same two helpers, so a reset by link and one through `SetPassword` end the same way.
+`Plugin.SetPassword(ctx, userID, password)` is an admin operation: it requires `user:set_password` (`PermissionSetPassword`) through `Access.RequireAdmin`. `SetPasswordUnchecked` is the same without that check, for a plugin with its own proof; the phone number plugin's reset calls it for an anonymous caller, who stays the caller of the sessions it ends. Both are the write half of a reset without the link: `storePassword` (`validatePassword`, `hashPassword`, `storePasswordHash` in a transaction), then `afterPasswordChange`. `resetBody` uses the same two helpers, so a reset by link and one through `SetPassword` end the same way.
 
 | Helper | What |
 | --- | --- |
@@ -171,6 +171,7 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 - The notice is skipped when no mail sender is configured or the user has no address. Reset by link requires a sender, so nothing changes there.
 - `Plugin.ValidatePassword` is exported next to it for a caller that would lose something by a late refusal. The phone number plugin checks the password before it consumes its code.
 - Both work with `Options.Reset` off.
+- `SetPassword` fires `auth.password.afterSet` (`HookPasswordAfterSet`) after `afterPasswordChange`, whether or not that returned an error, because the password is stored by then. A `WithLifecycle` body that returns an error fires no after point, so `SetPassword` dispatches the point itself. The point is audited, because the revoked sessions are the only other trace of the call, and a user may have none. `SetPasswordUnchecked` fires nothing: the reset by phone number has `auth.phoneNumber.afterPasswordReset`.
 
 The phone number plugin is the one caller; see [`phonenumber.md`](phonenumber.md).
 

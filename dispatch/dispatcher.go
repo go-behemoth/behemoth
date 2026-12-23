@@ -404,7 +404,8 @@ func (d *DefaultDispatcher) recordAuditTx(hctx *core.HookContext, point core.Hoo
 //
 // Metadata of a failure: the reason's Metadata, its Code as "code", and for
 // a reason with a Cause the error's text as "cause" and, when it is a typed
-// error with a code, that code as "causeCode".
+// error with a code, that code as "causeCode". Metadata of a token's event:
+// its kind. Metadata of a user update: the names of the columns written.
 //
 // Subject, first match: the failure reason's, the result's (auditSubject),
 // the operation's user (Values[HookValueUserID]).
@@ -455,6 +456,12 @@ func (d *DefaultDispatcher) auditEvent(hctx *core.HookContext, point core.HookPo
 
 	if tok, ok := result.(*models.Token); ok {
 		event.Metadata[hooks.HookValueTokenKind] = string(tok.Kind)
+	}
+	// Only the names: a column can hold an address or a phone number.
+	if point == hooks.HookUserAfterUpdate {
+		if columns, ok := hctx.Values[hooks.HookValueColumns]; ok {
+			event.Metadata[hooks.HookValueColumns] = columns
+		}
 	}
 
 	caller := hctx.Caller()
