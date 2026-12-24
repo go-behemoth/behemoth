@@ -299,6 +299,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [Command line](./docs/api/cli.md) | `behemoth generate` and `behemoth migrate`: setup, the launcher, the questions it asks, and the draft file. Also `behemoth secret generate`, which prints a new master secret |
 | [Core tables](./docs/api/core-tables.md) | Writing Behemoth's tables from a plugin |
 | [Secrets in a plugin](./docs/api/plugin-secrets.md) | Sealing or hashing a secret in a plugin, and moving or dropping it when a version of the master secret retires |
+| [Background work in a plugin](./docs/api/plugin-background-work.md) | Running work in a plugin that no request waits for: how it starts and stops, and what it must handle |
 | [Supported databases](./docs/api/supported-databases.md) | The releases of PostgreSQL, MySQL, SQL Server, MongoDB, Redis, and SQLite that Behemoth supports, and running the tests against another release |
 | [MongoDB](./docs/api/mongodb.md) | What the server needs, and creating the indexes that a schema declares |
 

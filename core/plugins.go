@@ -20,8 +20,9 @@ import (
 // Plugin is what every plugin implements: it declares what it adds at
 // Prepare (Declare), registers its hook handlers, and receives behemoth's
 // services at Boot (Init). It knows no transport. A plugin that serves HTTP
-// routes also implements httpapi.Plugin, and one with route rate-limit
-// rules httpapi.RouteRulesPlugin.
+// routes also implements httpapi.Plugin, one with route rate-limit rules
+// httpapi.RouteRulesPlugin, and one with work that runs in the background
+// [BackgroundPlugin].
 type Plugin interface {
 
 	// Meta returns the Plugin metadata
