@@ -170,6 +170,11 @@ jobs:
             mongo: mongo:7.0
             redis: redis:8-alpine
     env:
+      # testcontainers v0.45.0 fails a test that asks for its cleanup
+      # container, Ryuk, while Docker removes the last one. The runner is
+      # discarded after the job, so nothing here needs the cleanup. Remove
+      # this once tests/go.mod has a release that starts a new Ryuk instead.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
       # Empty for the oldest releases: tests/testutils then starts its own.
       BEHEMOTH_TEST_POSTGRES_IMAGE: ${{ matrix.postgres }}
       BEHEMOTH_TEST_MYSQL_IMAGE: ${{ matrix.mysql }}
@@ -219,6 +224,8 @@ jobs:
       # The image that the build below loads into Docker. tests/image runs it
       # in place of building one of its own.
       BEHEMOTH_TEST_SERVICE_IMAGE: behemothd:test
+      # test-integration says why.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

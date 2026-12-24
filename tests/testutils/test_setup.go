@@ -149,7 +149,8 @@ func StartPostgresWith(t *testing.T, ctx context.Context, opts ...testcontainers
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop = func() { pgContainer.Terminate(ctx) }
+	// Not with ctx: a test's context is done by the time its cleanups run.
+	stop = func() { _ = testcontainers.TerminateContainer(pgContainer) }
 
 	host, _ := pgContainer.Host(ctx)
 	port, _ := pgContainer.MappedPort(ctx, "5432")
@@ -214,7 +215,8 @@ func StartMySQLWith(t *testing.T, ctx context.Context, opts ...testcontainers.Co
 	if err != nil {
 		t.Fatal(err)
 	}
-	stop = func() { _ = mysqlContainer.Terminate(ctx) }
+	// Not with ctx: a test's context is done by the time its cleanups run.
+	stop = func() { _ = testcontainers.TerminateContainer(mysqlContainer) }
 
 	dsn, err = mysqlContainer.ConnectionString(ctx, "tls=false")
 	if err != nil {

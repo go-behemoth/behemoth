@@ -55,6 +55,8 @@ A test passes the image of each container through `testutils.PulledImage`. It pu
 | `coverage` | merges the profiles and checks the targets | after `test-modules` and `test-integration` |
 | `test-suite` | succeeds when every job above did | the check a branch ruleset requires |
 
+`test-integration` and `test-image` set `TESTCONTAINERS_RYUK_DISABLED`. Ryuk is the container with which testcontainers removes the others after a test run, and the packages of one `go test` share it. It stops after ten seconds without a container, for example during a long pull. testcontainers v0.45.0 fails a test that asks for Ryuk while Docker removes it, with `unexpected container status "removing"`. A runner is discarded after its job, so the jobs don't need Ryuk. Local runs keep it. Remove the setting once `tests/go.mod` has a testcontainers release that starts a new Ryuk instead.
+
 ### Two pairings of releases
 
 `tests/` runs twice. `oldest` pairs the oldest supported Go release with the oldest supported release of each database, the images `tests/testutils` starts by default. `newest` pairs the newest Go release with the newest release of each database that runs on GitHub's runners, which the matrix names in `BEHEMOTH_TEST_*_IMAGE`: `postgres:18`, `mysql:9`, `mcr.microsoft.com/mssql/server:2022-latest`, `mongo:7.0`, and `redis:8-alpine`.
