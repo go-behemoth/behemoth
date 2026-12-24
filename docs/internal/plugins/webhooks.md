@@ -415,7 +415,7 @@ These changes are useful outside the plugin:
 | `Poster.Send` posts under a given ID, and returns the status and the answer | `webhook/poster.go` | a retry keeps its ID, and a callout reads the answer |
 | `telemetry.RedactsKey` returns the check of a key alone | `telemetry/redact.go` | logs, audit metadata, and receivers go by one list of names |
 | the redactor looks inside lists | same | it copied a list as it was, so a password in a list of a request's own fields reached the logs |
-| `core.BackgroundPlugin` | `core/plugins.go`, `engine/background.go` | a sender has to run for as long as the process does |
+| `core.BackgroundPlugin` | `core/background.go`, `engine/background.go` | a sender has to run for as long as the process does |
 | `telemetry.ContextWithoutSpans` keeps spans from being started | `telemetry/tracer.go` | a poll every 5 seconds would be a trace each time |
 | a list read that ends early is an error | every storage adapter | `Due` returned no rows after a lost deadlock on SQL Server |
 
