@@ -378,9 +378,9 @@ reg.OnAfter(hooks.HookUserCreated, func(hctx *core.HookContext, result any) erro
 | Step | What happens | A handler can |
 | --- | --- | --- |
 | 1 | `data.user.beforeDelete` fires | refuse the delete by returning an error. Nothing has changed yet. |
-| 2 | the user's sessions are deleted, revoked ones included | |
-| 3 | the user's accounts are deleted | |
-| 4 | the tokens issued to the user's id are deleted | |
+| 2 | the user's accounts are deleted | |
+| 3 | the tokens issued to the user's id are deleted | |
+| 4 | the user's sessions are deleted, revoked ones included | |
 | 5 | the user is deleted | |
 | 6 | `data.user.afterDelete` fires, and its audit event is written | fail the delete by returning an error. Everything is rolled back. |
 | 7 | the transaction commits | |
@@ -389,6 +389,8 @@ reg.OnAfter(hooks.HookUserCreated, func(hctx *core.HookContext, result any) erro
 
 - The result does not depend on foreign keys. The store deletes the rows itself. It works the same on MongoDB, which has no foreign keys, and on SQLite, which ignores them unless the connection turns them on.
 - Cached sessions are removed. With a key-value storage configured, a session is served from the cache without a read of the database. The delete clears the user's entries, so the user's tokens stop working at once.
+- A sign-in that runs at the same time leaves no working token on a database with foreign keys. Either it creates its session first, and the session is deleted with the user, or it waits for the delete and then fails. The same holds for a pending session that passes its second factor during the delete. MongoDB has no foreign keys, so there a sign-in can leave a session behind. See [MongoDB](mongodb.md#other-differences).
+- On SQL Server, the delete can lose a deadlock with such a sign-in. `DeleteUser` then returns an error for which `errs.IsDeadlock` is true, and nothing is deleted. Call it again.
 - Delete your own rows in `data.user.beforeDelete`. A plugin with a table that references users removes its rows there, through `hctx.Tx`. They go in the same transaction, before the user row, so a foreign key of yours without a cascade does not block the delete.
 
 ```go
