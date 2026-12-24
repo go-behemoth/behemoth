@@ -35,8 +35,10 @@ type Opener struct {
 	// Required.
 	//
 	// On an error, Open closes what it opened. [Open] removes the DSN and
-	// its password from the text of the error, so an implementation may
-	// return a driver's error as it is.
+	// its password from the text of the error, and can't recognize a piece
+	// of the password. A driver can quote one when the DSN isn't well
+	// formed, so an implementation returns an error of its own for such a
+	// DSN, and may return a driver's error for any other.
 	Open func(ctx context.Context, in OpenInput) (*Opened, error)
 }
 
@@ -195,9 +197,10 @@ func (p Pool) Apply(db *sql.DB) {
 // adapter no opener has, or a DSN that can't be read or is empty. An
 // adapter it doesn't know is reported with the names it knows. It makes
 // one attempt to connect: when the database doesn't answer within ctx, it
-// returns the opener's error. No error of Open holds the DSN or its
-// password. When the opener's error text holds either, Open returns an
-// error with the text replaced, which doesn't wrap the opener's error.
+// returns the opener's error. When the text of that error holds the DSN or
+// its password, Open returns an error with the text replaced, which doesn't
+// wrap the opener's error. For a DSN that isn't well formed, the opener
+// leaves out the driver's error, which can quote a piece of the password.
 func Open(ctx context.Context, openers []Opener, cfg Config, resolver behemoth.SchemaResolver, logger telemetry.Logger) (*Opened, error) {
 	const op = "database.Open"
 	if err := cfg.Validate(); err != nil {

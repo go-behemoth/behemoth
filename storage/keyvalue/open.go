@@ -29,8 +29,10 @@ type Opener struct {
 	// connections. Required.
 	//
 	// On an error, Open closes what it opened. [Open] removes the URL and its
-	// password from the text of the error, so an implementation may return a
-	// client's error as it is.
+	// password from the text of the error, and can't recognize a piece of the
+	// password. A client can quote one when the URL isn't well formed, so an
+	// implementation returns an error of its own for such a URL, and may
+	// return a client's error for any other.
 	Open func(ctx context.Context, in OpenInput) (*Opened, error)
 }
 

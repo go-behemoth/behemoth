@@ -16,7 +16,7 @@ import (
 )
 
 // fakeDriverName is the name the fake driver is registered under. A DSN of
-// "refuse" makes its ping fail.
+// with "refuse" in it makes its ping fail.
 const fakeDriverName = "postgres-open-test"
 
 // fakeClosed counts the connections of the fake driver that were closed.
@@ -28,8 +28,11 @@ func init() { sql.Register(fakeDriverName, fakeDriver{}) }
 type fakeDriver struct{}
 
 func (fakeDriver) Open(dsn string) (driver.Conn, error) {
-	return &fakeConn{refuse: dsn == "refuse"}, nil
+	return &fakeConn{refuse: strings.Contains(dsn, "refuse")}, nil
 }
+
+// errRefused is the error of a ping that fails.
+var errRefused = errors.New("connection refused")
 
 // fakeConn is a connection whose ping fails when refuse is set.
 type fakeConn struct{ refuse bool }
@@ -39,7 +42,7 @@ func (c *fakeConn) Close() error                        { fakeClosed.Add(1); ret
 func (c *fakeConn) Begin() (driver.Tx, error)           { return nil, errors.New("not supported") }
 func (c *fakeConn) Ping(context.Context) error {
 	if c.refuse {
-		return errors.New("connection refused")
+		return errRefused
 	}
 	return nil
 }
@@ -123,7 +126,7 @@ func TestOpenerCloseClosesThePool(t *testing.T) {
 
 func TestOpenerClosesThePoolWhenThePingFails(t *testing.T) {
 	before := fakeClosed.Load()
-	opened, err := Opener(fakeDriverName).Open(t.Context(), database.OpenInput{DSN: "refuse"})
+	opened, err := Opener(fakeDriverName).Open(t.Context(), database.OpenInput{DSN: "dbname=refuse"})
 	if err == nil {
 		_ = opened.Close()
 		t.Fatal("Open succeeded on a database that refuses")
@@ -134,6 +137,34 @@ func TestOpenerClosesThePoolWhenThePingFails(t *testing.T) {
 	if got := fakeClosed.Load() - before; got != 1 {
 		t.Errorf("%d connections were closed, want the one the ping opened", got)
 	}
+}
+
+// The driver's error for a DSN that isn't well formed can quote a piece of
+// the password, so the opener returns its own error, which doesn't wrap the
+// driver's.
+func TestOpenerLeavesOutTheDriversErrorForAMalformedDSN(t *testing.T) {
+	_, err := Opener(fakeDriverName).Open(t.Context(), database.OpenInput{DSN: "dbname=refuse"})
+	if !errors.Is(err, errRefused) {
+		t.Errorf("err = %v, want the driver's error for a well-formed DSN", err)
+	}
+
+	_, err = Opener(fakeDriverName).Open(t.Context(), database.OpenInput{DSN: "postgres://app:hun/ter2@refuse/app"})
+	if !errs.IsCategory(err, errs.CategoryConfiguration) {
+		t.Fatalf("err = %v, want a configuration error", err)
+	}
+	if !strings.Contains(err.Error(), "the DSN isn't well formed") {
+		t.Errorf("err = %v, want it to say that the DSN isn't well formed", err)
+	}
+	if errors.Is(err, errRefused) || strings.Contains(err.Error(), errRefused.Error()) {
+		t.Errorf("err = %v, which has the driver's error", err)
+	}
+
+	// A driver may accept such a DSN, and then nothing is wrong.
+	opened, err := Opener(fakeDriverName).Open(t.Context(), database.OpenInput{DSN: "postgres://app:hun/ter2@db/app"})
+	if err != nil {
+		t.Fatalf("Open: %v, want no error for a DSN the driver accepts", err)
+	}
+	_ = opened.Close()
 }
 
 func TestOpenerRefusesADriverItCannotUse(t *testing.T) {

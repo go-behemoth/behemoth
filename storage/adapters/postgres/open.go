@@ -32,6 +32,10 @@ const OpenerName = "postgres"
 //
 // It returns a configuration error, before it opens anything, when
 // sqlDriver is empty or names no registered driver.
+//
+// When the connection fails and the DSN isn't well formed, it returns a
+// configuration error that says how to write the DSN, without the driver's
+// error, which can quote a piece of the password.
 func Opener(sqlDriver string) database.Opener {
 	return database.Opener{
 		Name: OpenerName,
@@ -55,12 +59,12 @@ func open(ctx context.Context, sqlDriver string, in database.OpenInput) (*databa
 
 	db, err := sql.Open(sqlDriver, in.DSN)
 	if err != nil {
-		return nil, err
+		return nil, openError(in.DSN, err)
 	}
 	in.Pool.Apply(db)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("the database didn't answer: %w", err)
+		return nil, openError(in.DSN, fmt.Errorf("the database didn't answer: %w", err))
 	}
 
 	backend := MigrationBackend(db, in.Resolver)
@@ -70,4 +74,14 @@ func open(ctx context.Context, sqlDriver string, in database.OpenInput) (*databa
 		Migration: backend,
 		Close:     db.Close,
 	}, nil
+}
+
+// openError returns the opener's error for err, the driver's error for dsn:
+// err itself, or a configuration error without its text when dsn isn't well
+// formed (see wellFormed).
+func openError(dsn string, err error) error {
+	if wellFormed(dsn) {
+		return err
+	}
+	return errs.NewConfigurationError("postgres.Opener", malformedDSN, nil)
 }
