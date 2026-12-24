@@ -139,18 +139,17 @@ func (l *Lab) start(components combination) {
 	l.replicas = append(l.replicas, replica)
 }
 
-// finish ends a scenario that has run to its end: it checks that the
-// services outside Behemoth got what they expect, and stops the replicas.
+// finish ends a scenario that has run to its end: it checks the invariants,
+// and stops the replicas.
 func (l *Lab) finish() {
 	l.Helper()
-	for _, refusal := range l.outside.refusals() {
-		l.Errorf("a service outside Behemoth refused a request: %s", refusal)
-	}
+	l.checkSystem()
 	for _, replica := range l.replicas {
 		if err := replica.stop(); err != nil {
 			l.Error(err)
 		}
 	}
+	l.checkLogs()
 }
 
 // serve serves handler on a free port until the test's end, and returns its

@@ -15,6 +15,7 @@ The code lives in:
 - `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
 - `tests/testutils/broken_reads.go`: `OpenBrokenReads`, a SQLite database whose reads can fail partway, after the query has succeeded
 - `internal/routertest`: the contract suite of the router adapters
+- `tests/lab`: the scenario tests, which run Behemoth as a system with chosen components
 - `crypto/library_contract_test.go`, `storage/adapters/redis/library_contract_test.go`, `service/library_contract_test.go`: the contract tests of golang-jwt, go-redis, and the YAML library
 - `tests/plugins/faults_test.go`, `tests/plugins/plugin_contract_test.go`: the failure injection tests
 
@@ -142,6 +143,68 @@ To cover a new flow, add it to `faultFlows`: a function that prepares the applic
 
 ---
 
+## Scenario tests
+
+A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and a replica: a process with Behemoth and every plugin, behind the chosen router. It also runs fakes of the services around Behemoth: a receiver of mail and text messages, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
+
+### Run a scenario
+
+```sh
+cd tests
+go test ./lab                                                      # SQLite, net/http, no Redis: needs no Docker
+go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis
+go test ./lab -run Flows -db all -timeout 30m                      # one database after the other
+```
+
+| Flag | Variable | Values | Default |
+| --- | --- | --- | --- |
+| `-db` | `BEHEMOTH_LAB_DB` | the names of `testutils.Databases` | `sql/sqlite` |
+| `-router` | `BEHEMOTH_LAB_ROUTER` | `nethttp`, `chi`, `gin`, `echo`, `fiber` | `nethttp` |
+| `-kv` | `BEHEMOTH_LAB_KV` | `none`, `redis` | `none` |
+
+A flag takes one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
+
+### Write a scenario
+
+```go
+func TestPasswordReset(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		c, u := l.SignedIn()
+		c.RequestPasswordReset(u).MustBeDone()
+		c.ResetPassword(u, c.Mail(u, lab.MailPasswordReset), lab.NewPassword()).MustBeDone()
+		c.Session().MustBeRefused("session_revoked")
+	})
+}
+```
+
+- A `Client` acts as a browser, with cookies and an address of its own. It has a method for each route, in `flows.go`.
+- Each method returns an `Answer`, which is done, refused, or unknown. `MustBeDone` and `MustBeRefused` end the test when it is another one.
+- `l.Part` runs a part of a scenario as a subtest on the same system. The other parts go on when one fails.
+- An operation without a route, such as the deletion of a user, is a method of the lab in `operations.go`.
+
+The rate limits have their defaults, so a scenario that repeats one action for one user can run into them.
+
+### What the lab checks after each scenario
+
+The lab compares the system with what the clients were told:
+
+- A user with a second factor never got a full session from one factor.
+- A session that ended is refused, and every other one still works.
+- A link that was used doesn't work again.
+- Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
+- No request ended without a clear answer, and no replica logged an error. Both hold until the lab can inject faults.
+- The fake services refused no request. They check signatures, client secrets, and PKCE verifiers.
+- The replica stopped with exit code 0, and wrote no panic and no race report.
+- No password, token, or code appears in a log, at the debug level.
+
+`checks_internal_test.go` breaks each rule in turn, and expects the check to notice.
+
+### Add a component
+
+A database is an entry in `testutils.Databases`, and a router one in `routers()` of `tests/lab/routers.go`. A new plugin goes into `newPlugins` in `system.go`, its routes into `flows.go`, and a part for it into `TestFlows`.
+
+---
+
 ## Contract tests of libraries
 
 Some code relies on behavior that a library's API doesn't show, such as whether a duplicate route is an error, or which error a missing claim gives. An update can change that behavior and still compile. A contract test asserts it, so the update fails a test, and a maintainer decides whether Behemoth's code has to change.
@@ -166,6 +229,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) proposes `tests/lab`, which runs Behemoth as a system on any database, router, gateway, and number of replicas, makes its parts fail, and lets weeks pass. Its step 1, `testutils.Databases`, is built.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: several replicas, faults, gateways, containers, and a clock that lets weeks pass.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector.** CI does not run with `-race` yet. `GOFLAGS=-race` passes it to `coverage.sh test`.
