@@ -26,6 +26,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/oauth"
 	"github.com/go-behemoth/behemoth/plugins/twofactor"
 	"github.com/go-behemoth/behemoth/plugins/webhooks"
+	dbschema "github.com/go-behemoth/behemoth/schema"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/go-behemoth/behemoth/tests/testutils"
@@ -297,7 +298,7 @@ func TestWebhooksNamesThePluginOfAMissingPoint(t *testing.T) {
 		for _, def := range points.defs {
 			n++
 			hook := webhooks.New(webhooks.Options{Callouts: []webhooks.Callout{{Point: def.Point}}})
-			require.NoError(t, hook.Declare(&core.PluginInitContext{Hooks: &declaredPoints{}}))
+			require.NoError(t, hook.Declare(&core.PluginInitContext{Hooks: &declaredPoints{}, Schemas: dbschema.NewRegistry()}))
 			assert.ErrorContains(t, hook.Register(nil), "the plugin "+name+" declares it", def.Point)
 		}
 	}

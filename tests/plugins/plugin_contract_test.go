@@ -16,6 +16,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/phonenumber"
 	"github.com/go-behemoth/behemoth/plugins/twofactor"
 	"github.com/go-behemoth/behemoth/plugins/username"
+	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	dbschema "github.com/go-behemoth/behemoth/schema"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -47,6 +48,7 @@ func newPlugins() map[string]func() core.Plugin {
 		"username": func() core.Plugin {
 			return username.New(emailpassword.New(emailpassword.Options{}), username.Options{})
 		},
+		"webhooks": func() core.Plugin { return webhooks.New(webhooks.Options{}) },
 	}
 }
 

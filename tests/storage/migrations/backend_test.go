@@ -22,6 +22,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/emailpassword"
 	"github.com/go-behemoth/behemoth/plugins/twofactor"
 	"github.com/go-behemoth/behemoth/plugins/username"
+	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/schema"
 	"github.com/go-behemoth/behemoth/storage/adapters/mysql"
 	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
@@ -497,12 +498,12 @@ func migrationWithoutFolder(t *testing.T, db *sql.DB, d backendDialect, dropAll 
 		requireMissing(t, ctx, app.Declared(), ownBackend(d, db, app.Resolver))
 		requireStatus(t, app, migration.StatusNoChanges)
 
-		// A plugin that adds columns to users, and one that adds tables.
+		// A plugin that adds columns to users, and two that add tables.
 		older := app
-		app = prepareApp(t, noFolder, notesTable(64, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}))
+		app = prepareApp(t, noFolder, notesTable(64, pinned), password, username.New(password, username.Options{}), twofactor.New(twofactor.Options{Issuer: "test"}), webhooks.New(webhooks.Options{}))
 		requireMissing(t, ctx, app.Declared(), ownBackend(d, db, app.Resolver),
 			"columns users.username, users.display_username", "column notes.pinned",
-			"table two_factor_failures", "table two_factor_methods", "table two_factor_recovery_codes")
+			"table two_factor_failures", "table two_factor_methods", "table two_factor_recovery_codes", "table webhook_outbox")
 		res = requireStatus(t, app, migration.StatusApplied)
 		require.Equal(t, "0002", res.Migration.ID)
 		assert.Contains(t, res.Script, d.quote("display_username"))
