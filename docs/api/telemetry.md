@@ -417,6 +417,7 @@ Durations are in seconds. Attribute values come from fixed sets (a route pattern
 | `behemoth.audit.record_failures` | counter | `type` | audit events that could not be stored |
 | `behemoth.mail.sent` | counter | `kind`, `result` | messages handed to your mail sender; see [Mail](mail.md) |
 | `behemoth.sms.sent` | counter | `kind`, `result` | messages handed to your SMS sender; see [SMS](sms.md) |
+| `behemoth.webhook.callouts` | counter | `point`, `result` | callouts of the [`webhooks`](webhooks.md) plugin. One that is sent again counts once |
 | `behemoth.password.wait` | histogram | | how long each password hash or check waited for its turn under `crypto.PasswordLimit`, zero when it did not wait |
 | `behemoth.password.busy` | counter | | password hashes refused with `503` and `server_busy` after waiting `PasswordLimit.MaxWait`; see [Email and password](emailpassword.md#bound-the-password-hashes-that-run-at-once) |
 
@@ -431,7 +432,7 @@ Attribute values:
 | `outcome` | `success` or `failure` |
 | `reason` | on failure only: the failure's code, such as `invalid_credentials`, `user_not_found`, `session_expired` |
 | `cache` | `hit` or `miss` |
-| `result` | rate limits: `allowed`, `limited`, `error` when the rate-limit store could not be reached, or `skipped` when a hook rule did not apply to the call. Mail: `sent`, `error`, or `dropped` when the background queue was full |
+| `result` | rate limits: `allowed`, `limited`, `error` when the rate-limit store could not be reached, or `skipped` when a hook rule did not apply to the call. Mail: `sent`, `error`, or `dropped` when the background queue was full. Callouts: `continue`, `reject`, or `error` when the callout failed |
 | `phase` | `before`, `after`, or `failed` |
 | `plugin` | the owner of the hook handler: a plugin's name, or your application's |
 | `op` | `create`, `find_one`, `find_many`, `count`, `update`, `update_one`, `update_many`, `delete`, `delete_one`, `delete_many`, `delete_all`, `transaction` |

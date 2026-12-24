@@ -12,6 +12,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/phonenumber"
 	"github.com/go-behemoth/behemoth/plugins/twofactor"
 	"github.com/go-behemoth/behemoth/plugins/username"
+	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/storage/adapters/mysql"
 	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
 	"github.com/go-behemoth/behemoth/storage/adapters/redis"
@@ -24,7 +25,7 @@ import (
 // [Builtin]:
 //
 //	parts := service.Builtin()
-//	parts.Plugins = append(parts.Plugins, webhooks.Factory())
+//	parts.Plugins = append(parts.Plugins, crm.Factory())
 //	service.Main(parts)
 type Components struct {
 	// Plugins are the factories of the plugins. engine.BuildPlugins builds
@@ -66,6 +67,7 @@ func Builtin() Components {
 			phonenumber.Factory(),
 			twofactor.Factory(),
 			username.Factory(),
+			webhooks.Factory(),
 		},
 		Databases: []database.Opener{
 			mysql.Opener("mysql"),

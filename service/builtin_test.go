@@ -65,6 +65,10 @@ func TestBuiltinBuildsEveryPluginTogether(t *testing.T) {
 		"phonenumber": nil,
 		"twofactor":   map[string]any{"issuer": "Example"},
 		"username":    nil,
+		"webhooks": map[string]any{"callouts": []any{map[string]any{
+			"point": "auth.signUp.before", "url": "https://hooks.example.com/sign-up",
+			"secret": map[string]any{"file": "/run/secrets/hooks"},
+		}}},
 	}
 	factories := service.Builtin().Plugins
 	require.Len(t, sections, len(factories), "a section for each plugin")
