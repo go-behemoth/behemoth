@@ -1,5 +1,6 @@
 # The configuration file of the service in this example: email and password
-# sign-in on PostgreSQL, with Redis. docs/api/service.md describes every section.
+# sign-in on PostgreSQL, with Redis and two hook handlers in a service of your
+# own. docs/api/service.md describes every section.
 version: 1
 
 # The master secret: one file per version, and the file current.
@@ -39,3 +40,19 @@ services:
 
 plugins:
   emailpassword:
+
+  # Hook handlers in a service of your own, receiver/receiver.mjs here.
+  # Behemoth asks it before each sign-up, and tells it of each new user.
+  # docs/api/webhooks.md describes the requests.
+  webhooks:
+    callouts:
+      - point: auth.signUp.before
+        url: http://127.0.0.1:3000
+        secret:
+          file: /run/secrets/hooks
+    events:
+      receiver:
+        url: http://127.0.0.1:3000
+        secret:
+          file: /run/secrets/hooks
+        points: [data.user.created]

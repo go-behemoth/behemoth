@@ -1,7 +1,7 @@
 // Package image_test runs the image of behemothd, built from
 // service/Dockerfile, as a platform runs it: a container with a mounted
 // configuration file and mounted secrets, next to a database on the same
-// network.
+// network. It also runs the receiver of examples/service in its container.
 //
 // The test builds the image with the docker command, unless
 // BEHEMOTH_TEST_SERVICE_IMAGE names one that is built already, as in CI.
