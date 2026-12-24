@@ -69,6 +69,10 @@ const (
 	MetricMailSent = "behemoth.mail.sent" // counter: messages handed to the mail sender, by kind and result
 	MetricSMSSent  = "behemoth.sms.sent"  // counter: messages handed to the SMS sender, by kind and result
 
+	// MetricWebhookCallouts counts the callouts of the webhooks plugin, by
+	// hook point and result. A callout that is sent again counts once.
+	MetricWebhookCallouts = "behemoth.webhook.callouts" // counter
+
 	// MetricPasswordWait is how long each password hash or verify waited for
 	// room under the hasher's bound (crypto.PasswordLimit): zero when there
 	// was room at once. MetricPasswordBusy counts the calls that waited the
@@ -88,7 +92,7 @@ const (
 	AttrKind          = "kind"           // a token kind, or a mail kind
 	AttrCache         = "cache"          // "hit" or "miss"
 	AttrRule          = "rule"           // a rate-limit rule's name
-	AttrResult        = "result"         // rate limits: "allowed", "limited", "error" or "skipped"; mail: "sent", "error" or "dropped"
+	AttrResult        = "result"         // rate limits: "allowed", "limited", "error" or "skipped"; mail: "sent", "error" or "dropped"; callouts: "continue", "reject" or "error"
 	AttrPoint         = "point"          // a hook point
 	AttrPhase         = "phase"          // a hook phase
 	AttrPlugin        = "plugin"         // the owner of a hook handler

@@ -66,7 +66,7 @@ plugins:
 
 Your program chooses where the sections sit in the file, here under `plugins`, and passes the map that holds them to `BuildPlugins`. The sections follow these rules:
 
-- A section's name is its plugin's name: `emailpassword`, `username`, `phonenumber`, `magiclink`, `emailverification`, `oauth`, or `twofactor`.
+- A section's name is its plugin's name: `emailpassword`, `username`, `phonenumber`, `magiclink`, `emailverification`, `oauth`, `twofactor`, or `webhooks`.
 - A key is the option's name in snake case: `MinPasswordLength` is `min_password_length`. The options table on each plugin's page lists its keys.
 - A key that the file leaves out, or sets to null, keeps the option's default.
 - A section with no keys, such as `emailpassword:` on a line of its own, builds the plugin with its defaults.
@@ -630,7 +630,7 @@ type Options struct {
 
 func Factory() core.PluginFactory {
 	return core.PluginFactory{
-		Name: "webhooks",
+		Name: "crm",
 		Build: func(in core.FactoryInput) (core.Plugin, error) {
 			var opts Options
 			if err := in.Decode(&opts); err != nil {

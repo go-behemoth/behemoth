@@ -181,7 +181,7 @@ type HookRegistry interface {
 }
 ```
 
-There are two places to get one, and both run during `Boot`.
+There are two places to get one, and both run during `Boot`. A handler that runs in another process needs neither: see [Webhooks](webhooks.md).
 
 An application registers its handlers with `BootConfig.Hooks`. No plugin is needed:
 

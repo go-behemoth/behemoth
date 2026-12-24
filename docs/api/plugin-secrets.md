@@ -12,13 +12,13 @@ Hash a value that your plugin only checks against what a user presents, such as 
 
 `Store.Seal` returns the sealed form of a value, and `Store.Open` reads it back. A `store.SealBinding` says what the value is and what it belongs to:
 
-- `Purpose`: what the value is. It starts with your plugin's name and a dot, such as `webhooks.signing_secret`.
+- `Purpose`: what the value is. It starts with your plugin's name and a dot, such as `crm.signing_secret`.
 - `Owner`: what the value belongs to, such as the id of its row or of its user. Pick an owner that never changes.
 
 `Open` reads a value only with the binding it was sealed with, so a value copied into another row doesn't open there. Build the binding in one function, and call it wherever you seal or open:
 
 ```go
-const purposeSigningSecret = "webhooks.signing_secret"
+const purposeSigningSecret = "crm.signing_secret"
 
 // signingBinding binds an endpoint's signing secret to the endpoint.
 func signingBinding(endpointID string) store.SealBinding {

@@ -37,6 +37,7 @@ plugins/phonenumber             90
 plugins/twofactor               90
 plugins/twofactor/totp          90
 plugins/username                90
+plugins/webhooks                90
 secretsource                    90
 service                         90
 service/cmd/behemothd           90
