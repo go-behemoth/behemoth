@@ -84,8 +84,8 @@ func TestExampleReceiver(t *testing.T) {
 	status, _ = post("msg_4", `{"type": "auth.signIn.after", "data": {}}`, secret)
 	assert.Equal(t, 404, status)
 
-	// The signature decides: under another secret, under two during a
-	// rotation, and without one.
+	// The receiver refuses a request signed with another secret, or not signed
+	// at all. During a rotation, one of the two signatures is enough.
 	status, _ = post("msg_5", created, old)
 	assert.Equal(t, 401, status)
 	status, _ = post("msg_6", signUp("ada@example.com"), old, secret)
