@@ -30,14 +30,16 @@ const (
 )
 
 // outsideServices are the services around Behemoth: the receiver of its mail
-// and text messages, and the OAuth providers. They run in the test's process,
-// behind one listener, which tells them apart by the host that a request names.
+// and text messages, the receiver of the webhooks plugin, and the OAuth
+// providers. They run in the test's process, behind one listener, which tells
+// them apart by the host that a request names.
 //
 // They check what a real service would check, such as the signature of a
 // message, the client's secret, and the PKCE verifier. A request that fails a
 // check gets a 400, and fails the scenario at its end.
 type outsideServices struct {
 	inbox     *inbox
+	receiver  *receiver
 	providers map[string]*provider // by the host of their issuer
 
 	mu      sync.Mutex
@@ -45,7 +47,7 @@ type outsideServices struct {
 }
 
 func newOutside() (*outsideServices, error) {
-	o := &outsideServices{inbox: newInbox(), providers: map[string]*provider{}}
+	o := &outsideServices{inbox: newInbox(), receiver: newReceiver(), providers: map[string]*provider{}}
 	for _, id := range []string{Acme, Globex} {
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -62,10 +64,15 @@ func newOutside() (*outsideServices, error) {
 // ServeHTTP answers a request to any of the services.
 func (o *outsideServices) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	err := errors.New("no service has this address")
-	if "https://"+r.Host == messagesURL {
+	switch "https://" + r.Host {
+	case messagesURL:
 		err = o.inbox.receive(r)
-	} else if provider := o.providers[r.Host]; provider != nil {
-		err = provider.serve(w, r)
+	case hooksURL:
+		err = o.receiver.serve(w, r)
+	default:
+		if provider := o.providers[r.Host]; provider != nil {
+			err = provider.serve(w, r)
+		}
 	}
 	if err != nil {
 		o.mu.Lock()

@@ -11,6 +11,7 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/httpapi"
@@ -24,6 +25,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/phonenumber"
 	"github.com/go-behemoth/behemoth/plugins/twofactor"
 	"github.com/go-behemoth/behemoth/plugins/username"
+	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/schema"
 	redisadapter "github.com/go-behemoth/behemoth/storage/adapters/redis"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -37,6 +39,7 @@ const (
 	authURL     = "https://auth.lab.test"
 	appURL      = "https://app.lab.test"
 	messagesURL = "https://messages.lab.test"
+	hooksURL    = "https://hooks.lab.test"
 	basePath    = "/api/auth"
 )
 
@@ -60,6 +63,7 @@ const (
 // The secrets that Behemoth shares with the services around it.
 const (
 	messageSecret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	hookSecret    = "whsec_ZmVkY2JhOTg3NjU0MzIxMGZlZGNiYTk4NzY1NDMyMTA="
 	oauthClientID = "lab-client"
 	oauthSecret   = "lab-client-secret-5f0c6d1e"
 	serviceKey    = "bhsvc_" + "5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b"
@@ -105,6 +109,13 @@ func newPlugins() plugins {
 		emailverification.New(emailverification.Options{LinkURL: pageVerify, ChangeLinkURL: pageChange, RevertLinkURL: pageRevert}),
 		p.twoFactor,
 		p.oauth,
+		webhooks.New(webhooks.Options{
+			Callouts: []webhooks.Callout{{Point: hooks.HookSignUpBefore, URL: hooksURL + pathSignUp, Secret: secret(hookSecret)}},
+			Events: map[string]webhooks.EventTarget{"app": {
+				URL: hooksURL + pathEvents, Secret: secret(hookSecret),
+				Points: []core.HookPoint{hooks.HookUserCreated, hooks.HookUserDeleted, hooks.HookSignInFailed},
+			}},
+		}),
 	}
 	return p
 }

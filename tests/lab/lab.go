@@ -10,7 +10,7 @@
 //   - the database, and a Redis when -kv asks for one
 //   - a replica: a process with Behemoth and every plugin
 //   - fakes of the services around Behemoth, which receive its messages and
-//     sign users in with OAuth
+//     webhooks, and sign users in with OAuth
 //
 // A scenario sends its requests through a Client, and names no component, so
 // the same scenario runs on all of them.
@@ -28,8 +28,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/tests/testutils"
@@ -73,7 +75,11 @@ type running struct {
 	clients  atomic.Int64 // counts the clients, each of which gets an address
 	turn     atomic.Int64 // counts the requests, which the replicas take in turn
 	record   *record
+
+	eventLimit time.Duration // how long to wait for an event of the webhooks plugin
 }
+
+func newRunning() *running { return &running{record: newRecord(), eventLimit: answerLimit} }
 
 // Run runs a scenario once for each combination of components that the flags
 // name, each as a subtest with a system of its own. A combination that needs
@@ -85,7 +91,7 @@ func Run(t *testing.T, scenario func(l *Lab)) {
 	}
 	for _, components := range chosen {
 		t.Run(components.name(), func(t *testing.T) {
-			l := &Lab{TB: t, t: t, running: &running{record: newRecord()}}
+			l := &Lab{TB: t, t: t, running: newRunning()}
 			l.start(components)
 			scenario(l)
 			l.finish()
@@ -123,6 +129,12 @@ func (l *Lab) start(components combination) {
 		cfg.Redis = url
 	}
 	cfg.DSN = components.database.Start(l.TB)
+	if strings.HasSuffix(components.database.Name, "/sqlite") {
+		// Plugins read before they write in one transaction. SQLite refuses
+		// that while another connection writes, unless the transaction takes
+		// the write lock at its start. docs/api/username.md asks for this.
+		cfg.DSN += "&_txlock=immediate"
+	}
 	if err := createTables(l.Context(), components.database, cfg.DSN); err != nil {
 		l.Fatalf("create the tables: %v", err)
 	}

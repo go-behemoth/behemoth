@@ -68,11 +68,13 @@ func (l *Lab) SignedIn() (*Client, *User) {
 	return c, u
 }
 
+// created records that Behemoth has the user, under id. The first ID stays, so
+// that a later answer with another one is noticed.
 func (u *User) created(id string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.exists = true
-	if id != "" {
+	if u.ID == "" {
 		u.ID = id
 	}
 }

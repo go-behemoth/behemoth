@@ -145,7 +145,7 @@ To cover a new flow, add it to `faultFlows`: a function that prepares the applic
 
 ## Scenario tests
 
-A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and a replica: a process with Behemoth and every plugin, behind the chosen router. It also runs fakes of the services around Behemoth: a receiver of mail and text messages, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
+A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and a replica: a process with Behemoth and every plugin, behind the chosen router. It also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
 
 ### Run a scenario
 
@@ -193,9 +193,10 @@ The lab compares the system with what the clients were told:
 - A link that was used doesn't work again.
 - Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
 - No request ended without a clear answer, and no replica logged an error. Both hold until the lab can inject faults.
+- The receiver of webhooks got an event for each user who was created or deleted.
 - The fake services refused no request. They check signatures, client secrets, and PKCE verifiers.
 - The replica stopped with exit code 0, and wrote no panic and no race report.
-- No password, token, or code appears in a log, at the debug level.
+- No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got.
 
 `checks_internal_test.go` breaks each rule in turn, and expects the check to notice.
 

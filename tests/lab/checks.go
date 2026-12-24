@@ -1,9 +1,13 @@
 package lab
 
 import (
+	"context"
 	"encoding/json"
 	"regexp"
 	"strings"
+
+	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 )
 
 // checkSystem checks the invariants that need a running system. It sends each
@@ -41,8 +45,11 @@ func (l *Lab) checkSystem() {
 			l.Errorf("a link that was used works again: %s", a)
 		}
 	}
+	ctx, cancel := context.WithTimeout(l.Context(), l.eventLimit)
+	defer cancel()
 	for _, user := range users {
 		l.checkUser(user)
+		l.checkEvents(ctx, user)
 	}
 }
 
@@ -88,11 +95,55 @@ func (l *Lab) checkUser(u *User) {
 	}
 }
 
+// checkEvents checks that the receiver got the events of a user's creation and
+// deletion. Behemoth stores them in the transaction of the change, so none may
+// be missing.
+func (l *Lab) checkEvents(ctx context.Context, u *User) {
+	l.Helper()
+	u.mu.Lock()
+	id, exists := u.ID, u.exists
+	u.mu.Unlock()
+	if id == "" {
+		return // never created
+	}
+	points := []core.HookPoint{hooks.HookUserCreated}
+	if !exists {
+		points = append(points, hooks.HookUserDeleted)
+	}
+	for _, point := range points {
+		if _, err := l.outside.receiver.await(ctx, point, id); err != nil {
+			l.Errorf("%s: %v", u.Email, err)
+		}
+	}
+}
+
+// fraction matches the fraction of a second in a time, whose digits can look
+// like a code.
+var fraction = regexp.MustCompile(`\.\d+(Z|[+-]\d\d:\d\d)`)
+
 // shortCode matches what can be a one-time code of digits.
 var shortCode = regexp.MustCompile(`\b\d{6}\b`)
 
+// secretsIn returns what each secret in text is. secrets holds what each value
+// is.
+func secretsIn(text string, secrets map[string]string) []string {
+	text = fraction.ReplaceAllString(text, "$1")
+	codes := map[string]bool{}
+	for _, code := range shortCode.FindAllString(text, -1) {
+		codes[code] = true
+	}
+	var found []string
+	for value, what := range secrets {
+		if codes[value] || (len(value) > 6 && strings.Contains(text, value)) {
+			found = append(found, what)
+		}
+	}
+	return found
+}
+
 // checkLogs checks the logs of the replicas, once they have stopped: they hold
-// no secret, and no error that nothing explains.
+// no secret, and no error that nothing explains. It also checks that the
+// receiver of the webhooks plugin got no secret.
 func (l *Lab) checkLogs() {
 	l.Helper()
 	l.record.mu.Lock()
@@ -106,7 +157,7 @@ func (l *Lab) checkLogs() {
 			secrets[value] = "a token of " + provider.id
 		}
 	}
-	for value, what := range map[string]string{messageSecret: "the secret of the messages", oauthSecret: "the client secret", serviceKey: "the service key"} {
+	for value, what := range map[string]string{messageSecret: "the secret of the messages", hookSecret: "the secret of the webhooks", oauthSecret: "the client secret", serviceKey: "the service key"} {
 		secrets[value] = what
 	}
 	for _, replica := range l.replicas {
@@ -119,17 +170,14 @@ func (l *Lab) checkLogs() {
 			if entry["level"] == "ERROR" {
 				l.Errorf("nothing was wrong, and %s logged an error: %s", replica.name, line)
 			}
-			delete(entry, "time") // its fraction of a second can look like a code
-			rest, _ := json.Marshal(entry)
-			codes := map[string]bool{}
-			for _, code := range shortCode.FindAllString(string(rest), -1) {
-				codes[code] = true
+			for _, what := range secretsIn(line, secrets) {
+				l.Errorf("%s logged a secret (%s): %s", replica.name, what, line)
 			}
-			for value, what := range secrets {
-				if codes[value] || (len(value) > 6 && strings.Contains(string(rest), value)) {
-					l.Errorf("%s logged a secret (%s): %s", replica.name, what, line)
-				}
-			}
+		}
+	}
+	for _, body := range l.outside.receiver.received() {
+		for _, what := range secretsIn(body, secrets) {
+			l.Errorf("the receiver of the webhooks got a secret (%s): %s", what, body)
 		}
 	}
 }

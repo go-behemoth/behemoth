@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,7 +29,7 @@ func (c *complaints) Errorf(format string, args ...any) {
 // the end complain about.
 func broken(t *testing.T, change func(l *Lab)) string {
 	t.Helper()
-	l := &Lab{TB: t, t: t, running: &running{record: newRecord()}}
+	l := &Lab{TB: t, t: t, running: newRunning()}
 	l.start(chosen[0])
 	heard := &complaints{TB: t}
 	l.TB = heard
@@ -69,6 +70,11 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			c, _ := l.SignedIn()
 			l.record.began(c.token(), l.SignUp(), false)
 		}, "is another user's"},
+		{"a sign-in that returns another user", func(l *Lab) {
+			u := l.SignUp()
+			u.ID = l.SignUp().ID
+			l.Client().SignIn(u)
+		}, "is another user's"},
 		{"a second factor that isn't asked for", func(l *Lab) {
 			u := l.SignUp()
 			u.setFactor(TOTP, true) // Behemoth doesn't know
@@ -84,7 +90,10 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			_, err := l.operate(controlDeleteUser, controlRequest{UserID: u.ID}) // the record doesn't know
 			require.NoError(l, err)
 		}, "can't sign in with their password"},
-		{"a user who is still there after a deletion", func(l *Lab) { l.SignUp().deleted() }, "signed in with a password that is not theirs"},
+		{"a user who is still there after a deletion", func(l *Lab) {
+			l.eventLimit = 100 * time.Millisecond // no event will come
+			l.SignUp().deleted()
+		}, "signed in with a password that is not theirs"},
 		{"an old password that works", func(l *Lab) {
 			u := l.SignUp()
 			u.oldPasswords = []string{u.Password}
@@ -102,6 +111,13 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			callback.Set("code", "forged")
 			c.completeOAuth(Acme, callback)
 		}, "refused a request: POST acme.lab.test/token: an unknown code"},
+		{"an event that never arrived", func(l *Lab) {
+			l.eventLimit = 100 * time.Millisecond
+			l.SignUp().ID = "another"
+		}, "no data.user.created event arrived"},
+		{"a secret in an event", func(l *Lab) {
+			l.record.secret(l.SignUp().Email, "an address")
+		}, "the receiver of the webhooks got a secret (an address)"},
 		{"a secret in the log", func(l *Lab) {
 			l.Client().SignIn(l.NewUser()) // refused, and Behemoth logs why
 			l.record.secret("invalid email or password", "a password")
@@ -149,7 +165,7 @@ func TestTOTPCode(t *testing.T) {
 
 // A replica that died is reported when the lab stops it.
 func TestStopFindsAReplicaThatDied(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: &running{record: newRecord()}}
+	l := &Lab{TB: t, t: t, running: newRunning()}
 	l.start(chosen[0])
 	l.replicas[0].kill()
 	assert.ErrorContains(t, l.replicas[0].stop(), "replica 1 exited with code -1")

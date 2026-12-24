@@ -66,6 +66,8 @@ webhooks.New(webhooks.Options{
 
 The events wait in the table `webhook_outbox`. Generate and apply a migration after you add the plugin. On MongoDB, run `EnsureIndexes`. Callouts don't use the table.
 
+On SQLite, open the database with `_txlock=immediate`. Behemoth sends events in the background and writes to the table as it does so. Without that setting, a request at the same moment can fail with "database is locked".
+
 ## Options
 
 `behemoth secret generate -webhook` prints a secret to sign with. The receiver holds the same secret. Don't use the master secret for it.
