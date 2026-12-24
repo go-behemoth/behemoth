@@ -163,5 +163,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) proposes `tests/lab`, which runs Behemoth as a system on any database, router, gateway, and number of replicas, makes its parts fail, and lets weeks pass. Nothing in it is built.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector.** CI does not run with `-race` yet. `GOFLAGS=-race` passes it to `coverage.sh test`.
