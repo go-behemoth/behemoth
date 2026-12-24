@@ -2,7 +2,7 @@
 
 This document proposes `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
 
-**Status:** in progress, as of 2026-12-24. Step 1 is built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
+**Status:** in progress, as of 2026-12-24. Steps 1 and 2 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
 
 The documents it builds on are:
 
@@ -25,7 +25,7 @@ The documents it builds on are:
 
 The existing tests leave three gaps:
 
-- Most plugins run on SQLite only. `tests/store` runs the store on 13 combinations of adapter and database, but `tests/plugins` runs the plugins on SQLite. `tests/service` adds sign-ins by password and magic link on PostgreSQL and MySQL. No test notices a two-factor or OAuth flow that misbehaves on another database than SQLite, as H5 does: on SQL Server, v0.2.0 can skip the second factor when a list read fails partway.
+- Before step 2, most plugins ran on SQLite only. `tests/store` runs the store on 13 combinations of adapter and database, but `tests/plugins` runs the plugins on SQLite. `tests/service` adds sign-ins by password and magic link on PostgreSQL and MySQL. No test noticed a two-factor or OAuth flow that misbehaves on another database than SQLite, as H5 does: on SQL Server, v0.2.0 can skip the second factor when a list read fails partway.
 - `tests/plugins/faults_test.go` fails each database call of each flow in turn, with an error in place of the call. No test covers a slow call, a call that never returns, or a read that fails after its first rows, across the flows.
 - Races between replicas are mostly read from the code. The entries for M33 and M34 in `docs/ongoing.md` say "not reproduced".
 
@@ -56,19 +56,22 @@ Most of the parts exist, and before step 1 each was private to one test:
 
 ## A scenario
 
-This is a sketch. Step 2 settles the names.
+This is a sketch. `lab.Run` and `lab.Client` are built, and [`../testing/testing.md`](../testing/testing.md#scenario-tests) shows a scenario that runs today. Steps 4 and 5 settle the names for faults and load.
 
 ```go
 func TestSlowDatabase(t *testing.T) {
-	l := lab.Start(t)
-	users := l.SignUp(50)
+	lab.Run(t, func(l *lab.Lab) {
+		users := l.SignUpMany(50)
 
-	load := l.Load(100, 30*time.Second, func(c *lab.Client) { c.SignIn(users.Any()) })
-	l.After(10*time.Second, func() { l.Database.Delay(2 * time.Second) })
-	l.After(20*time.Second, l.Database.Restore)
-	load.Wait()
+		load := l.Load(100, 30*time.Second, func(c *lab.Client) { c.SignIn(users.Any()) })
+		l.After(10*time.Second, func() { l.Database.Delay(2 * time.Second) })
+		l.After(20*time.Second, l.Database.Restore)
+		load.Wait()
+	})
 }
 ```
+
+`lab.Run` takes the scenario as a function, because `-db all` runs it once per database.
 
 Three rules keep a scenario independent of its components:
 
@@ -78,7 +81,7 @@ Three rules keep a scenario independent of its components:
 
 ### Choose the components
 
-Flags of the test choose the components:
+Flags of the test choose the components. `-db`, `-kv`, and `-router` are built, and the others come with their steps:
 
 ```sh
 cd tests
@@ -97,7 +100,7 @@ go test ./lab -run SlowDatabase -db all -timeout 60m
 | `-target` | the URL of a deployment that runs already | none: the lab starts its own |
 
 - The defaults need no Docker, so a scenario runs in seconds while you write it.
-- With `all`, the scenario runs once per value, as subtests, one after the other. One database container runs at a time.
+- A flag that chooses components also takes several values, with commas between them. The scenario runs once per combination, as subtests, one after the other. One database container runs at a time.
 - The package comes before the flags. Other packages don't know the flags, so `go test ./... -db all` fails in them. For that case, each flag also has a variable, such as `BEHEMOTH_LAB_DB`.
 - The releases come from the `BEHEMOTH_TEST_*_IMAGE` variables, as in the other tests.
 
@@ -381,7 +384,7 @@ Scenario 23 runs on PostgreSQL, MySQL, and SQL Server, whose migration drivers h
 
 The nightly run doesn't block a merge. SQL Server 2025 and MongoDB 8 don't run on GitHub's runners (M31), so they stay out there too.
 
-On a developer's machine, one run needs one database container at a time. SQL Server ran in the experiment with its memory limited to 1 GB (`MSSQL_MEMORY_LIMIT_MB`), and the lab sets the same limit.
+On a developer's machine, one run needs one database container at a time. `testutils.StartMSSQL` limits SQL Server's memory to 1 GB (`MSSQL_MEMORY_LIMIT_MB`), for the lab and for every other test.
 
 ## Try things by hand
 
@@ -414,6 +417,10 @@ A separate program would let someone without the repository run the scenarios. N
 
 [Toxiproxy](https://github.com/Shopify/toxiproxy) does what the lab's proxy does. It would be one more container or dependency, with its own API, and the driver faults would still need the wrapper. `tests/service` has a proxy of about 100 lines that needs a delay and a cut added.
 
+### Put the services behind names that don't exist
+
+Behemoth's settings in the lab name `https://auth.lab.test` and the like. The clients and the replicas have an `http.RoundTripper` that sends each request to the address where the lab runs its receiver. Behemoth's checks of URLs and its `Secure` cookies then work as they do behind a gateway that ends TLS. The settings also stay the same when a replica moves into a container, where a loopback address would lead to the container itself.
+
 ### Build a program for the lab, and don't use `behemothd`
 
 `behemothd` opens PostgreSQL and MySQL only, and serves `net/http` only. It can't run Bun on SQL Server or Gin. The lab's program takes any combination. `tests/service` keeps testing `behemothd`, and `-target` can send scenarios to its image.
@@ -437,7 +444,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | Step | Content | Status |
 | --- | --- | --- |
 | 1 | The combinations of adapter and database move from `contractBackends` to `testutils.Databases`, each split into starting the server and opening it by its connection string, so that another process can open it. `CreateTables` creates the tables on every database, and `MigrateApp`, its form for SQLite, takes a `testing.TB`. The store contract uses them. | Done |
-| 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Not started |
+| 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Done |
 | 3 | `lab.Bubble`, and scenarios 2 and 3. | Not started |
 | 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Not started |
 | 5 | Several replicas and `l.Load`. Scenarios 8 to 11. | Not started |
@@ -447,7 +454,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
 
 - Step 1 changes tests only, and the store contract is its check.
-- Step 2 is the first one that can find a bug: it runs every plugin on the 12 combinations that `tests/plugins` leaves out.
+- Step 2 runs every plugin on the 12 combinations that `tests/plugins` leaves out. On 2026-12-24, scenario 1 passed on all 13 without Redis (81 seconds) and with it (86 seconds), on the oldest supported releases. It found no bug.
 - Step 3 comes early because it needs no Docker and runs in every pull request.
 - Step 4 needs the fix of the ended reads (43251b3) from the branch `webhooks`. Without it, scenario 6 fails as H5 describes.
 - The load target of the performance plan can follow step 6.
