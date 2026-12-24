@@ -27,6 +27,9 @@ const (
 	// DefaultVersionedCacheTTL is how long a copy of an active or pending
 	// session stays in a session cache that orders its writes.
 	DefaultVersionedCacheTTL = 5 * time.Minute
+	// DefaultSessionCacheTimeout is how long a method of the session manager
+	// waits for the session cache to answer.
+	DefaultSessionCacheTimeout = 500 * time.Millisecond
 )
 
 // SessionConfig configures the session manager. The zero value works: a
@@ -99,6 +102,13 @@ type SessionConfig struct {
 	// Either way the row is revoked: a lookup that reads the database
 	// refuses the session. Validate refuses any other value. See ADR-0014.
 	CacheFailureMode FailureMode `config:"cache_failure_mode"`
+	// CacheTimeout is how long a method of the session manager waits for the
+	// session cache (BootConfig.KV) to answer. After it, a lookup reads the
+	// database. A write counts as failed, and CacheFailureMode decides what a
+	// revoke reports. A method that calls the cache several times, such as
+	// RevokeAllForUser, stops calling it after one timeout. Default
+	// DefaultSessionCacheTimeout, half a second.
+	CacheTimeout time.Duration `config:"cache_timeout"`
 	// SecondaryStorage does nothing. The session cache is the key-value
 	// storage in BootConfig.KV.
 	SecondaryStorage behemoth.KeyValueStorage `config:"-"`
@@ -129,6 +139,9 @@ func (c SessionConfig) WithDefaults() SessionConfig {
 	if c.CacheFailureMode == "" {
 		c.CacheFailureMode = FailClosed
 	}
+	if c.CacheTimeout == 0 {
+		c.CacheTimeout = DefaultSessionCacheTimeout
+	}
 	return c
 }
 
@@ -138,7 +151,7 @@ func (c SessionConfig) WithDefaults() SessionConfig {
 func (c SessionConfig) Validate() error {
 	for name, d := range map[string]time.Duration{
 		"ExpiresIn": c.ExpiresIn, "PendingExpiresIn": c.PendingExpiresIn, "UpdateAge": c.UpdateAge, "FreshAge": c.FreshAge,
-		"UnversionedCacheTTL": c.UnversionedCacheTTL, "VersionedCacheTTL": c.VersionedCacheTTL,
+		"UnversionedCacheTTL": c.UnversionedCacheTTL, "VersionedCacheTTL": c.VersionedCacheTTL, "CacheTimeout": c.CacheTimeout,
 	} {
 		if d < 0 {
 			return fmt.Errorf("SessionConfig.%s is negative: %s", name, d)

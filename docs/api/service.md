@@ -338,6 +338,7 @@ The service needs Redis while the section is there:
 
 - It doesn't start when Redis doesn't answer.
 - While Redis is down, `/readyz` answers 503. A request that a rate limit covers, such as a sign-in, gets 503 too, and so does a sign-out. `rate_limit.failure_mode` and `session.cache_failure_mode` can let them through instead: see [Choose what happens when counting fails](hooks.md#choose-what-happens-when-counting-fails) and [When the session cache is down](sessions.md#when-the-session-cache-is-down).
+- When Redis hangs and its connections stay open, each request that has a session waits for `session.cache_timeout`, half a second by default. The service then checks the session in the database. See [When the session cache doesn't answer](sessions.md#when-the-session-cache-doesnt-answer).
 
 Change the section on every replica at once. A replica without Redis doesn't update the copy of a session that it revokes, so a replica with Redis can accept that session for up to `session.versioned_cache_ttl`, 5 minutes by default.
 

@@ -21,6 +21,7 @@ func TestConfigKeys(t *testing.T) {
 	}{
 		{core.SessionConfig{}, []string{
 			"cache_failure_mode",
+			"cache_timeout",
 			"capture_ip_and_agent",
 			"evict_oldest_on_limit",
 			"expires_in",

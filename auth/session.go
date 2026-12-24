@@ -7,6 +7,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"slices"
@@ -128,7 +129,8 @@ func (sm *DefaultSessionManager) create(ctx context.Context, userID any, meta co
 		return nil, "", err
 	}
 
-	if err := sm.makeRoom(ctx, op, fmt.Sprint(userID), meta.State == models.SessionActive); err != nil {
+	use := new(cacheUse)
+	if err := sm.makeRoom(ctx, use, op, fmt.Sprint(userID), meta.State == models.SessionActive); err != nil {
 		return nil, "", err
 	}
 
@@ -187,7 +189,7 @@ func (sm *DefaultSessionManager) create(ctx context.Context, userID any, meta co
 		return nil, "", errs.WrapOp(op, "session", err)
 	}
 
-	sm.cacheSet(ctx, m)
+	sm.cacheSet(ctx, use, m)
 	if err := sm.disp.RunAfter(hookContext(ctx, sm.auth, hooks.HookSessionAfterCreate, core.AfterHookPhase), hooks.HookSessionAfterCreate, m); err != nil {
 		return nil, "", err
 	}
@@ -255,7 +257,7 @@ func isFactorName(name string) bool {
 // for a second factor that can't complete. It never makes room: whoever has
 // only the password must not end the user's sessions. Promote makes room
 // once the second factor has passed.
-func (sm *DefaultSessionManager) makeRoom(ctx context.Context, op, userID string, evict bool) error {
+func (sm *DefaultSessionManager) makeRoom(ctx context.Context, use *cacheUse, op, userID string, evict bool) error {
 	if sm.cfg.MaxConcurrent <= 0 {
 		return nil
 	}
@@ -278,7 +280,7 @@ func (sm *DefaultSessionManager) makeRoom(ctx context.Context, op, userID string
 	// A failed cache write is logged and not reported, whatever
 	// CacheFailureMode says: the session ends to keep the user under the
 	// limit, and reporting would refuse the sign-in. See ADR-0014.
-	_, err = sm.revokeModel(ctx, oldest[0], "evicted_over_limit")
+	_, err = sm.revokeModel(ctx, use, oldest[0], "evicted_over_limit")
 	return err
 }
 
@@ -294,7 +296,8 @@ func (sm *DefaultSessionManager) get(ctx context.Context, rawToken string) (*mod
 	const op = "SessionManager.Get"
 	lookupHash := utils.LookupHashOf(rawToken)
 
-	m, fromCache, err := sm.fetchByLookupHash(ctx, lookupHash)
+	use := new(cacheUse)
+	m, fromCache, err := sm.fetchByLookupHash(ctx, use, lookupHash)
 	if err != nil {
 		err = errs.WrapOp(op, "session", err)
 		sm.countValidated(ctx, fromCache, err)
@@ -351,8 +354,9 @@ func (sm *DefaultSessionManager) get(ctx context.Context, rawToken string) (*mod
 		}
 	}
 
-	if cache {
-		sm.cacheSet(ctx, m)
+	// After a read that timed out, which is logged, a write would fail at once.
+	if cache && !use.timedOut {
+		sm.cacheSet(ctx, use, m)
 	}
 
 	return m, nil
@@ -414,7 +418,8 @@ func (sm *DefaultSessionManager) Promote(ctx context.Context, sessionID, factor 
 		// be resurrected by promotion; it must re-authenticate from scratch.
 		return nil, "", errs.NewSessionError(op, errs.CodeSessionExpired, nil)
 	}
-	if err := sm.makeRoom(ctx, op, m.UserID, true); err != nil {
+	use := new(cacheUse)
+	if err := sm.makeRoom(ctx, use, op, m.UserID, true); err != nil {
 		return nil, "", err
 	}
 
@@ -461,8 +466,8 @@ func (sm *DefaultSessionManager) Promote(ctx context.Context, sessionID, factor 
 	// The pending token no longer works. Its entry outlives every copy of
 	// the pending session, none of which expires later than the last one
 	// read.
-	sm.cacheGone(ctx, m.LookupHash, promoted.Version, m.ExpiresAt.Sub(sm.st.Now()))
-	sm.cacheSet(ctx, promoted)
+	sm.cacheGone(ctx, use, m.LookupHash, promoted.Version, m.ExpiresAt.Sub(sm.st.Now()))
+	sm.cacheSet(ctx, use, promoted)
 	return promoted, rawToken, nil
 }
 
@@ -511,7 +516,7 @@ func (sm *DefaultSessionManager) Touch(ctx context.Context, session *models.Sess
 	if err != nil {
 		return nil, errs.WrapOp(op, "session", err)
 	}
-	sm.cacheSet(ctx, touched)
+	sm.cacheSet(ctx, new(cacheUse), touched)
 	return touched, nil
 }
 
@@ -551,7 +556,7 @@ func (sm *DefaultSessionManager) revoke(ctx context.Context, sessionID string, r
 	if err != nil {
 		return errs.WrapOp(op, "session", err)
 	}
-	cacheErr, err := sm.revokeModel(ctx, m, reason)
+	cacheErr, err := sm.revokeModel(ctx, new(cacheUse), m, reason)
 	if err != nil {
 		return errs.WrapOp(op, "session", err)
 	}
@@ -574,12 +579,13 @@ func (sm *DefaultSessionManager) RevokeAllForUser(ctx context.Context, userID an
 		return errs.WrapOp(op, "session", err)
 	}
 	now := sm.st.Now()
+	use := new(cacheUse)
 	var failed error
 	for _, m := range slices.Backward(sessions) { // oldest first, as they were created
 		if m.ID == except || m.State == models.SessionRevoked && !now.Before(m.ExpiresAt) {
 			continue
 		}
-		cacheErr, err := sm.revokeModel(ctx, m, reason)
+		cacheErr, err := sm.revokeModel(ctx, use, m, reason)
 		if err != nil {
 			return errs.WrapOp(op, "session", err)
 		}
@@ -604,8 +610,9 @@ func (sm *DefaultSessionManager) IsFresh(session *models.Session) bool {
 // commit, writes the gone values, which replace whatever a request wrote in
 // between.
 func (sm *DefaultSessionManager) Evict(ctx context.Context, sessions []*models.Session) {
+	use := new(cacheUse)
 	for _, m := range sessions {
-		sm.cacheDelete(ctx, m.LookupHash)
+		sm.cacheDelete(ctx, use, m.LookupHash)
 	}
 }
 
@@ -614,12 +621,12 @@ func (sm *DefaultSessionManager) Evict(ctx context.Context, sessions []*models.S
 // although no row holds that state: the row is gone. sessions is not
 // modified.
 func (sm *DefaultSessionManager) Discard(ctx context.Context, sessions []*models.Session, reason string) error {
-	now := sm.st.Now()
+	now, use := sm.st.Now(), new(cacheUse)
 	for _, m := range sessions {
 		// The copies were read before the delete, and a Touch since may have
 		// extended the session: no copy of it expires later than a full
 		// lifetime from now.
-		sm.cacheGone(ctx, m.LookupHash, deletedVersion, max(sm.cfg.ExpiresIn, sm.cfg.PendingExpiresIn))
+		sm.cacheGone(ctx, use, m.LookupHash, deletedVersion, max(sm.cfg.ExpiresIn, sm.cfg.PendingExpiresIn))
 		if m.State == models.SessionRevoked {
 			continue // its revoke was reported when it happened
 		}
@@ -649,9 +656,9 @@ func (sm *DefaultSessionManager) SupportsRevocation() bool { return true }
 // The cache write's error comes back apart from err, logged already, so that
 // each caller decides whether to report it (cacheFailure). err is a failure
 // of the row's update or of a hook.
-func (sm *DefaultSessionManager) revokeModel(ctx context.Context, m *models.Session, reason string) (cacheErr, err error) {
+func (sm *DefaultSessionManager) revokeModel(ctx context.Context, use *cacheUse, m *models.Session, reason string) (cacheErr, err error) {
 	if m.State == models.SessionRevoked {
-		return sm.cacheRevoked(ctx, m), nil
+		return sm.cacheRevoked(ctx, use, m), nil
 	}
 	ctx = core.BeginOperation(ctx) // beforeRevoke and afterRevoke share Values
 
@@ -671,7 +678,7 @@ func (sm *DefaultSessionManager) revokeModel(ctx context.Context, m *models.Sess
 	// The row comes first: during an outage of the whole cache, every
 	// replica reads the row. The cache's active copy is then replaced, so
 	// that no replica keeps accepting the session until the copy expires.
-	cacheErr = sm.cacheRevoked(ctx, m)
+	cacheErr = sm.cacheRevoked(ctx, use, m)
 	if !wrote {
 		return cacheErr, nil // another call revoked the session first, and fires the point
 	}
@@ -728,8 +735,8 @@ func writeConflict(op string, attempts int) error {
 	return err
 }
 
-func (sm *DefaultSessionManager) fetchByLookupHash(ctx context.Context, lookupHash string) (*models.Session, bool, error) {
-	if raw, ok := sm.cacheGet(ctx, lookupHash); ok {
+func (sm *DefaultSessionManager) fetchByLookupHash(ctx context.Context, use *cacheUse, lookupHash string) (*models.Session, bool, error) {
+	if raw, ok := sm.cacheGet(ctx, use, lookupHash); ok {
 		if raw == goneValue {
 			return nil, true, errs.NewNotFound("SessionManager.Get", "session", nil)
 		}
@@ -748,18 +755,90 @@ func (sm *DefaultSessionManager) fetchByLookupHash(ctx context.Context, lookupHa
 	return m, false, nil
 }
 
-// cacheGet returns the session cache's value under lookupHash, and whether
-// there was one.
-func (sm *DefaultSessionManager) cacheGet(ctx context.Context, lookupHash string) (string, bool) {
-	switch {
-	case sm.vc != nil:
-		raw, _, err := sm.vc.GetVersioned(ctx, cacheKey(lookupHash))
-		return raw, err == nil
-	case sm.kv != nil:
-		raw, err := sm.kv.Get(ctx, cacheKey(lookupHash))
-		return raw, err == nil
+// cacheUse records whether the session cache has timed out during one
+// operation, such as a Get or a RevokeAllForUser. The operation creates one
+// and passes it to each of its cache calls.
+type cacheUse struct {
+	// timedOut is set by the first call that takes longer than
+	// SessionConfig.CacheTimeout. The operation's other calls then fail at
+	// once, so that a cache that doesn't answer holds the operation for one
+	// timeout, however many sessions it is about. See ADR-0022.
+	timedOut bool
+}
+
+// errCacheTimedOut is the error of a call to the session cache that took
+// longer than SessionConfig.CacheTimeout, and of each call that the operation
+// left out after it.
+var errCacheTimedOut = errors.New("auth: the session cache did not answer within SessionConfig.CacheTimeout")
+
+// cacheCall runs call, which reads or writes the session cache, and returns
+// its result. After SessionConfig.CacheTimeout it stops waiting, records the
+// timeout in use, and returns errCacheTimedOut. When use has a timeout
+// already, it returns that error without running call.
+//
+// call runs in a goroutine, because a storage can ignore the context's
+// deadline, as a go-redis client does without ContextTimeoutEnabled. It then
+// goes on after the timeout, and its result is dropped. A write can still
+// reach the cache that way, where its version orders it like any other
+// (ADR-0011).
+func cacheCall[T any](ctx context.Context, sm *DefaultSessionManager, use *cacheUse, call func(context.Context) (T, error)) (T, error) {
+	var none T
+	if use.timedOut {
+		return none, errCacheTimedOut
 	}
-	return "", false
+	callCtx, cancel := context.WithTimeout(ctx, sm.cfg.CacheTimeout)
+	defer cancel()
+	type answer struct {
+		value    T
+		err      error
+		panicked any
+	}
+	// Buffered, so that an answer nobody waits for anymore doesn't keep the
+	// goroutine from ending.
+	answers := make(chan answer, 1)
+	go func() {
+		var a answer
+		defer func() {
+			a.panicked = recover()
+			answers <- a
+		}()
+		a.value, a.err = call(callCtx)
+	}()
+	select {
+	case a := <-answers:
+		if a.panicked != nil {
+			panic(a.panicked) // on the caller's goroutine, where the router recovers it
+		}
+		return a.value, a.err
+	case <-callCtx.Done():
+		if err := ctx.Err(); err != nil {
+			return none, err // the caller stopped waiting: the cache has not timed out
+		}
+		use.timedOut = true
+		return none, errCacheTimedOut
+	}
+}
+
+// cacheGet returns the session cache's value under lookupHash, and whether
+// there was one. It logs a read that timed out, because the lookup then skips
+// the write that would be logged as failed. It doesn't log another error: the
+// write after the lookup usually fails too, and is logged.
+func (sm *DefaultSessionManager) cacheGet(ctx context.Context, use *cacheUse, lookupHash string) (string, bool) {
+	if sm.kv == nil {
+		return "", false
+	}
+	raw, err := cacheCall(ctx, sm, use, func(ctx context.Context) (string, error) {
+		if sm.vc != nil {
+			raw, _, err := sm.vc.GetVersioned(ctx, cacheKey(lookupHash))
+			return raw, err
+		}
+		return sm.kv.Get(ctx, cacheKey(lookupHash))
+	})
+	if use.timedOut {
+		sm.tel.Logger.Warn(ctx, "session cache read timed out; the session is read from the database",
+			telemetry.ErrorFields(err, behemoth.M{"timeout": sm.cfg.CacheTimeout.String()}))
+	}
+	return raw, err == nil
 }
 
 // cacheSet writes m to the session cache under its token. With a
@@ -775,7 +854,7 @@ func (sm *DefaultSessionManager) cacheGet(ctx context.Context, lookupHash string
 // A failed write is logged, and its error returned for the callers that
 // report it. A copy that doesn't reach the cache costs a database read, so
 // most callers ignore it.
-func (sm *DefaultSessionManager) cacheSet(ctx context.Context, m *models.Session) error {
+func (sm *DefaultSessionManager) cacheSet(ctx context.Context, use *cacheUse, m *models.Session) error {
 	if sm.kv == nil {
 		return nil
 	}
@@ -788,13 +867,15 @@ func (sm *DefaultSessionManager) cacheSet(ctx context.Context, m *models.Session
 		if m.State != models.SessionRevoked {
 			ttl = min(ttl, sm.cfg.VersionedCacheTTL)
 		}
-		return sm.cacheWrite(ctx, m.LookupHash, string(data), m.Version, ttl)
+		return sm.cacheWrite(ctx, use, m.LookupHash, string(data), m.Version, ttl)
 	}
 	seconds := int(min(ttl, sm.cfg.UnversionedCacheTTL).Seconds())
 	if seconds <= 0 {
 		return nil
 	}
-	if err := sm.kv.Set(ctx, cacheKey(m.LookupHash), string(data), seconds); err != nil {
+	if _, err := cacheCall(ctx, sm, use, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, sm.kv.Set(ctx, cacheKey(m.LookupHash), string(data), seconds)
+	}); err != nil {
 		sm.tel.Logger.Warn(ctx, "session cache write failed", telemetry.ErrorFields(err))
 		return err
 	}
@@ -805,11 +886,13 @@ func (sm *DefaultSessionManager) cacheSet(ctx context.Context, m *models.Session
 // VersionedCache, to live for ttl. A ttl under a millisecond writes nothing:
 // what it would replace expires as soon. A failed write is logged, and its
 // error returned.
-func (sm *DefaultSessionManager) cacheWrite(ctx context.Context, lookupHash, value string, version int64, ttl time.Duration) error {
+func (sm *DefaultSessionManager) cacheWrite(ctx context.Context, use *cacheUse, lookupHash, value string, version int64, ttl time.Duration) error {
 	if ttl < time.Millisecond {
 		return nil
 	}
-	if _, err := sm.vc.SetIfNewer(ctx, cacheKey(lookupHash), value, version, ttl); err != nil {
+	if _, err := cacheCall(ctx, sm, use, func(ctx context.Context) (bool, error) {
+		return sm.vc.SetIfNewer(ctx, cacheKey(lookupHash), value, version, ttl)
+	}); err != nil {
 		sm.tel.Logger.Warn(ctx, "session cache write failed", telemetry.ErrorFields(err))
 		return err
 	}
@@ -822,32 +905,34 @@ func (sm *DefaultSessionManager) cacheWrite(ctx context.Context, lookupHash, val
 // has an older version and can't replace it, and the revoked copy expires
 // with the session, after every older copy. Without one the entry is
 // deleted.
-func (sm *DefaultSessionManager) cacheRevoked(ctx context.Context, m *models.Session) error {
+func (sm *DefaultSessionManager) cacheRevoked(ctx context.Context, use *cacheUse, m *models.Session) error {
 	if sm.vc != nil {
-		return sm.cacheSet(ctx, m)
+		return sm.cacheSet(ctx, use, m)
 	}
-	return sm.cacheDelete(ctx, m.LookupHash)
+	return sm.cacheDelete(ctx, use, m.LookupHash)
 }
 
 // cacheGone ends the entry under lookupHash for a session that no longer
 // has that key. With a VersionedCache it writes the gone value at version,
 // which a copy of an earlier version can't replace, to live for ttl.
 // Without one the entry is deleted.
-func (sm *DefaultSessionManager) cacheGone(ctx context.Context, lookupHash string, version int64, ttl time.Duration) {
+func (sm *DefaultSessionManager) cacheGone(ctx context.Context, use *cacheUse, lookupHash string, version int64, ttl time.Duration) {
 	if sm.vc != nil {
-		sm.cacheWrite(ctx, lookupHash, goneValue, version, ttl)
+		sm.cacheWrite(ctx, use, lookupHash, goneValue, version, ttl)
 		return
 	}
-	sm.cacheDelete(ctx, lookupHash)
+	sm.cacheDelete(ctx, use, lookupHash)
 }
 
 // cacheDelete deletes the entry under lookupHash. A failed delete is logged,
 // and its error returned.
-func (sm *DefaultSessionManager) cacheDelete(ctx context.Context, lookupHash string) error {
+func (sm *DefaultSessionManager) cacheDelete(ctx context.Context, use *cacheUse, lookupHash string) error {
 	if sm.kv == nil {
 		return nil
 	}
-	if err := sm.kv.Delete(ctx, cacheKey(lookupHash)); err != nil {
+	if _, err := cacheCall(ctx, sm, use, func(ctx context.Context) (struct{}, error) {
+		return struct{}{}, sm.kv.Delete(ctx, cacheKey(lookupHash))
+	}); err != nil {
 		sm.tel.Logger.Warn(ctx, "session cache invalidation failed", telemetry.ErrorFields(err))
 		return err
 	}

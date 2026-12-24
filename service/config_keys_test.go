@@ -93,6 +93,7 @@ func TestConfigKeys(t *testing.T) {
 		"services.*.key",
 		"services.*.permissions[]",
 		"session.cache_failure_mode",
+		"session.cache_timeout",
 		"session.capture_ip_and_agent",
 		"session.evict_oldest_on_limit",
 		"session.expires_in",

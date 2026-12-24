@@ -46,6 +46,7 @@ session:
   unversioned_cache_ttl: 20s
   versioned_cache_ttl: 2m
   cache_failure_mode: fail_open
+  cache_timeout: 750ms
   capture_ip_and_agent: true
 token:
   ttl_overrides:
@@ -127,7 +128,7 @@ func TestBootSettingsFromAFile(t *testing.T) {
 		Session: core.SessionConfig{
 			ExpiresIn: 24 * time.Hour, PendingExpiresIn: 5 * time.Minute, UpdateAge: time.Hour, FreshAge: 3 * time.Minute,
 			MaxConcurrent: 4, EvictOldestOnLimit: true, UnversionedCacheTTL: 20 * time.Second, VersionedCacheTTL: 2 * time.Minute,
-			CacheFailureMode: core.FailOpen, CaptureIPAndAgent: true,
+			CacheFailureMode: core.FailOpen, CacheTimeout: 750 * time.Millisecond, CaptureIPAndAgent: true,
 		},
 		Token: core.TokenConfig{TTLOverrides: map[models.TokenKind]time.Duration{core.TokenKindPasswordReset: 10 * time.Minute}},
 		RateLimit: core.RateLimitConfig{

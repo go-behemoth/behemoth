@@ -25,7 +25,7 @@ Each component takes a named logger once, at construction, so its lines carry a 
 | `DefaultDispatcher`, `dataHooks` | `hooks` | `NewDefaultDispatcher` | handler errors and panics, failed audit writes, undispatchable after-commit points |
 | `Store` | `store` | `runCommitted`, on use | after-commit callback panicked (Error) |
 | `DefaultRateLimiter` | `ratelimit` | `Boot` | store unavailable (Warn) |
-| `DefaultSessionManager` | `session` | `NewSessionManager` | cache write and invalidation failures (Warn) |
+| `DefaultSessionManager` | `session` | `NewSessionManager` | cache write and invalidation failures, cache reads that timed out (Warn) |
 | `DefaultTokenManager` | `token` | `log()`, on use | undecodable key-value entry (Warn) |
 | `DefaultKeyManager` | `crypto` | `NewDefaultKeyManager` | rotation applied, rotation rejected, watch stopped |
 | `serviceWatch` | `auth` | `Boot`, when a service's source can be watched | the keys of a service changed (Info), an update refused (Error), the watch stopped (Warn) |
