@@ -418,6 +418,7 @@ Durations are in seconds. Attribute values come from fixed sets (a route pattern
 | `behemoth.mail.sent` | counter | `kind`, `result` | messages handed to your mail sender; see [Mail](mail.md) |
 | `behemoth.sms.sent` | counter | `kind`, `result` | messages handed to your SMS sender; see [SMS](sms.md) |
 | `behemoth.webhook.callouts` | counter | `point`, `result` | callouts of the [`webhooks`](webhooks.md) plugin. One that is sent again counts once |
+| `behemoth.webhook.deliveries` | counter | `target`, `result` | attempts of the `webhooks` plugin to deliver an event. An event that is sent again counts once for each attempt |
 | `behemoth.password.wait` | histogram | | how long each password hash or check waited for its turn under `crypto.PasswordLimit`, zero when it did not wait |
 | `behemoth.password.busy` | counter | | password hashes refused with `503` and `server_busy` after waiting `PasswordLimit.MaxWait`; see [Email and password](emailpassword.md#bound-the-password-hashes-that-run-at-once) |
 
@@ -432,7 +433,8 @@ Attribute values:
 | `outcome` | `success` or `failure` |
 | `reason` | on failure only: the failure's code, such as `invalid_credentials`, `user_not_found`, `session_expired` |
 | `cache` | `hit` or `miss` |
-| `result` | rate limits: `allowed`, `limited`, `error` when the rate-limit store could not be reached, or `skipped` when a hook rule did not apply to the call. Mail: `sent`, `error`, or `dropped` when the background queue was full. Callouts: `continue`, `reject`, or `error` when the callout failed |
+| `result` | rate limits: `allowed`, `limited`, `error` when the rate-limit store could not be reached, or `skipped` when a hook rule did not apply to the call. Mail: `sent`, `error`, or `dropped` when the background queue was full. Callouts: `continue`, `reject`, or `error` when the callout failed. Deliveries: `delivered`, `retry` when the attempt failed and another one follows, or `failed` when it was the last one |
+| `target` | the name of an event target in the options of the `webhooks` plugin |
 | `phase` | `before`, `after`, or `failed` |
 | `plugin` | the owner of the hook handler: a plugin's name, or your application's |
 | `op` | `create`, `find_one`, `find_many`, `count`, `update`, `update_one`, `update_many`, `delete`, `delete_one`, `delete_many`, `delete_all`, `transaction` |
@@ -446,6 +448,7 @@ These queries are a starting point:
 - Failed sign-ins: `behemoth.auth.sign_in` with `outcome="failure"`, split by `reason`. A rise in `invalid_credentials` for a steady `success` rate can mean a password-guessing run.
 - Session cache hit ratio: `behemoth.session.validated` with `cache="hit"` over all of them.
 - Database health: alert on `behemoth.store.errors` with `error_category="database"`. `not_found` is counted too and is a normal answer: sign-up looks an address up and expects to find nothing.
+- Lost webhook events: alert on `behemoth.webhook.deliveries` with `result="failed"`. A rise in `retry` comes first, about three days earlier, and means that a target refuses its events or can't be reached.
 - A slow hook handler: `behemoth.hook.duration` by `plugin`. Handlers on data points run inside a database transaction, so a slow one also holds locks.
 - Hook errors: with `phase="before"` they are refusals, which is how a handler stops an operation. With `phase="after"` or `"failed"` a handler did not do its work.
 - Rate limiting: `behemoth.ratelimit.checks` with `result="limited"` by `rule`. `result="error"` means the counter storage failed, and `result="timeout"` that it answered later than the rule's timeout. Alert on both: each one is a request that the rule's failure mode refused or let through uncounted. `result="canceled"` is a caller that went away while its count ran. A hook rule that is `skipped` on every call reads a value its point does not publish.

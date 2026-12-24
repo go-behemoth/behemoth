@@ -72,6 +72,10 @@ const (
 	// MetricWebhookCallouts counts the callouts of the webhooks plugin, by
 	// hook point and result. A callout that is sent again counts once.
 	MetricWebhookCallouts = "behemoth.webhook.callouts" // counter
+	// MetricWebhookDeliveries counts the attempts of the webhooks plugin to
+	// deliver an event, by target and result. An event whose first attempt
+	// fails and whose second one arrives counts twice.
+	MetricWebhookDeliveries = "behemoth.webhook.deliveries" // counter
 
 	// MetricPasswordWait is how long each password hash or verify waited for
 	// room under the hasher's bound (crypto.PasswordLimit): zero when there
@@ -92,8 +96,9 @@ const (
 	AttrKind          = "kind"           // a token kind, or a mail kind
 	AttrCache         = "cache"          // "hit" or "miss"
 	AttrRule          = "rule"           // a rate-limit rule's name
-	AttrResult        = "result"         // rate limits: "allowed", "limited", "error" or "skipped"; mail: "sent", "error" or "dropped"; callouts: "continue", "reject" or "error"
+	AttrResult        = "result"         // rate limits: "allowed", "limited", "error" or "skipped"; mail: "sent", "error" or "dropped"; callouts: "continue", "reject" or "error"; deliveries: "delivered", "retry" or "failed"
 	AttrPoint         = "point"          // a hook point
+	AttrTarget        = "target"         // the name of an event target, as the webhooks plugin's options have it
 	AttrPhase         = "phase"          // a hook phase
 	AttrPlugin        = "plugin"         // the owner of a hook handler
 	AttrOp            = "op"             // a database operation, e.g. "find_one"

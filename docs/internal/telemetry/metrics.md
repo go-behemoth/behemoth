@@ -32,7 +32,7 @@ A backend maps the two onto its own instruments. The OpenTelemetry adapter (`tel
 
 ### Attributes are bounded
 
-Every attribute value comes from a fixed set: a route's pattern, a hook point, a table name, an error category, a failure code. No attribute holds a user id, a session id, an IP address, an email or a request path. A backend can use every attribute as a label and the number of series stays fixed by the code and the configuration, not by traffic.
+Every attribute value comes from a fixed set: a route's pattern, a hook point, a table name, an error category, a failure code, the name of an event target in the options. No attribute holds a user id, a session id, an IP address, an email or a request path. A backend can use every attribute as a label and the number of series stays fixed by the code and the configuration, not by traffic.
 
 This is a rule for new call sites too. An identifier belongs in a log line or an audit event.
 
@@ -74,6 +74,10 @@ Names and attribute keys are constants in `telemetry/metrics.go` (`MetricSignIn`
 | `behemoth.store.duration` | histogram | `op`, `entity` | `instrumentedDB` |
 | `behemoth.store.errors` | counter | `op`, `entity`, `error_category` | `instrumentedDB` |
 | `behemoth.audit.record_failures` | counter | `type` | `Telemetry.AuditFailed` |
+| `behemoth.mail.sent` | counter | `kind`, `result` | `DefaultMailer`, per message |
+| `behemoth.sms.sent` | counter | `kind`, `result` | `DefaultSMS`, per message |
+| `behemoth.webhook.callouts` | counter | `point`, `result` | the `webhooks` plugin, `callout.run`, per callout |
+| `behemoth.webhook.deliveries` | counter | `target`, `result` | the `webhooks` plugin, `sender.deliver`, per attempt to deliver an event |
 | `behemoth.password.wait` | histogram | | `Argon2idHasher.acquire`, per hash or verify; zero when there was room at once |
 | `behemoth.password.busy` | counter | | `Argon2idHasher.acquire`, per call refused with `server_busy`; see [`../crypto/passwords.md`](../crypto/passwords.md) |
 
