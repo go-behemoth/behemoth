@@ -435,12 +435,11 @@ A load test measures what one process can't show: network round trips, connectio
 
 ### The target
 
-The load target is a small server in `tests/perf/server`, in the `tests` module, which already depends on the OpenTelemetry adapter. It has these parts:
+The load target is the replica program of the lab, which [`scenario_tests.md`](scenario_tests.md) proposes, in the `tests` module. The lab starts it with every plugin, the chosen database, and Redis from containers, and leaves it running with `-keep`. A load test needs these parts too:
 
-- every plugin whose flow a scenario uses
-- PostgreSQL and Redis, from a Compose file next to the server
 - `net/http/pprof` on a port of its own, which the load generator doesn't reach
 - the OpenTelemetry adapter (`telemetry/adapters/otel`), exporting to a collector
+- password hashes at their default cost, which the scenario tests lower
 - its settings from environment variables: the connection pool, `GOMAXPROCS`, `GOGC`, `GOMEMLIMIT`, `UpdateAge`, the trusted proxies, and the key-value store
 
 A scenario runs on one replica first, then on two or three behind a reverse proxy, sharing PostgreSQL and Redis.
@@ -468,7 +467,7 @@ The limiter then counts as it does in production. A scenario that measures somet
 | 4 | One hot counter | Many requests on one rate-limit key, with the database counter and with Redis | Rate-limit operations per check in `behemoth.store.duration`, where each lost race adds a read and a write. Checks that end in `error` in `behemoth.ratelimit.checks`, which fail open by default. |
 | 5 | Several replicas | Scenario 3 on two replicas, with sign-outs and revocations during the run | Counts shared across replicas. A revoked session refused on every replica from the next request on, with Redis as the session cache ([ADR-0011](../decisions/0011-ordering-session-cache-writes-by-row-version.md)). |
 | 6 | Soak | Scenario 3 at half its sustainable rate, for 8 hours, with `Store.Purge` running | Heap after each collection, goroutines, open connections, the mail queue, table sizes, and how long a purge takes (L54). |
-| 7 | Slow database | Scenario 3, with 50 ms added to every PostgreSQL round trip by a proxy such as Toxiproxy | Pool exhaustion, queueing, and timeouts. How the latency of one call adds up in a flow. |
+| 7 | Slow database | Scenario 3, with 50 ms added to every PostgreSQL round trip by the lab's proxy | Pool exhaustion, queueing, and timeouts. How the latency of one call adds up in a flow. |
 
 ### Observing
 
@@ -548,7 +547,7 @@ The `tests` module has the containers, the schemas, and `testutils`, and its tes
 
 ### A dedicated load target, not `examples/init`
 
-`examples/init` shows how an application uses Behemoth, with Gin, demo pages, and settings fixed for the demo. A load target needs its settings from the environment, and pprof, which a demo should not carry.
+`examples/init` shows how an application uses Behemoth, with Gin, demo pages, and settings fixed for the demo. A load target needs its settings from the environment, and pprof, which a demo should not carry. The lab's replica program is that target, so the scenario tests and the load tests share one program.
 
 ### Measure size through programs
 
@@ -585,11 +584,11 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | Step | Content | Status |
 | --- | --- | --- |
 | 1 | Layer 1 for `crypto`: the two key manager benchmarks rewritten (L55, which removes its entry), and the Argon2id, secret hasher, JWT provider, `VerifyJWT`, encryptor, and signer benchmarks, serial and parallel. `BenchmarkBuildSQLiteWhereClause` moved to `storage/adapters`, with `?` placeholders. | Not started |
-| 2 | `tests/perf`: the boot helper with a sized pool, and `testutils.MigrateApp` taking a `testing.TB`. The benchmarks of the session check, sign-in, and sign-up. The database call budgets of those flows. | Not started |
+| 2 | `tests/perf`: the boot helper with a sized pool, and `testutils.MigrateApp` taking a `testing.TB`, unless step 1 of [`scenario_tests.md`](scenario_tests.md#implementation-steps) has done it. The benchmarks of the session check, sign-in, and sign-up. The database call budgets of those flows. | Not started |
 | 3 | The size and dependency checks: `tests/perf/size`, its baseline, the CI step, and the allowlist test. | Not started |
 | 4 | Layer 1 for `httpapi`, the request pipeline, `dispatch`, `ratelimit`, `storage/adapters`, `models`, and `auth`. The allocation budgets. | Not started |
 | 5 | Layer 2 for the other flows, the database matrix and Redis, and the timing parity checks. The CI jobs for pull requests and the nightly run. | Not started |
-| 6 | The load target in `tests/perf/server`, its Compose file, the k6 scripts of scenarios 1 to 3, and the first baseline. | Not started |
+| 6 | The load target: pprof and the OpenTelemetry exporter in the lab's replica program, after step 6 of [`scenario_tests.md`](scenario_tests.md#implementation-steps). The k6 scripts of scenarios 1 to 3, and the first baseline. | Not started |
 | 7 | Scenarios 4 to 7. In the API docs: the pool size and the memory of password flows. | Not started |
 
 Steps 1 to 3 need no new infrastructure, and they bring the checks that can fail CI. Steps 4 and 5 widen the coverage. Steps 6 and 7 need a machine for load tests.
