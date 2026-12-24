@@ -41,8 +41,11 @@ func (t *thing) FromMap(row map[string]any) error { t.ID, _ = row["id"].(string)
 // the databases themselves.
 func TestAReadThatFailsPartwayIsAnError(t *testing.T) {
 	ctx := context.Background()
-	db, reads := testutils.OpenBrokenReads(t, "file:"+filepath.Join(t.TempDir(), "broken.db"))
-	_, err := db.Exec(`CREATE TABLE things (id TEXT PRIMARY KEY); INSERT INTO things VALUES ('a'), ('b'), ('c')`)
+	reads := &testutils.SQLFaults{}
+	db, err := reads.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "broken.db"))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	_, err = db.Exec(`CREATE TABLE things (id TEXT PRIMARY KEY); INSERT INTO things VALUES ('a'), ('b'), ('c')`)
 	require.NoError(t, err)
 	gdb, err := gorm.Open(gormsqlite.New(gormsqlite.Config{Conn: db}), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, err)

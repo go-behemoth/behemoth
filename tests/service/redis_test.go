@@ -3,13 +3,11 @@ package service_test
 import (
 	"context"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
-	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -20,101 +18,6 @@ import (
 
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
-
-// proxy is a TCP proxy in front of a server, which a test uses to take the
-// server away and give it back at the same address.
-type proxy struct {
-	t       *testing.T
-	address string // where the proxy listens
-	target  string
-
-	mu       sync.Mutex
-	listener net.Listener
-	conns    []net.Conn
-	silent   bool // take connections and requests, and answer nothing
-}
-
-func newProxy(t *testing.T, target string) *proxy {
-	t.Helper()
-	p := &proxy{t: t, address: "127.0.0.1:0", target: target}
-	p.up()
-	t.Cleanup(p.refuse)
-	return p
-}
-
-// up forwards connections to the server, on the address of the first call.
-func (p *proxy) up() {
-	p.t.Helper()
-	p.listen(false)
-}
-
-// hang takes connections and requests, and answers nothing.
-func (p *proxy) hang() {
-	p.t.Helper()
-	p.listen(true)
-}
-
-// refuse closes every connection, and refuses new ones.
-func (p *proxy) refuse() {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.listener != nil {
-		_ = p.listener.Close()
-		p.listener = nil
-	}
-	for _, conn := range p.conns {
-		_ = conn.Close()
-	}
-	p.conns = nil
-}
-
-func (p *proxy) listen(silent bool) {
-	p.t.Helper()
-	p.refuse()
-	listener, err := net.Listen("tcp", p.address)
-	require.NoError(p.t, err)
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	p.listener, p.address, p.silent = listener, listener.Addr().String(), silent
-	go func() {
-		for {
-			conn, err := listener.Accept()
-			if err != nil {
-				return
-			}
-			p.forward(listener, conn)
-		}
-	}()
-}
-
-// forward copies between conn and a new connection to the server. listener
-// is the one that accepted conn: when it is closed by now, so is conn.
-func (p *proxy) forward(listener net.Listener, conn net.Conn) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.listener != listener {
-		_ = conn.Close()
-		return
-	}
-	p.conns = append(p.conns, conn)
-	if p.silent {
-		go func() { _, _ = io.Copy(io.Discard, conn) }()
-		return
-	}
-	server, err := net.Dial("tcp", p.target)
-	if err != nil {
-		_ = conn.Close()
-		return
-	}
-	p.conns = append(p.conns, server)
-	for _, pair := range [][2]net.Conn{{conn, server}, {server, conn}} {
-		go func() {
-			_, _ = io.Copy(pair[0], pair[1])
-			_ = conn.Close()
-			_ = server.Close()
-		}()
-	}
-}
 
 // replica is one process of the service, for requests to it.
 type replica struct {
@@ -183,7 +86,7 @@ func TestReplicasShareRedis(t *testing.T) {
 	t.Cleanup(stopRedis)
 	server, err := url.Parse(redisURL)
 	require.NoError(t, err)
-	redis := newProxy(t, server.Host)
+	redis := testutils.NewProxy(t, server.Host)
 
 	d := newDeployment(t, "postgres", dsn)
 	d.configure("{}", "{emailpassword: }",
@@ -195,7 +98,7 @@ func TestReplicasShareRedis(t *testing.T) {
 	d.writeSecrets()
 	writeURL := func(password string) {
 		t.Helper()
-		require.NoError(t, os.WriteFile(filepath.Join(d.dir, "redis-url"), []byte("redis://:"+password+"@"+redis.address+"/2\n"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(d.dir, "redis-url"), []byte("redis://:"+password+"@"+redis.Address()+"/2\n"), 0o600))
 	}
 
 	// The migration doesn't read the URL, whose file doesn't exist yet.
@@ -251,7 +154,7 @@ func TestReplicasShareRedis(t *testing.T) {
 
 	// Redis hangs. A request waits for its counter no longer than the rule's
 	// timeout, 500 ms, and a probe no longer than 800 ms.
-	redis.hang()
+	redis.Hang()
 	for _, r := range replicas {
 		start := time.Now()
 		assert.Equal(t, http.StatusServiceUnavailable, r.signIn().StatusCode)
@@ -260,7 +163,7 @@ func TestReplicasShareRedis(t *testing.T) {
 	}
 
 	// Redis refuses connections.
-	redis.refuse()
+	redis.Refuse()
 	for _, r := range replicas {
 		refused := r.signIn()
 		assert.Equal(t, http.StatusServiceUnavailable, refused.StatusCode)
@@ -285,7 +188,7 @@ func TestReplicasShareRedis(t *testing.T) {
 
 	// Redis is back, with what it held: the limit still counts the three
 	// sign-ins, and the sign-out can be finished.
-	redis.up()
+	redis.Restore()
 	for _, r := range replicas {
 		require.Eventually(t, func() bool { return r.ready() == http.StatusOK }, 15*time.Second, 100*time.Millisecond, r.log())
 		r.waitFor("ready again")
@@ -297,7 +200,7 @@ func TestReplicasShareRedis(t *testing.T) {
 	// A stop is clean with Redis, and without it.
 	require.NoError(t, a.cmd.Process.Signal(syscall.SIGTERM))
 	assert.Equal(t, 0, a.wait(), a.log())
-	redis.hang()
+	redis.Hang()
 	require.NoError(t, b.cmd.Process.Signal(syscall.SIGTERM))
 	assert.Equal(t, 0, b.wait(), b.log())
 	for _, r := range replicas {

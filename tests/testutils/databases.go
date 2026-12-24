@@ -3,7 +3,10 @@ package testutils
 import (
 	"context"
 	"database/sql"
+	"errors"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/go-behemoth/behemoth"
@@ -16,6 +19,7 @@ import (
 	pgAdapter "github.com/go-behemoth/behemoth/storage/adapters/postgres"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	sqlserverAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlserver"
+	"github.com/go-sql-driver/mysql"
 	"github.com/stretchr/testify/require"
 	"github.com/uptrace/bun"
 	"github.com/uptrace/bun/dialect/mssqldialect"
@@ -46,8 +50,13 @@ type Database struct {
 	Name string
 
 	start func(t testing.TB) (dsn string)
-	open  func(dsn string, resolver behemoth.SchemaResolver) (*OpenedDatabase, error)
+	open  func(dsn string, resolver behemoth.SchemaResolver, faults *SQLFaults) (*OpenedDatabase, error)
+	move  moveServer
 }
+
+// moveServer returns dsn with its server at the address that to returns for the
+// current one. It is nil for a database without a server.
+type moveServer func(dsn string, to func(address string) string) (string, error)
 
 // OpenedDatabase is a Database that Open opened.
 type OpenedDatabase struct {
@@ -75,7 +84,7 @@ func Databases() []Database {
 			bun:  func() bunschema.Dialect { return sqlitedialect.New() },
 		},
 		{
-			name: "postgres", driver: "postgres", start: inContainer("PostgreSQL", StartPostgres),
+			name: "postgres", driver: "postgres", start: inContainer("PostgreSQL", StartPostgres), move: moveInURL,
 			schemaDriver: func(db *sql.DB, r behemoth.SchemaResolver) migration.SchemaDriver {
 				return pgAdapter.NewPostgreSQLDriver(db, r)
 			},
@@ -86,7 +95,7 @@ func Databases() []Database {
 			bun:  func() bunschema.Dialect { return pgdialect.New() },
 		},
 		{
-			name: "mysql", driver: "mysql", start: inContainer("MySQL", StartMySQL),
+			name: "mysql", driver: "mysql", start: inContainer("MySQL", StartMySQL), move: moveInMySQLDSN,
 			schemaDriver: func(db *sql.DB, r behemoth.SchemaResolver) migration.SchemaDriver {
 				return mysqlAdapter.NewMySQLDriver(db, r)
 			},
@@ -97,7 +106,7 @@ func Databases() []Database {
 			bun:  func() bunschema.Dialect { return mysqldialect.New() },
 		},
 		{
-			name: "sqlserver", driver: "sqlserver", start: inContainer("SQL Server", StartMSSQL),
+			name: "sqlserver", driver: "sqlserver", start: inContainer("SQL Server", StartMSSQL), move: moveInURL,
 			schemaDriver: func(db *sql.DB, r behemoth.SchemaResolver) migration.SchemaDriver {
 				return sqlserverAdapter.NewSQLServerDriver(db, r)
 			},
@@ -127,7 +136,7 @@ func Databases() []Database {
 			return bunAdapter.NewBunAdapter(bun.NewDB(db, server.bun()), r), nil
 		}))
 	}
-	return append(all, Database{Name: "mongo", start: inContainer("MongoDB", StartMongo), open: openMongo})
+	return append(all, Database{Name: "mongo", start: inContainer("MongoDB", StartMongo), open: openMongo, move: moveInMongoURI})
 }
 
 // Start starts an empty database and returns its connection string. The
@@ -141,7 +150,32 @@ func (d Database) Start(t testing.TB) (dsn string) {
 // Open opens the database at dsn, which Start returned, in this process or in
 // another one. resolver gives the physical names of the tables and columns.
 func (d Database) Open(dsn string, resolver behemoth.SchemaResolver) (*OpenedDatabase, error) {
-	return d.open(dsn, resolver)
+	return d.open(dsn, resolver, nil)
+}
+
+// OpenWithFaults opens the database as Open does, with faults under the
+// adapter. MongoDB's driver has no place for them, and gets an error.
+func (d Database) OpenWithFaults(dsn string, resolver behemoth.SchemaResolver, faults *SQLFaults) (*OpenedDatabase, error) {
+	return d.open(dsn, resolver, faults)
+}
+
+// IsSQL reports whether the database is a SQL one, which OpenWithFaults opens.
+func (d Database) IsSQL() bool { return strings.Contains(d.Name, "/") }
+
+// BehindProxy starts a Proxy in front of the database at dsn, and returns the
+// connection string that leads through it. SQLite has no server: it gets dsn
+// back, and a nil Proxy.
+func (d Database) BehindProxy(t testing.TB, dsn string) (string, *Proxy, error) {
+	t.Helper()
+	if d.move == nil {
+		return dsn, nil, nil
+	}
+	var proxy *Proxy
+	moved, err := d.move(dsn, func(address string) string {
+		proxy = NewProxy(t, address)
+		return proxy.Address()
+	})
+	return moved, proxy, err
 }
 
 // Setup starts the database, creates tables in it, and returns the adapter.
@@ -152,6 +186,13 @@ func (d Database) Open(dsn string, resolver behemoth.SchemaResolver) (*OpenedDat
 // to open the connection string, which can be another process.
 func (d Database) Setup(t testing.TB, tables []schema.Table, resolver behemoth.SchemaResolver) behemoth.Database {
 	t.Helper()
+	return d.SetupWithFaults(t, tables, resolver, nil)
+}
+
+// SetupWithFaults does what Setup does, and opens the database with
+// OpenWithFaults for the adapter that it returns.
+func (d Database) SetupWithFaults(t testing.TB, tables []schema.Table, resolver behemoth.SchemaResolver, faults *SQLFaults) behemoth.Database {
+	t.Helper()
 	dsn := d.Start(t)
 	first, err := d.Open(dsn, resolver)
 	require.NoError(t, err)
@@ -159,7 +200,7 @@ func (d Database) Setup(t testing.TB, tables []schema.Table, resolver behemoth.S
 	require.NoError(t, first.Close())
 	require.NoError(t, err)
 
-	opened, err := d.Open(dsn, resolver)
+	opened, err := d.open(dsn, resolver, faults)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = opened.Close() })
 	return opened.Adapter
@@ -180,6 +221,7 @@ type sqlDatabase struct {
 	name         string
 	driver       string // the name of the database/sql driver
 	start        func(t testing.TB) (dsn string)
+	move         moveServer
 	schemaDriver func(*sql.DB, behemoth.SchemaResolver) migration.SchemaDriver
 	adapter      func(*sql.DB, behemoth.SchemaResolver) behemoth.Database
 	gorm         func(*sql.DB) gorm.Dialector
@@ -191,8 +233,13 @@ func (s sqlDatabase) with(adapter string, build func(*sql.DB, behemoth.SchemaRes
 	return Database{
 		Name:  adapter + "/" + s.name,
 		start: s.start,
-		open: func(dsn string, resolver behemoth.SchemaResolver) (*OpenedDatabase, error) {
-			db, err := sql.Open(s.driver, dsn)
+		move:  s.move,
+		open: func(dsn string, resolver behemoth.SchemaResolver, faults *SQLFaults) (*OpenedDatabase, error) {
+			open := sql.Open
+			if faults != nil {
+				open = faults.Open
+			}
+			db, err := open(s.driver, dsn)
 			if err != nil {
 				return nil, err
 			}
@@ -234,7 +281,40 @@ func inContainer(name string, start func(testing.TB, context.Context) (string, f
 	}
 }
 
-func openMongo(uri string, resolver behemoth.SchemaResolver) (*OpenedDatabase, error) {
+func moveInURL(dsn string, to func(address string) string) (string, error) {
+	u, err := url.Parse(dsn)
+	if err != nil {
+		return "", err
+	}
+	u.Host = to(u.Host)
+	return u.String(), nil
+}
+
+func moveInMySQLDSN(dsn string, to func(address string) string) (string, error) {
+	parsed, err := mysql.ParseDSN(dsn)
+	if err != nil {
+		return "", err
+	}
+	return strings.Replace(dsn, "("+parsed.Addr+")", "("+to(parsed.Addr)+")", 1), nil
+}
+
+// moveInMongoURI also makes the driver stay at the address. Without that, it
+// connects to the one that the replica set names.
+func moveInMongoURI(uri string, to func(address string) string) (string, error) {
+	u, err := url.Parse(uri)
+	if err != nil {
+		return "", err
+	}
+	query := u.Query()
+	query.Set("directConnection", "true")
+	u.Host, u.RawQuery = to(u.Host), query.Encode()
+	return u.String(), nil
+}
+
+func openMongo(uri string, resolver behemoth.SchemaResolver, faults *SQLFaults) (*OpenedDatabase, error) {
+	if faults != nil {
+		return nil, errors.New("SQLFaults can't wrap MongoDB")
+	}
 	parsed, err := connstring.ParseAndValidate(uri)
 	if err != nil {
 		return nil, err

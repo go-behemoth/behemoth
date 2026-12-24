@@ -22,7 +22,10 @@ import (
 func TestFlowsRefuseAListTheyCannotRead(t *testing.T) {
 	ctx := context.Background()
 	const email = "ada@example.com"
-	db, reads := testutils.OpenBrokenReads(t, "file:"+filepath.Join(t.TempDir(), "broken.db")+"?_foreign_keys=on&_busy_timeout=10000&_txlock=immediate")
+	reads := &testutils.SQLFaults{}
+	db, err := reads.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "broken.db")+"?_foreign_keys=on&_busy_timeout=10000&_txlock=immediate")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
 	app, err := bootTwoFactorOn(t, db, true, twofactor.Options{Issuer: "Example"}, func(cfg *engine.BootConfig) {
 		cfg.Session = core.SessionConfig{MaxConcurrent: 2}
 	})
