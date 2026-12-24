@@ -54,8 +54,11 @@ func (c *Client) SignUp(u *User) *Answer {
 		body["username"] = u.Username
 	}
 	a := c.post("/sign-up/email", body)
-	if a.Done() {
+	switch {
+	case a.Done():
 		u.created(a.userID())
+	case a.Unknown():
+		u.mayExist()
 	}
 	return a
 }
@@ -90,7 +93,7 @@ func (c *Client) mustWaitForSecondFactor(signedIn *Answer, pending bool) {
 	if !pending {
 		c.lab.Errorf("%s: the user has a second factor, and the sign-in was finished without it", signedIn)
 	}
-	if a := c.Session(); a.Code != "session_pending" {
+	if a := c.Session(); a.Code != "session_pending" && !a.Unknown() {
 		c.lab.Errorf("%s: with the token of a sign-in that waits for the second factor, want session_pending", a)
 	}
 }
@@ -101,7 +104,11 @@ func (c *Client) SignIn(u *User) *Answer { return c.SignInWith(u, u.Password) }
 // SignInWith signs u in with their email and another password.
 func (c *Client) SignInWith(u *User, password string) *Answer {
 	c.lab.Helper()
-	return c.signIn(u, func() *Answer { return c.post("/sign-in/email", fields{"email": u.Email, "password": password}) })
+	a := c.signIn(u, func() *Answer { return c.post("/sign-in/email", fields{"email": u.Email, "password": password}) })
+	if a.Done() && u.mayHave(password) {
+		u.setPassword(password) // the change without a clear answer was done
+	}
+	return a
 }
 
 // SignInByUsername signs u in with their username, as they typed it.
@@ -132,8 +139,11 @@ func (c *Client) MustBe(u *User) {
 func (c *Client) SignOut() *Answer {
 	token := c.token()
 	a := c.post("/sign-out", nil)
-	if a.Done() {
+	switch {
+	case a.Done():
 		c.lab.record.end(token, "a sign-out")
+	case a.Unknown():
+		c.lab.record.mayEnd(token)
 	}
 	return a
 }
@@ -174,11 +184,13 @@ func (c *Client) Introspect(other *Client) *Answer {
 func (c *Client) endsSessions(u *User, operation, keep string, send func() *Answer) *Answer {
 	tokens := c.lab.record.tokensOf(u)
 	a := send()
-	if a.Done() {
-		for _, token := range tokens {
-			if token != keep {
-				c.lab.record.end(token, operation)
-			}
+	for _, token := range tokens {
+		switch {
+		case token == keep:
+		case a.Done():
+			c.lab.record.end(token, operation)
+		case a.Unknown():
+			c.lab.record.mayEnd(token)
 		}
 	}
 	return a
@@ -197,6 +209,29 @@ func (c *Client) useLink(path, token string, more fields) *Answer {
 	return a
 }
 
+// setsPassword records what the answer means for the password of u, which the
+// request was to change.
+func (a *Answer) setsPassword(u *User, password string) *Answer {
+	switch {
+	case a.Done():
+		u.setPassword(password)
+	case a.Unknown():
+		u.maySetPassword(password)
+	}
+	return a
+}
+
+// setsEmail does the same for the address.
+func (a *Answer) setsEmail(u *User, email string) *Answer {
+	switch {
+	case a.Done():
+		u.Email = email
+	case a.Unknown():
+		u.mayChangeEmail()
+	}
+	return a
+}
+
 // RequestPasswordReset asks for a link that resets the password of u.
 func (c *Client) RequestPasswordReset(u *User) *Answer {
 	return c.post("/password-reset/request", fields{"email": u.Email})
@@ -207,10 +242,7 @@ func (c *Client) ResetPassword(u *User, link Message, password string) *Answer {
 	a := c.endsSessions(u, "a password reset", "", func() *Answer {
 		return c.useLink("/password-reset/confirm", link.Token, fields{"password": password})
 	})
-	if a.Done() {
-		u.setPassword(password)
-	}
-	return a
+	return a.setsPassword(u, password)
 }
 
 // RequestMagicLink asks for a link that signs u in.
@@ -241,11 +273,7 @@ func (c *Client) RequestEmailChange(email string) *Answer {
 
 // ConfirmEmailChange moves u to the address that the message went to.
 func (c *Client) ConfirmEmailChange(u *User, link Message) *Answer {
-	a := c.useLink("/email/change/confirm", link.Token, nil)
-	if a.Done() {
-		u.Email = link.To
-	}
-	return a
+	return c.useLink("/email/change/confirm", link.Token, nil).setsEmail(u, link.To)
 }
 
 // RevertEmailChange puts back the address that the notice went to.
@@ -253,10 +281,7 @@ func (c *Client) RevertEmailChange(u *User, notice Message) *Answer {
 	a := c.endsSessions(u, "a reverted email change", "", func() *Answer {
 		return c.useLink("/email/change/revert", notice.Token, nil)
 	})
-	if a.Done() {
-		u.Email = notice.To
-	}
-	return a
+	return a.setsEmail(u, notice.To)
 }
 
 // SendPhoneCode asks for a code to a number: one that adds the number to the
@@ -300,10 +325,7 @@ func (c *Client) ResetPasswordByPhone(u *User, code Message, password string) *A
 	a := c.endsSessions(u, "a password reset by phone", "", func() *Answer {
 		return c.post("/phone-number/reset-password", fields{"phone_number": code.To, "code": code.Code, "password": password})
 	})
-	if a.Done() {
-		u.setPassword(password)
-	}
-	return a
+	return a.setsPassword(u, password)
 }
 
 // TwoFactor reads the signed-in user's methods.
@@ -344,8 +366,8 @@ func (c *Client) ConfirmTwoFactor(u *User, method, code string) *Answer {
 // DisableTwoFactor turns a method off.
 func (c *Client) DisableTwoFactor(u *User, method string) *Answer {
 	a := c.post("/two-factor/disable", fields{"method": method})
-	if a.Done() {
-		u.setFactor(method, false)
+	if !a.Refused() {
+		u.setFactor(method, false) // without a clear answer, it is not on for sure
 	}
 	return a
 }
@@ -386,9 +408,12 @@ func (c *Client) SendTwoFactorCode(method string) *Answer {
 func (c *Client) FinishSignIn(method, code string) *Answer {
 	waiting := c.token()
 	a := c.post("/two-factor/verify", fields{"method": method, "code": code})
-	if a.Done() {
+	switch {
+	case a.Done():
 		c.lab.record.end(waiting, "the second factor")
 		c.lab.record.began(a.token, c.user, false)
+	case a.Unknown():
+		c.lab.record.mayEnd(waiting)
 	}
 	return a
 }

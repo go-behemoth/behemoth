@@ -134,6 +134,17 @@ func (a *Answer) MustBeRefused(code string) *Answer {
 	return a
 }
 
+// MustFail ends the test unless Behemoth answered that it can't do now what it
+// was asked, with a 500 or a 503. During an outage, a refusal would tell the
+// user that they made a mistake.
+func (a *Answer) MustFail() *Answer {
+	a.client.lab.Helper()
+	if a.Status != http.StatusInternalServerError && a.Status != http.StatusServiceUnavailable {
+		a.client.lab.Fatalf("%s, want a 500 or a 503", a)
+	}
+	return a
+}
+
 // Text returns a text field of the answer's body, or an empty text.
 func (a *Answer) Text(field string) string {
 	text, _ := a.Body[field].(string)
@@ -162,11 +173,10 @@ func (c *Client) post(path string, body fields) *Answer {
 
 func (c *Client) send(method, path string, body fields) *Answer {
 	a := &Answer{client: c, request: method + " " + path}
+	start := time.Now()
 	defer func() {
-		if a.Unknown() {
-			c.lab.record.mu.Lock()
-			c.lab.record.unknown = append(c.lab.record.unknown, a.String())
-			c.lab.record.mu.Unlock()
+		if a.Unknown() && !c.lab.excused(start, time.Now()) {
+			c.lab.Errorf("nothing was wrong, and a request had no clear answer: %s", a)
 		}
 	}()
 	c.lab.record.keep(body)

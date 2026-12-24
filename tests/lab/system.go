@@ -10,6 +10,7 @@ import (
 
 	goredis "github.com/redis/go-redis/v9"
 
+	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
@@ -29,6 +30,7 @@ import (
 	"github.com/go-behemoth/behemoth/schema"
 	redisadapter "github.com/go-behemoth/behemoth/storage/adapters/redis"
 	"github.com/go-behemoth/behemoth/telemetry"
+	"github.com/go-behemoth/behemoth/tests/testutils"
 )
 
 // The addresses that Behemoth is configured with. None of them exists: the
@@ -143,7 +145,8 @@ type systemConfig struct {
 type system struct {
 	instance *engine.Instance
 	plugins  plugins
-	server   server // serves Behemoth's routes
+	faults   *testutils.SQLFaults // under the storage adapter, or nil for MongoDB
+	server   server               // serves Behemoth's routes
 	closers  []func() error
 }
 
@@ -175,7 +178,14 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 	if err != nil {
 		return nil, err
 	}
-	opened, err := database.Open(cfg.DSN, app.Resolver)
+	open := database.Open
+	if database.IsSQL() {
+		s.faults = &testutils.SQLFaults{}
+		open = func(dsn string, resolver behemoth.SchemaResolver) (*testutils.OpenedDatabase, error) {
+			return database.OpenWithFaults(dsn, resolver, s.faults)
+		}
+	}
+	opened, err := open(cfg.DSN, app.Resolver)
 	if err != nil {
 		return nil, err
 	}
@@ -247,8 +257,10 @@ func (s *system) closeStorages() error {
 }
 
 // The operations of the control listener. They have no route in Behemoth,
-// because an application calls them from its own code.
+// because an application calls them from its own code. The first is the lab's
+// own.
 const (
+	controlFault          = "/fault"            // sets a fault in the database's driver
 	controlReady          = "/ready"            // Instance.Ready
 	controlDeleteUser     = "/delete-user"      // Store.DeleteUser
 	controlAccessToken    = "/access-token"     // oauth.Plugin.AccessToken
@@ -259,6 +271,7 @@ const (
 type controlRequest struct {
 	UserID   string `json:"user_id,omitempty"`
 	Provider string `json:"provider,omitempty"`
+	Fault    *fault `json:"fault,omitempty"`
 }
 
 // controlAnswer is the body of its answer. Error is empty when the operation
@@ -293,6 +306,10 @@ func (s *system) control() http.Handler {
 	// does what the user could do themselves.
 	system := identity.System("lab")
 
+	handle(controlFault, func(_ context.Context, in controlRequest) (controlAnswer, error) {
+		in.Fault.set(s.faults)
+		return controlAnswer{}, nil
+	})
 	handle(controlReady, func(ctx context.Context, _ controlRequest) (controlAnswer, error) {
 		return controlAnswer{}, s.instance.Ready(ctx)
 	})

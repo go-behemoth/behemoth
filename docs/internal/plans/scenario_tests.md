@@ -2,7 +2,7 @@
 
 This document proposes `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
 
-**Status:** in progress, as of 2026-12-24. Steps 1 to 3 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
+**Status:** in progress, as of 2026-12-24. Steps 1 to 4 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
 
 The documents it builds on are:
 
@@ -34,7 +34,7 @@ Most of the parts exist, and before step 1 each was private to one test:
 | Part | Where it is |
 | --- | --- |
 | The 13 combinations of adapter and database, by name | `testutils.Databases`, since step 1 |
-| A TCP proxy that forwards, hangs, or refuses | `tests/service/redis_test.go` |
+| A TCP proxy that forwards, hangs, or refuses | `testutils.Proxy`, since step 4 |
 | A program run as a process of the test binary, with its log read | `tests/service/migrate_test.go`, `serve_test.go` |
 | A receiver of posted mail | `tests/service/serve_test.go` |
 | A fake OAuth provider | `tests/plugins/oauth_providers_test.go` |
@@ -56,7 +56,7 @@ Most of the parts exist, and before step 1 each was private to one test:
 
 ## A scenario
 
-This is a sketch. `lab.Run` and `lab.Client` are built, and [`../testing/testing.md`](../testing/testing.md#scenario-tests) shows a scenario that runs today. Steps 4 and 5 settle the names for faults and load.
+This is a sketch. The faults are built, and [`../testing/testing.md`](../testing/testing.md#scenario-tests) shows scenarios that run today. Step 5 settles the names for load.
 
 ```go
 func TestSlowDatabase(t *testing.T) {
@@ -64,8 +64,8 @@ func TestSlowDatabase(t *testing.T) {
 		users := l.SignUpMany(50)
 
 		load := l.Load(100, 30*time.Second, func(c *lab.Client) { c.SignIn(users.Any()) })
-		l.After(10*time.Second, func() { l.Database.Delay(2 * time.Second) })
-		l.After(20*time.Second, l.Database.Restore)
+		l.After(10*time.Second, func() { l.Database().Delay(2 * time.Second) })
+		l.After(20*time.Second, l.Restore)
 		load.Wait()
 	})
 }
@@ -75,7 +75,7 @@ func TestSlowDatabase(t *testing.T) {
 
 Three rules keep a scenario independent of its components:
 
-- It names the role of a component, such as `l.Database`, and leaves the product to the flags.
+- It names the role of a component, such as `l.Database()`, and leaves the product to the flags.
 - It reaches Behemoth through HTTP, with `lab.Client`. An operation without a route, such as `Instance.RetireVersion` or the OAuth plugin's `AccessToken`, goes through a method of the lab (see [Where a replica runs](#where-a-replica-runs)).
 - It states what it needs, such as two replicas or a Redis. The lab adds what is missing, and skips the scenario with the reason when a flag rules it out.
 
@@ -110,7 +110,7 @@ A new database, router, storage, or gateway is one entry in a table of the lab. 
 
 | Area | What a run can swap | What a scenario can make fail |
 | --- | --- | --- |
-| Database | the 13 combinations, and the release | slow, hanging, refused, cut off, an error partway through a read, a commit whose reply is lost |
+| Database | the 13 combinations, and the release | slow, hanging, refused, cut off, an error partway through a read, a commit that fails or whose reply is lost |
 | Redis | present or not, and the release | slow, hanging, refused, cut off, restarted empty |
 | Mail and SMS | nothing: a fake receiver | slow, never answering, answering with an error |
 | OAuth provider | nothing: a fake provider | down, slow, changed signing keys, wrong answers |
@@ -131,7 +131,7 @@ The lab injects failures in three ways:
 | Method | Faults | Where it works |
 | --- | --- | --- |
 | A TCP proxy between a replica and its database or Redis | slow, hanging, refused, cut off | every database but SQLite, and Redis |
-| A wrapper around the `database/sql` driver, inside the replica | an error partway through a read, a commit whose reply is lost, and on SQLite also slow, hanging, and refused | the 12 SQL combinations |
+| A wrapper around the `database/sql` driver, inside the replica | an error partway through a read, a commit that fails or whose reply is lost, and on SQLite also slow, hanging, and refused | the 12 SQL combinations |
 | Fake servers in the test process | the faults of mail, SMS, the OAuth provider, and webhooks | everywhere |
 
 The wrapper sits below the adapters, since the SQL, GORM, and Bun adapters all run on a `*sql.DB`. A wrapper around `behemoth.Database`, as in `faults_test.go`, is too high: it replaces the adapter's answer, so it can't show a mistake in the adapter.
@@ -155,11 +155,15 @@ An experiment on 2026-12-24 showed that the proxy alone is not enough. It cut th
 - No driver returned a short list without an error. H5 comes from adapters that didn't check for that error.
 - On SQL Server, a cut never ends a short list partway, because the driver reads a whole packet before it returns the first row. A user's list of second factors is short, so a proxy would not find H5 there. The driver wrapper returns the error after a set number of rows, on every SQL database.
 
-`testutils.OpenBrokenReads` does this for SQLite. The lab's wrapper takes any driver. It has to pass on the optional interfaces of the connection it wraps, such as `driver.QueryerContext`, `driver.ExecerContext`, `driver.NamedValueChecker`, and `driver.SessionResetter`. Without them, `database/sql` takes another path through the driver than it does in production. The store contract runs once through the wrapper with no fault set, to check that it changes nothing.
+The wrapper is `testutils.SQLFaults`. It passes on the optional interfaces of the connection it wraps, such as `driver.QueryerContext` and `driver.NamedValueChecker`. Without them, `database/sql` takes another path through the driver than it does in production. From Go 1.27 on, that includes `driver.RowsColumnScanner`, which the MySQL driver has. A driver that lacks an interface all four drivers have today is refused with an error.
+
+On 2026-12-24, the store contract passed through the wrapper, with no fault set, on all 12 SQL combinations with Go 1.26, and on MySQL with Go 1.27. The contract keeps running through it on SQLite.
 
 ### MongoDB
 
 The replica set tells the driver its own address, and the driver then connects there and not through the proxy. In the same experiment, a delay of 200 ms per reply had no effect on a transaction (1.7 ms) until the connection string had `directConnection=true` (414 ms). Transactions work with that option.
+
+While no server can be reached, the driver waits 30 seconds for one, and every request waits with it. The lab sets `serverSelectionTimeoutMS=2000`.
 
 The driver wrapper doesn't cover MongoDB. A read that fails partway there needs a list longer than the first batch and a cut in a later one, or the server's `failCommand`. Deferred until a scenario needs it.
 
@@ -262,8 +266,8 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | A one-time code or link works once | At most one done answer for each code and link |
 | A done change is there | Users whose sign-up was done can sign in, and only with their newest password |
 | The event of a created or deleted user is sent | The receiver of the webhooks plugin gets `data.user.created` or `data.user.deleted` for the user, at least once |
-| An outage is not reported as the user's mistake | No 4xx for a request that was right when it was sent, except after an unknown answer to the same step |
-| The system recovers | Within a set time, `Instance.Ready` and a sign-up on every replica |
+| An outage is not reported as the user's mistake | No 4xx for a request that was right when it was sent, except after an unknown answer to the same step. The scenarios check this one, because the lab can't tell which requests are right |
+| The system recovers | Within 10 seconds of the last fault, `Instance.Ready` and a sign-up on every replica |
 | A replica stops cleanly | Exit code 0 after `SIGTERM` within its limit, and no panic and no race in its log |
 | Secrets stay out of the logs and the webhooks | No password, token, or code of the record appears in a replica's log, or in a request of the webhooks plugin |
 
@@ -271,7 +275,7 @@ A scenario can add checks of its own.
 
 ### Known issues
 
-Some scenarios fail because of an open entry in `docs/ongoing.md`. Such a scenario names it, as in `l.KnownIssue("M33")`. It still runs, and the lab reports its failure as a skip with the entry's number. Whoever fixes the entry removes the call. The existing test of M35 starts with `t.Skip("M35")` and doesn't run, so it can't show that the entry is fixed.
+Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that fails then runs with `l.KnownIssue("M33", name, part)`. It still runs, and the lab reports its failure as a skip with the entry's number. Whoever fixes the entry changes the call to `l.Part`. The existing test of M35 starts with `t.Skip("M35")` and doesn't run, so it can't show that the entry is fixed.
 
 ## Gateways
 
@@ -449,7 +453,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 1 | The combinations of adapter and database move from `contractBackends` to `testutils.Databases`, each split into starting the server and opening it by its connection string, so that another process can open it. `CreateTables` creates the tables on every database, and `MigrateApp`, its form for SQLite, takes a `testing.TB`. The store contract uses them. | Done |
 | 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, webhooks, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Done |
 | 3 | `lab.Bubble`, and scenarios 2 and 3. | Done |
-| 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Not started |
+| 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Done |
 | 5 | Several replicas and `l.Load`. Scenarios 8 to 11. | Not started |
 | 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Not started |
 | 7 | The faults of the fake services, and the gateways. Scenarios 13 to 16, and those of the webhooks plugin. | Not started |
@@ -464,8 +468,6 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 
 ## Open questions
 
-- How long may recovery take? The invariant needs a limit. 10 seconds is a guess, and step 4 measures it.
-- Does the driver wrapper hide something? An adapter or an ORM may look for the driver's own type. Step 4 starts by running the store contract through the wrapper on all 12 combinations. If one fails, that combination gets the proxy's faults only.
 - Does the PROXY protocol work through both gateways? It has not been tried, and step 7 starts with it.
 
 ## Related entries
@@ -473,5 +475,6 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 These entries in `docs/ongoing.md` affect the plan:
 
 - H5, M33, M34, M35, M45, and M54 each have a scenario in [The first scenarios](#the-first-scenarios).
+- M64, "A Redis that stops answering holds every signed-in request": found in step 4.
 - M31, "MongoDB 8 and SQL Server 2025 run nowhere": the nightly run has the same limit.
 - L103, "CI turns Ryuk off until testcontainers handles one that is being removed": the nightly workflow needs the same variable.

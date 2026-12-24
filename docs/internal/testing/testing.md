@@ -13,7 +13,8 @@ The code lives in:
 - `tests/testutils/databases.go`: `Databases`, the 13 combinations of storage adapter and database by name, such as `bun/sqlserver`
 - `tests/testutils/pull.go`: `PulledImage`, which pulls the image of a container before a test starts it
 - `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
-- `tests/testutils/broken_reads.go`: `OpenBrokenReads`, a SQLite database whose reads can fail partway, after the query has succeeded
+- `tests/testutils/sql_faults.go`: `SQLFaults`, a wrapper around a SQL driver that makes the database fail on request, such as in the middle of a read
+- `tests/testutils/proxy.go`: `Proxy`, a TCP proxy that makes a server slow, silent, or unreachable
 - `internal/routertest`: the contract suite of the router adapters
 - `tests/lab`: the scenario tests, which run Behemoth as a system with chosen components
 - `crypto/library_contract_test.go`, `storage/adapters/redis/library_contract_test.go`, `service/library_contract_test.go`: the contract tests of golang-jwt, go-redis, and the YAML library
@@ -151,7 +152,8 @@ A scenario in `tests/lab` is written once and runs on any combination of storage
 
 ```sh
 cd tests
-go test ./lab                                                      # SQLite, net/http, no Redis: needs no Docker
+go test -short ./lab                                               # SQLite and net/http: needs no Docker
+go test ./lab                                                      # also starts a Redis for the test that needs one
 go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis
 go test ./lab -run Flows -db all -timeout 30m                      # one database after the other
 ```
@@ -184,6 +186,40 @@ func TestPasswordReset(t *testing.T) {
 
 The rate limits have their defaults, so a scenario that repeats one action for one user can run into them.
 
+### Make a storage fail
+
+```go
+func TestSignOutDuringAnOutage(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		c, _ := l.SignedIn()
+		l.Database().Refuse()
+		c.SignOut().MustFail()
+		l.Restore()
+		c.SignOut().MustBeDone()
+	})
+}
+```
+
+| Method of `l.Database()` | What happens | Where it works |
+| --- | --- | --- |
+| `Delay(d)` | each reply waits for `d` | everywhere |
+| `Hang()` | nothing is answered, and the work goes on after `Restore` | everywhere |
+| `Refuse()` | connections close, and new ones are refused | everywhere |
+| `Cut(n)` | one connection ends after `n` more bytes of replies | every database but SQLite |
+| `Break(table, after)` | a query that names the table fails after so many rows | every SQL database |
+| `LoseCommit(after)` | the database does a commit, and Behemoth gets an error | every SQL database |
+| `FailCommit(after)` | the same error, and the database rolls back | every SQL database |
+
+- `l.Redis()` has `Delay`, `Hang`, and `Refuse`. Pass `lab.NeedsRedis` after the scenario, and it runs with a Redis whatever `-kv` says.
+- A method replaces the fault that the same storage had before. `l.Restore` ends all of them, and waits until each replica is ready and signs a user up. The test fails when that takes more than 10 seconds.
+- A scenario is skipped on a database that doesn't have the fault it asks for.
+- `MustFail` expects a `500` or a `503`. A `4xx` would tell users that an outage is their mistake.
+- `requests` in `faults_test.go` prepares one request of each kind. Add a new flow there, and every outage covers it.
+
+A request that fails during a fault may have been done. The lab then accepts either result: a user who exists or not, or one of two passwords, but never both.
+
+A part that fails because of an entry in `docs/ongoing.md` runs with `l.KnownIssue("M45", name, part)`. Its failure becomes a skip that names the entry. When you fix the entry, change the call to `l.Part(name, part)`.
+
 ### Let days pass
 
 `lab.Bubble` runs a scenario on Go's fake clock (`testing/synctest`). `l.Pass` lets hours or weeks go by at once:
@@ -206,6 +242,7 @@ The clock covers one process, so Behemoth runs in the test's process and gets it
 - It skips Redis, which has a clock of its own.
 - The webhooks plugin sends no events. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
 - There is no `l.Part`. Go doesn't allow subtests on the fake clock.
+- The storages can't fail.
 
 `time_test.go` has the scenarios of this kind. `TestLifetimes` uses everything that expires a second before its end and a second after. When you add something that expires, add a case for it there.
 
@@ -219,8 +256,8 @@ The lab compares the system with what the clients were told:
 - A session that ended or expired is refused, and every other one still works.
 - A link that was used doesn't work again.
 - Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
-- No request ended without a clear answer, and no replica logged an error. Both hold until the lab can inject faults.
-- The receiver of webhooks got an event for each user who was created or deleted.
+- No request ended without a clear answer, and no replica logged an error, except while something was broken.
+- The receiver of webhooks got an event for each user who was created or deleted. After a fault, this can take a minute longer: that is how long a sender keeps an event that it claimed.
 - The fake services refused no request. They check signatures, client secrets, and PKCE verifiers.
 - The replica stopped with exit code 0, and wrote no panic and no race report.
 - No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got.

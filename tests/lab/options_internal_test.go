@@ -22,6 +22,17 @@ func choose(t *testing.T, args ...string) ([]string, error) {
 	return names, err
 }
 
+// A scenario that needs a Redis runs once per database and router, with one.
+func TestNeedsRedis(t *testing.T) {
+	database, _ := databaseNamed("sql/sqlite")
+	gin, _ := routerNamed("gin")
+	both := []combination{{database, gin, kvNone}, {database, gin, kvRedis}}
+	assert.Equal(t, both, meeting(nil, both))
+	met := meeting([]Need{NeedsRedis}, both)
+	require.Len(t, met, 1)
+	assert.Equal(t, "sql/sqlite,gin,redis", met[0].name())
+}
+
 func TestOptions(t *testing.T) {
 	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV"} {
 		t.Setenv(name, "") // a run may have them set

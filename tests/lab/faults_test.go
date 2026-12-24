@@ -1,0 +1,239 @@
+package lab_test
+
+import (
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/go-behemoth/behemoth/tests/lab"
+)
+
+// request is something that a user does, which is right and has not been done
+// yet. do can run again.
+type request struct {
+	name string
+	do   func() *lab.Answer
+}
+
+// requests prepares one request of each kind, each for a user of its own.
+func requests(l *lab.Lab) []request {
+	l.Helper()
+	in, _ := l.SignedIn()
+	out, _ := l.SignedIn()
+	fresh, returning := l.NewUser(), l.SignUp()
+
+	magic := l.SignUp()
+	l.Client().RequestMagicLink(magic).MustBeDone()
+	magicLink := l.Client().Mail(magic, lab.MailMagicLink)
+
+	verified := l.SignUp() // which sends the link
+	verification := l.Client().Mail(verified, lab.MailVerification)
+
+	forgetful := l.SignUp()
+	l.Client().SignIn(forgetful).MustBeDone()
+	l.Client().RequestPasswordReset(forgetful).MustBeDone()
+	resetLink := l.Client().Mail(forgetful, lab.MailPasswordReset)
+	password := lab.NewPassword()
+
+	calling, caller := l.SignedIn()
+	phone := l.NewPhone()
+	calling.SendPhoneCode(phone).MustBeDone()
+	phoneCode := calling.MessageTo(phone, lab.SMSVerification)
+
+	careful, second := withTwoFactors(l)
+	careful.SignIn(second).MustBeDone()
+	careful.SendTwoFactorCode(lab.EmailCode).MustBeDone()
+	factorCode := careful.Mail(second, lab.MailTwoFactorCode)
+
+	acme, member := l.Client(), l.NewUser()
+	member.Password = ""
+	callback := acme.Approve(lab.Acme, acme.BeginOAuth(lab.Acme).MustBeDone(), lab.Identity{Subject: member.Email, Email: member.Email})
+
+	return []request{
+		{"read the session", in.Session},
+		{"get a JWT", in.SessionToken},
+		{"sign up", func() *lab.Answer { return l.Client().SignUp(fresh) }},
+		{"sign in", func() *lab.Answer { return l.Client().SignIn(returning) }},
+		{"follow a magic link", func() *lab.Answer { return l.Client().FollowMagicLink(magic, magicLink) }},
+		{"verify an address", func() *lab.Answer { return l.Client().VerifyEmail(verification) }},
+		{"reset a password", func() *lab.Answer { return l.Client().ResetPassword(forgetful, resetLink, password) }},
+		{"confirm a number", func() *lab.Answer { return calling.ConfirmPhone(caller, phoneCode) }},
+		{"pass the second factor", func() *lab.Answer { return careful.FinishSignIn(lab.EmailCode, factorCode.Code) }},
+		{"sign in with OAuth", func() *lab.Answer { return acme.CompleteOAuth(member, lab.Acme, callback) }},
+		{"sign out", out.SignOut},
+	}
+}
+
+// withTwoFactors returns a new user with an authenticator app and codes by mail,
+// and a client without a session.
+func withTwoFactors(l *lab.Lab) (*lab.Client, *lab.User) {
+	l.Helper()
+	c, u := l.SignedIn()
+	c.EnrollTwoFactor(u, lab.TOTP, "").MustBeDone()
+	c.ConfirmTwoFactor(u, lab.TOTP, u.TOTPCode()).MustBeDone()
+	c.EnrollTwoFactor(u, lab.EmailCode, "").MustBeDone()
+	c.ConfirmTwoFactor(u, lab.EmailCode, c.Mail(u, lab.MailTwoFactorSetup).Code).MustBeDone()
+	return l.Client(), u
+}
+
+// interrupted runs every request at once while something is broken, ends the
+// fault after a second, and runs those that failed again. An outage must not
+// look like a mistake of the user, nor use up their link or code.
+func interrupted(l *lab.Lab, all []request, breakIt func()) {
+	l.Helper()
+	breakIt()
+	answers := make([]*lab.Answer, len(all))
+	var wg sync.WaitGroup
+	start := time.Now()
+	for i, r := range all {
+		wg.Go(func() {
+			answers[i] = r.do()
+			l.Logf("%6s %s: %v", time.Since(start).Round(time.Millisecond), r.name, answers[i])
+		})
+	}
+	time.Sleep(time.Second)
+	l.Restore()
+	wg.Wait()
+	for i, r := range all {
+		if answers[i].Refused() {
+			l.Errorf("%s, during the fault: %v", r.name, answers[i])
+		}
+		if answers[i].Done() {
+			continue
+		}
+		if a := r.do(); !a.Done() {
+			l.Errorf("%s, after the fault: %v", r.name, a)
+		}
+	}
+}
+
+// TestDatabaseOutage takes the database away for a second, in four ways.
+func TestDatabaseOutage(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		l.Part("slow", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Database().Delay(200 * time.Millisecond) })
+		})
+		// A rate-limit count waits for 500 milliseconds by default.
+		l.Part("too slow for the rate limits", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Database().Delay(700 * time.Millisecond) })
+		})
+		l.Part("frozen", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Database().Hang() })
+		})
+		l.Part("gone", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Database().Refuse() })
+		})
+	})
+}
+
+// TestRedisOutage does the same to Redis, and takes it away in the middle of a
+// password reset.
+func TestRedisOutage(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		l.Part("slow", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Redis().Delay(200 * time.Millisecond) })
+		})
+		l.Part("too slow for the rate limits", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Redis().Delay(700 * time.Millisecond) })
+		})
+		l.Part("frozen", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Redis().Hang() })
+		})
+		l.Part("gone", func(l *lab.Lab) {
+			interrupted(l, requests(l), func() { l.Redis().Refuse() })
+		})
+		l.Part("gone during a password reset", func(l *lab.Lab) {
+			_, u := l.SignedIn()
+			c := l.Client()
+			c.RequestPasswordReset(u).MustBeDone()
+			link, password := c.Mail(u, lab.MailPasswordReset), lab.NewPassword()
+			// The slow database makes the reset take more than a second. After
+			// half of one, the rate limits have been counted, and the user's
+			// sessions have not been ended.
+			l.Database().Delay(100 * time.Millisecond)
+			answer := make(chan *lab.Answer)
+			go func() { answer <- c.ResetPassword(u, link, password) }()
+			time.Sleep(500 * time.Millisecond)
+			l.Redis().Refuse()
+			(<-answer).MustFail()
+			l.Restore()
+			l.KnownIssue("M45", "the reset runs again", func(l *lab.Lab) {
+				l.Client().ResetPassword(u, link, password).MustBeDone()
+			})
+		})
+	}, lab.NeedsRedis)
+}
+
+// oneByOne breaks something before each request, and runs a request that failed
+// again after the fault. The second try may find that the first one was done.
+func oneByOne(l *lab.Lab, all []request, breakIt func()) {
+	l.Helper()
+	var failed []request
+	for _, r := range all {
+		breakIt()
+		switch a := r.do(); {
+		case a.Refused():
+			l.Errorf("%s, during the fault: %v", r.name, a)
+		case a.Unknown():
+			l.Logf("%s: %v", r.name, a)
+			failed = append(failed, r)
+		}
+	}
+	l.Restore()
+	for _, r := range failed {
+		r.do()
+	}
+}
+
+// TestCutConnections ends the connection to the database at many points of its
+// replies. The checks at the end of the run find a change that was half done.
+func TestCutConnections(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		for n := 0; n < 2000; n += 230 {
+			oneByOne(l, requests(l), func() { l.Database().Cut(n) })
+		}
+	})
+}
+
+// TestLostCommits ends the connection at the first commit of each request, then
+// at the second, and so on. The replica gets the same error whether the database
+// did the commit or not.
+func TestLostCommits(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		for after := range 4 {
+			oneByOne(l, requests(l), func() { l.Database().LoseCommit(after) })
+			oneByOne(l, requests(l), func() { l.Database().FailCommit(after) })
+		}
+	})
+}
+
+// TestBrokenReads makes the reads of each table end early, after none, one, or
+// two of their rows. A list without its last rows is dangerous for a user with
+// two second factors, and for one whose sessions are all to be ended: the lab
+// checks both.
+func TestBrokenReads(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		for _, table := range l.Tables() {
+			_, careful := withTwoFactors(l)
+			for after := range 3 {
+				forgetful := l.SignUp()
+				for range 3 {
+					l.Client().SignIn(forgetful).MustBeDone()
+				}
+				l.Client().RequestPasswordReset(forgetful).MustBeDone()
+				link := l.Client().Mail(forgetful, lab.MailPasswordReset)
+
+				l.Database().Break(table, after)
+				for _, a := range []*lab.Answer{
+					l.Client().SignIn(careful),
+					l.Client().ResetPassword(forgetful, link, lab.NewPassword()),
+				} {
+					if a.Refused() {
+						l.Errorf("reads of %s end after %d rows: %v", table, after, a)
+					}
+				}
+				l.Restore()
+			}
+		}
+	})
+}
