@@ -6,6 +6,7 @@ import (
 	"maps"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -187,4 +188,83 @@ func TestDeleteOlderReadsInBatches(t *testing.T) {
 	_, ok := db.row(young)
 	assert.True(t, ok)
 	assert.Equal(t, 3, reads)
+}
+
+// The clean-up waits after each delete for as long as the delete took, also
+// from one batch to the next.
+func TestDeleteOlderPauses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db := &memoryOutbox{rows: map[string]outboxRow{}}
+		durations := []time.Duration{time.Millisecond, 0, 40 * time.Millisecond, 3 * time.Second, 7 * time.Microsecond}
+		deletes := 0
+		var ended time.Time
+		var took, busy time.Duration
+		db.fail = func(_ context.Context, statement string) error {
+			if statement != "delete" {
+				return nil
+			}
+			if deletes > 0 {
+				assert.Equal(t, took, time.Since(ended), "before delete %d", deletes+1)
+			}
+			took = durations[deletes%len(durations)]
+			time.Sleep(took)
+			deletes, busy, ended = deletes+1, busy+took, time.Now()
+			return nil
+		}
+		cutoff := time.Now()
+		for range deleteBatch + 7 {
+			db.add("crm", 0, func(r *outboxRow) { r.CreatedAt = cutoff.Add(-time.Second) })
+		}
+		require.NoError(t, (&outboxRow{}).DeleteOlder(t.Context(), db, cutoff))
+		assert.Equal(t, deleteBatch+7, deletes)
+		assert.Zero(t, db.len())
+		assert.Equal(t, 2*busy, time.Since(cutoff))
+	})
+}
+
+// When a deadlock makes a delete run again, the wait is as long as all its
+// tries together.
+func TestDeleteOlderPausesAfterADeadlock(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, began := &memoryOutbox{rows: map[string]outboxRow{}}, time.Now()
+		var deletes []time.Duration
+		db.fail = func(_ context.Context, statement string) error {
+			if statement != "delete" {
+				return nil
+			}
+			deletes = append(deletes, time.Since(began))
+			time.Sleep(time.Second)
+			if len(deletes) < 3 {
+				return errs.NewDeadlock("test", errors.New("deadlock found"))
+			}
+			return nil
+		}
+		for range 2 {
+			db.add("crm", 0, func(r *outboxRow) { r.CreatedAt = began.Add(-time.Second) })
+		}
+		require.NoError(t, (&outboxRow{}).DeleteOlder(t.Context(), db, began))
+		assert.Equal(t, []time.Duration{0, time.Second, 2 * time.Second, 6 * time.Second}, deletes, "three tries, and a wait of three seconds")
+	})
+}
+
+// When the context ends during a wait, DeleteOlder returns at once and deletes
+// no other row.
+func TestDeleteOlderStopsInAPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		db, began := &memoryOutbox{rows: map[string]outboxRow{}}, time.Now()
+		db.fail = func(_ context.Context, statement string) error {
+			if statement == "delete" {
+				time.Sleep(time.Minute)
+			}
+			return nil
+		}
+		for range 3 {
+			db.add("crm", 0, func(r *outboxRow) { r.CreatedAt = began.Add(-time.Second) })
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 90*time.Second)
+		defer cancel()
+		assert.ErrorIs(t, (&outboxRow{}).DeleteOlder(ctx, db, began), context.DeadlineExceeded)
+		assert.Equal(t, 90*time.Second, time.Since(began), "30 seconds into the wait")
+		assert.Equal(t, 2, db.len())
+	})
 }
