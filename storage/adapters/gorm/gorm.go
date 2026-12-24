@@ -195,7 +195,10 @@ func (ga *GormAdapter) scan(m behemoth.Model, rows *sql.Rows, columns []string) 
 		}
 		out = append(out, model)
 	}
-	return out, ga.err(m, rows.Err())
+	if err := rows.Err(); err != nil {
+		return nil, ga.err(m, err)
+	}
+	return out, nil
 }
 
 func (ga *GormAdapter) Create(ctx context.Context, m behemoth.Model) error {

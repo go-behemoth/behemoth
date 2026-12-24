@@ -258,6 +258,9 @@ func (pg *PostgresAdapter) FindMany(
 		}
 		results = append(results, result)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, adapters.WrapWithCaller(err, m.SchemaName(), pg.mapErrors)
+	}
 
 	return results, nil
 }
@@ -479,17 +482,9 @@ func (pg *PostgresAdapter) Count(ctx context.Context, m behemoth.Model, expr cla
 		query += " WHERE " + whereClause
 	}
 
-	row, err := pg.q().QueryContext(ctx, query, args...)
-	if err != nil {
-		return 0, adapters.WrapWithCaller(err, m.SchemaName(), pg.mapErrors)
-	}
-
-	defer row.Close()
 	var count int64
-	if row.Next() {
-		if err := row.Scan(&count); err != nil {
-			return 0, adapters.WrapWithCaller(err, m.SchemaName(), pg.mapErrors)
-		}
+	if err := pg.q().QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		return 0, adapters.WrapWithCaller(err, m.SchemaName(), pg.mapErrors)
 	}
 
 	return count, nil

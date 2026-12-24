@@ -28,6 +28,18 @@ type Database interface {
 	Create(ctx context.Context, m Model) error
 
 	FindOne(ctx context.Context, model Model, expr clause.Expression) (Model, error)
+
+	// FindMany returns the rows matching expr. Matching no row is not an
+	// error: the list is empty.
+	//
+	// [Convention] The list is complete, or the call returns an error. When
+	// the read ends before its last row, because of a deadlock, a timeout or
+	// a lost connection, an implementation returns that error and none of the
+	// rows it has read. Callers act on rows that aren't there: a user with no
+	// second factor signs in without one, and a session that is not listed is
+	// not revoked. With database/sql, Rows.Next returns false for a failed
+	// read as it does after the last row, and only Rows.Err tells which it
+	// was.
 	FindMany(ctx context.Context, model Model, expr clause.Expression, options *QueryOptions) ([]Model, error)
 
 	// Update writes every field of m to the row with m's primary key.
@@ -64,6 +76,9 @@ type Database interface {
 	DeleteMany(ctx context.Context, m Model, expr clause.Expression) error
 	DeleteAll(ctx context.Context, m Model) error
 
+	// Count returns the number of rows matching expr.
+	// [Convention] A count that could not be read is an error, as in
+	// FindMany, and never 0.
 	Count(ctx context.Context, m Model, expr clause.Expression) (int64, error)
 
 	Transaction(ctx context.Context, fn TransactionFunc) error

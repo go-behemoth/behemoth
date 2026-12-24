@@ -464,17 +464,9 @@ func (my *MySQLAdapter) count(ctx context.Context, m behemoth.Model, expr clause
 		query += " FOR SHARE"
 	}
 
-	row, err := my.q().QueryContext(ctx, query, args...)
-	if err != nil {
-		return 0, adapters.WrapWithCaller(err, m.SchemaName(), my.mapErrors)
-	}
-	defer row.Close()
-
 	var count int64
-	if row.Next() {
-		if err := row.Scan(&count); err != nil {
-			return 0, adapters.WrapWithCaller(err, m.SchemaName(), my.mapErrors)
-		}
+	if err := my.q().QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		return 0, adapters.WrapWithCaller(err, m.SchemaName(), my.mapErrors)
 	}
 
 	return count, nil

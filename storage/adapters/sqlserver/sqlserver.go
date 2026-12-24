@@ -224,6 +224,9 @@ func (ms *SQLServerAdapter) FindMany(
 		}
 		results = append(results, result)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, adapters.WrapWithCaller(err, m.SchemaName(), ms.mapError)
+	}
 
 	return results, nil
 }
@@ -413,17 +416,9 @@ func (ms *SQLServerAdapter) Count(
 		query += " WHERE " + whereClause
 	}
 
-	row, err := ms.q().QueryContext(ctx, query, args...)
-	if err != nil {
-		return 0, adapters.WrapWithCaller(err, m.SchemaName(), ms.mapError)
-	}
-	defer row.Close()
-
 	var count int64
-	if row.Next() {
-		if err := row.Scan(&count); err != nil {
-			return 0, adapters.WrapWithCaller(err, m.SchemaName(), ms.mapError)
-		}
+	if err := ms.q().QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		return 0, adapters.WrapWithCaller(err, m.SchemaName(), ms.mapError)
 	}
 
 	return count, nil

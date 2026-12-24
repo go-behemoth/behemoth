@@ -218,6 +218,9 @@ func (mdb *MongoAdapter) FindMany(
 		}
 		results = append(results, model)
 	}
+	if err := cursor.Err(); err != nil {
+		return nil, adapters.WrapWithCaller(err, m.SchemaName(), mdb.mapErrors)
+	}
 
 	return results, nil
 

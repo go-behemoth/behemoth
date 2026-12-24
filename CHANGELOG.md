@@ -255,6 +255,7 @@ Tags are never moved or deleted after they are pushed.
 
 ### Security
 
+- A list or a count that the database fails to read to its end is an error. The PostgreSQL, SQLite, SQL Server, and MongoDB adapters returned the rows they had read, or none, and no error. `Count` returned 0 on those SQL adapters and on MySQL. When the connection to SQL Server dropped while a sign-in read the user's two-factor methods, the user was signed in without a second factor. Such a sign-in now fails with `database_error`. If you wrote a `behemoth.Database` of your own, check it against the comments on `FindMany` and `Count`.
 - Log lines, audit metadata, and `telemetry.Redact` redact maps inside lists too. A password or a token in a list of maps used to reach the log backend and the `audit_log` table.
 - `POST /email/change` answers `200` when the confirmation to the new address could not be issued or queued, and the cause is logged. Before, it answered with an error. Only a free address could get that error, so it showed a signed-in user that no account had the address.
 - `POST /phone-number/send-otp` and `POST /phone-number/request-password-reset` answer `200` when the code could not be issued. Before, they answered with an error, which showed whether somebody held the number. `SendCode` and `RequestPasswordReset` return the new reason `phonenumber.ReasonIssueFailed`, and handlers on `auth.phoneNumber.sendFailed` receive the code `issue_failed`.
