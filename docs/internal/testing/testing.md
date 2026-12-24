@@ -39,7 +39,7 @@ The container suites start the oldest release of each database that Behemoth sup
 
 `tests/gateway` runs the configurations of [`docs/api/gateways.md`](../../api/gateways.md): it reads the page's nginx and YAML blocks and changes only the addresses in them. A change to a block is tested by the next run, and the page keeps one block of each language. `BEHEMOTH_TEST_NGINX_IMAGE` and `BEHEMOTH_TEST_TRAEFIK_IMAGE` name other images. Behemoth and the service behind the gateway listen on the host during the test, so a firewall that keeps containers from the host's ports makes it time out.
 
-A test passes the image of each container through `testutils.PulledImage`. It pulls a missing image, tries a failed pull again up to three times, and then ends the test with the registry's error. Later tests in the same package that need the image fail at once. testcontainers pulls a missing image itself, but v0.45.0 discards an error that Docker reports during the download, and the test fails with `No such image` and no cause.
+A test passes the image of each container through `testutils.PulledImage`. It pulls a missing image, tries a failed pull again up to three times, and then ends the test with the registry's error. Later tests in the same package that need the image fail at once. When Docker Hub fails to deliver an image, each attempt also tries `mirror.gcr.io`, Google's public cache of Docker Hub, and tags the copy with the image's own name. On 2026-12-24 Docker Hub answered one runner with a 403 on every attempt, while the runners of the other jobs could pull. testcontainers pulls a missing image itself, but v0.45.0 discards an error that Docker reports during the download, and the test fails with `No such image` and no cause.
 
 ---
 
