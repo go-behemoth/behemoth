@@ -258,6 +258,11 @@ func TestCalloutChangesThePayload(t *testing.T) {
 			assert.Equal(t, signUp(), in)
 		})
 	}
+	t.Run("a point without a payload", func(t *testing.T) {
+		out, err := one(t, hooks.HookSignUpBefore, newReceiver(t, says(`{"action":"continue","payload":{"firstname":"Ada"}}`)).url).call(t.Context(), hooks.HookSignUpBefore, nil)
+		require.NoError(t, err)
+		assert.Equal(t, behemoth.M{"firstname": "Ada"}, out)
+	})
 }
 
 // A rejection is a forbidden error with the receiver's code and message, also
