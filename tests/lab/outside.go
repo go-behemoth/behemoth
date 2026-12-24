@@ -31,8 +31,8 @@ const (
 
 // outsideServices are the services around Behemoth: the receiver of its mail
 // and text messages, the receiver of the webhooks plugin, and the OAuth
-// providers. They run in the test's process, behind one listener, which tells
-// them apart by the host that a request names.
+// providers. They run in the test's process, as one handler that tells them
+// apart by the host that a request names.
 //
 // They check what a real service would check, such as the signature of a
 // message, the client's secret, and the PKCE verifier. A request that fails a
@@ -49,12 +49,12 @@ type outsideServices struct {
 func newOutside() (*outsideServices, error) {
 	o := &outsideServices{inbox: newInbox(), receiver: newReceiver(), providers: map[string]*provider{}}
 	for _, id := range []string{Acme, Globex} {
-		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		key, err := newSigningKey("k1")
 		if err != nil {
 			return nil, err
 		}
 		o.providers[strings.TrimPrefix(issuerOf(id), "https://")] = &provider{
-			id: id, issuer: issuerOf(id), key: key, globex: id == Globex,
+			id: id, issuer: issuerOf(id), published: key, signing: key, globex: id == Globex, asked: map[string]int{},
 			codes: map[string]grant{}, refresh: map[string]Identity{}, access: map[string]Identity{},
 		}
 	}
@@ -101,6 +101,8 @@ type Message struct {
 	URL   string `json:"url"`
 	Token string `json:"token"`
 	Code  string `json:"code"`
+
+	ExpiresAt time.Time `json:"expires_at"` // zero for a message without a link or a code
 
 	taken bool
 }
@@ -193,13 +195,57 @@ type Identity struct {
 type provider struct {
 	id, issuer string
 	globex     bool
-	key        *ecdsa.PrivateKey
 
-	mu      sync.Mutex
+	mu        sync.Mutex
+	published *signingKey    // the key in the provider's key set
+	signing   *signingKey    // the key that signs the ID tokens
+	asked     map[string]int // the requests of each path
+
 	codes   map[string]grant    // the codes that were not redeemed yet
 	refresh map[string]Identity // by refresh token, each of which works once
 	access  map[string]Identity
 	revoked int
+}
+
+// signingKey is a key that a provider signs ID tokens with.
+type signingKey struct {
+	id      string
+	private *ecdsa.PrivateKey
+}
+
+func newSigningKey(id string) (*signingKey, error) {
+	private, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	return &signingKey{id: id, private: private}, err
+}
+
+// PublishNewKey replaces the key in a provider's key set. The provider goes on
+// signing with the old one until UseNewKey, as someone who stole it would.
+func (l *Lab) PublishNewKey(provider string) {
+	l.Helper()
+	p := l.outside.provider(provider)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key, err := newSigningKey(p.published.id + "+")
+	if err != nil {
+		l.Fatal(err)
+	}
+	p.published = key
+}
+
+// UseNewKey makes a provider sign with the key in its key set.
+func (l *Lab) UseNewKey(provider string) {
+	p := l.outside.provider(provider)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.signing = p.published
+}
+
+// Asked returns how often Behemoth has requested a path of a provider.
+func (l *Lab) Asked(provider, path string) int {
+	p := l.outside.provider(provider)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.asked[path]
 }
 
 // grant is what an authorization code stands for.
@@ -244,6 +290,7 @@ func (p *provider) serve(w http.ResponseWriter, r *http.Request) error {
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	p.asked[r.URL.Path]++
 	var body any
 	switch r.URL.Path {
 	case "/.well-known/openid-configuration":
@@ -333,8 +380,8 @@ func (p *provider) tokens(form url.Values) (map[string]any, error) {
 			claims["email"], claims["email_verified"] = who.Email, true
 		}
 		token := jwt.NewWithClaims(jwt.SigningMethodES256, claims)
-		token.Header["kid"] = "k1"
-		signed, err := token.SignedString(p.key)
+		token.Header["kid"] = p.signing.id
+		signed, err := token.SignedString(p.signing.private)
 		if err != nil {
 			return nil, err
 		}
@@ -358,7 +405,8 @@ func (p *provider) tokens(form url.Values) (map[string]any, error) {
 // publicKey returns the public half of the provider's key as a JWK.
 func (p *provider) publicKey() map[string]any {
 	encode := func(n *big.Int) string { return base64.RawURLEncoding.EncodeToString(n.FillBytes(make([]byte, 32))) }
-	return map[string]any{"kty": "EC", "crv": "P-256", "kid": "k1", "use": "sig", "alg": "ES256", "x": encode(p.key.X), "y": encode(p.key.Y)}
+	return map[string]any{"kty": "EC", "crv": "P-256", "kid": p.published.id, "use": "sig", "alg": "ES256",
+		"x": encode(p.published.private.X), "y": encode(p.published.private.Y)}
 }
 
 // knows reports whether token is an access token of who that still works.

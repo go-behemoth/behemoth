@@ -186,12 +186,39 @@ func TestPasswordReset(t *testing.T) {
 
 The rate limits have their defaults, so a scenario that repeats one action for one user can run into them.
 
+### Let days pass
+
+`lab.Bubble` runs a scenario on Go's fake clock (`testing/synctest`). `l.Pass` lets hours or weeks go by at once:
+
+```go
+func TestStaySignedIn(t *testing.T) {
+	lab.Bubble(t, func(l *lab.Lab) {
+		c, u := l.SignedIn()
+		for range 42 {
+			l.Pass(24 * time.Hour)
+			c.MustBe(u)
+		}
+	})
+}
+```
+
+The clock covers one process, so Behemoth runs in the test's process and gets its requests without a network. The rest differs from `lab.Run` in these ways:
+
+- It skips MongoDB, whose driver always waits on the network. The fake clock then never moves.
+- It skips Redis, which has a clock of its own.
+- The webhooks plugin sends no events. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
+- There is no `l.Part`. Go doesn't allow subtests on the fake clock.
+
+`time_test.go` has the scenarios of this kind. `TestLifetimes` uses everything that expires a second before its end and a second after. When you add something that expires, add a case for it there.
+
+A browser drops an expired cookie by itself. `c.Copy()` returns a client that keeps the token, which shows what Behemoth does with it.
+
 ### What the lab checks after each scenario
 
 The lab compares the system with what the clients were told:
 
 - A user with a second factor never got a full session from one factor.
-- A session that ended is refused, and every other one still works.
+- A session that ended or expired is refused, and every other one still works.
 - A link that was used doesn't work again.
 - Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
 - No request ended without a clear answer, and no replica logged an error. Both hold until the lab can inject faults.

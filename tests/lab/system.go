@@ -84,7 +84,16 @@ type plugins struct {
 	list      []core.Plugin
 }
 
-func newPlugins() plugins {
+// newPlugins returns new plugins. With noEvents, the webhooks plugin has no
+// target for events.
+func newPlugins(noEvents bool) plugins {
+	events := map[string]webhooks.EventTarget{"app": {
+		URL: hooksURL + pathEvents, Secret: secret(hookSecret),
+		Points: []core.HookPoint{hooks.HookUserCreated, hooks.HookUserDeleted, hooks.HookSignInFailed},
+	}}
+	if noEvents {
+		events = nil
+	}
 	passwords := emailpassword.New(emailpassword.Options{Reset: emailpassword.ResetOptions{LinkURL: pageReset}})
 	p := plugins{
 		oauth: oauth.New(oauth.Options{
@@ -111,10 +120,7 @@ func newPlugins() plugins {
 		p.oauth,
 		webhooks.New(webhooks.Options{
 			Callouts: []webhooks.Callout{{Point: hooks.HookSignUpBefore, URL: hooksURL + pathSignUp, Secret: secret(hookSecret)}},
-			Events: map[string]webhooks.EventTarget{"app": {
-				URL: hooksURL + pathEvents, Secret: secret(hookSecret),
-				Points: []core.HookPoint{hooks.HookUserCreated, hooks.HookUserDeleted, hooks.HookSignInFailed},
-			}},
+			Events:   events,
 		}),
 	}
 	return p
@@ -130,6 +136,7 @@ type systemConfig struct {
 	Secrets  map[int]string // the master secrets, by version
 	Current  int            // the version in use
 	Outside  string         // the address of the fake outside services
+	NoEvents bool           // whether the webhooks plugin sends no events
 }
 
 // system is one Behemoth with every plugin, as a replica runs it.
@@ -143,10 +150,14 @@ type system struct {
 // newSystem boots Behemoth on the components of cfg. The tables are there
 // already. outside carries the calls to other services.
 //
-// It keeps Behemoth's defaults. Password hashing is the exception, and runs at
-// its lowest cost, so that a scenario doesn't spend its time there.
+// It keeps Behemoth's defaults, with these exceptions:
+//
+//   - Password hashing runs at its lowest cost, so that a scenario doesn't
+//     spend its time there.
+//   - A session that is used in its last day is extended, and old rows are
+//     purged every hour. Both are off by default.
 func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper, logger telemetry.Logger) (_ *system, err error) {
-	s := &system{plugins: newPlugins()}
+	s := &system{plugins: newPlugins(cfg.NoEvents)}
 	defer func() {
 		if err != nil {
 			_ = s.closeStorages()
@@ -189,6 +200,8 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 			Secrets:  crypto.StaticSecretSource{Secrets: cfg.Secrets, Current: cfg.Current},
 			Password: &crypto.Params{Memory: 8, Iterations: 1, Parallelism: 1},
 		},
+		Session:   core.SessionConfig{UpdateAge: 24 * time.Hour},
+		Purge:     engine.PurgeConfig{Interval: time.Hour},
 		Telemetry: tel,
 		Mail:      core.MailConfig{Sender: mail},
 		SMS:       core.SMSConfig{Sender: sms},

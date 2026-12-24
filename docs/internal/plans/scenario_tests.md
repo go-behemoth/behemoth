@@ -2,7 +2,7 @@
 
 This document proposes `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
 
-**Status:** in progress, as of 2026-12-24. Steps 1 and 2 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
+**Status:** in progress, as of 2026-12-24. Steps 1 to 3 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
 
 The documents it builds on are:
 
@@ -218,16 +218,16 @@ An experiment on 2026-12-24 ran the whole of Behemoth in it, with the default li
 
 The run on SQLite took 0.18 seconds. The drivers of MySQL, SQL Server, and Redis also let 40 days pass, in a test without Behemoth.
 
-`lab.Bubble` starts such a system, with the same `lab.Client`, the same invariants, and the same `-db` flag:
+`lab.Bubble` starts such a system, with the same `lab.Client`, the same invariants, and the same flags:
 
 ```go
 func TestSessionLife(t *testing.T) {
 	lab.Bubble(t, func(l *lab.Lab) {
-		c := l.SignedIn()
-		l.Pass(6 * 24 * time.Hour)
-		c.MustHaveSession()
-		l.Pass(2 * 24 * time.Hour)
-		c.MustHaveNoSession()
+		c, u := l.SignedIn()
+		l.Pass(5 * 24 * time.Hour)
+		c.MustBe(u)
+		l.Pass(3 * 24 * time.Hour)
+		c.Session().MustBeRefused("session_missing") // the browser dropped the cookie
 	})
 }
 ```
@@ -238,6 +238,8 @@ It has these limits:
 - MongoDB's driver keeps a goroutine waiting on the network, and the clock then never moves. These scenarios skip MongoDB.
 - Redis has a clock of its own, and keeps an entry with a lifetime of one minute through 40 fake days. Expiry in Redis stays with the short lifetimes.
 - The proxy's faults don't work, because a slow reply takes real time.
+- The webhooks plugin sends no events there. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
+- Go doesn't allow subtests on the fake clock, so a scenario can't have parts.
 
 ### Clocks that differ between replicas
 
@@ -256,7 +258,7 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | Invariant | How the lab checks it |
 | --- | --- |
 | A password alone never gives a full session to a user with a second factor | Every sign-in answer of such a user, and `GET /session` with its token, which has to answer `401` with `session_pending` |
-| A session that was revoked is refused | The token of every sign-out that was done, on every replica |
+| A session that was revoked or has expired is refused | The token of every sign-out that was done, and of every session whose cookie has expired, on every replica |
 | A one-time code or link works once | At most one done answer for each code and link |
 | A done change is there | Users whose sign-up was done can sign in, and only with their newest password |
 | The event of a created or deleted user is sent | The receiver of the webhooks plugin gets `data.user.created` or `data.user.deleted` for the user, at least once |
@@ -446,7 +448,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | --- | --- | --- |
 | 1 | The combinations of adapter and database move from `contractBackends` to `testutils.Databases`, each split into starting the server and opening it by its connection string, so that another process can open it. `CreateTables` creates the tables on every database, and `MigrateApp`, its form for SQLite, takes a `testing.TB`. The store contract uses them. | Done |
 | 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, webhooks, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Done |
-| 3 | `lab.Bubble`, and scenarios 2 and 3. | Not started |
+| 3 | `lab.Bubble`, and scenarios 2 and 3. | Done |
 | 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Not started |
 | 5 | Several replicas and `l.Load`. Scenarios 8 to 11. | Not started |
 | 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Not started |
@@ -456,7 +458,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 
 - Step 1 changes tests only, and the store contract is its check.
 - Step 2 runs every plugin on the 12 combinations that `tests/plugins` leaves out. On 2026-12-24, scenario 1 passed on all 13 without Redis (81 seconds) and with it (86 seconds), on the oldest supported releases. It found no bug. The webhooks plugin was added to the lab later that day. On SQLite, 13 of 20 runs then failed with "database is locked", which is M12. The lab now opens SQLite with `_txlock=immediate`, as `docs/api/username.md` asks, and scenario 1 passes on all 13 again.
-- Step 3 comes early because it needs no Docker and runs in every pull request.
+- Step 3 comes early because it needs no Docker and runs in every pull request. Six weeks take 0.1 seconds on SQLite. On 2026-12-24, both scenarios passed on the 12 combinations without MongoDB. Every default lifetime that the API docs name held to the second, and no bug came up. To check the scenarios themselves, 13 lifetimes and expiry checks in Behemoth were broken one at a time, and each one made a scenario fail.
 - Step 4 relies on the fix of the ended reads (37143e1). Without it, scenario 6 fails.
 - The load target of the performance plan can follow step 6.
 

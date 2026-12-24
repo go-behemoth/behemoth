@@ -54,7 +54,7 @@ func replica(ctx context.Context, config string, logger telemetry.Logger) error 
 	if err := json.Unmarshal([]byte(config), &cfg); err != nil {
 		return err
 	}
-	s, err := newSystem(ctx, cfg, &reroute{to: func(*http.Request) string { return cfg.Outside }}, logger)
+	s, err := newSystem(ctx, cfg, reroute{cfg.Outside}, logger)
 	if err != nil {
 		return err
 	}
@@ -86,23 +86,16 @@ func replica(ctx context.Context, config string, logger telemetry.Logger) error 
 	return errors.Join(s.server.Shutdown(stopping), control.Shutdown(stopping), s.close(stopping))
 }
 
-// reroute sends each request to the address that to returns, over plain HTTP.
-// The request keeps the host that its URL names, as behind a gateway that ends
-// TLS. An empty address fails the request.
-type reroute struct {
-	to func(*http.Request) string
-}
+// reroute sends each request to one address, over plain HTTP. The request keeps
+// the host that its URL names, as behind a gateway that ends TLS.
+type reroute struct{ address string }
 
 // connections is shared by every reroute, so that clients reuse connections.
 var connections = &http.Transport{MaxIdleConnsPerHost: 100, IdleConnTimeout: 30 * time.Second}
 
-func (t *reroute) RoundTrip(req *http.Request) (*http.Response, error) {
-	address := t.to(req)
-	if address == "" {
-		return nil, fmt.Errorf("lab: nothing runs at %s", req.URL.Host)
-	}
+func (t reroute) RoundTrip(req *http.Request) (*http.Response, error) {
 	out := req.Clone(req.Context())
 	out.Host = req.URL.Host
-	out.URL.Scheme, out.URL.Host = "http", address
+	out.URL.Scheme, out.URL.Host = "http", t.address
 	return connections.RoundTrip(out)
 }

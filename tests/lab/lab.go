@@ -15,8 +15,9 @@
 // A scenario sends its requests through a Client, and names no component, so
 // the same scenario runs on all of them.
 //
-// Several replicas, faults, gateways, containers, and a fake clock are not
-// built yet. docs/internal/plans/scenario_tests.md has the plan.
+// Bubble runs a scenario on a fake clock, for what takes days or weeks.
+//
+// Several replicas, faults, gateways, and containers are not built yet. docs/internal/plans/scenario_tests.md has the plan.
 package lab
 
 import (
@@ -76,6 +77,7 @@ type running struct {
 	turn     atomic.Int64 // counts the requests, which the replicas take in turn
 	record   *record
 
+	bubble     bool          // whether the clock is fake
 	eventLimit time.Duration // how long to wait for an event of the webhooks plugin
 }
 
@@ -103,38 +105,28 @@ func Run(t *testing.T, scenario func(l *Lab)) {
 // part that fails doesn't end the others.
 func (l *Lab) Part(name string, part func(l *Lab)) {
 	l.Helper()
+	if l.bubble {
+		l.Fatal("lab: a Bubble has no Part")
+	}
 	l.t.Run(name, func(t *testing.T) { part(&Lab{TB: t, t: t, running: l.running}) })
 }
 
-// start starts the components. The end of the test stops them, in the reverse
-// order, whether or not finish ran.
+// start starts the components, with the replica in a process of its own. The end
+// of the test stops them, in the reverse order, whether or not finish ran.
 func (l *Lab) start(components combination) {
 	l.Helper()
-	outside, err := newOutside()
-	if err != nil {
-		l.Fatal(err)
-	}
-	l.outside = outside
-	cfg := systemConfig{
-		Database: components.database.Name, Router: components.router.name,
-		Secrets: map[int]string{1: masterSecret()}, Current: 1,
-		Outside: l.serve(outside),
-	}
+	l.startOutside()
+	var redis string
 	if components.kv == kvRedis {
 		if testing.Short() {
 			l.Skip("starts a Redis container")
 		}
 		_, url, stop := testutils.StartRedis(l.TB, context.Background())
 		l.Cleanup(stop)
-		cfg.Redis = url
+		redis = url
 	}
-	cfg.DSN = components.database.Start(l.TB)
-	if strings.HasSuffix(components.database.Name, "/sqlite") {
-		// Plugins read before they write in one transaction. SQLite refuses
-		// that while another connection writes, unless the transaction takes
-		// the write lock at its start. docs/api/username.md asks for this.
-		cfg.DSN += "&_txlock=immediate"
-	}
+	cfg := newConfig(components, startDatabase(l.TB, components.database))
+	cfg.Outside, cfg.Redis = l.serve(l.outside), redis
 	if err := createTables(l.Context(), components.database, cfg.DSN); err != nil {
 		l.Fatalf("create the tables: %v", err)
 	}
@@ -142,6 +134,43 @@ func (l *Lab) start(components combination) {
 	if err != nil {
 		l.Fatal(err)
 	}
+	l.add(replica)
+}
+
+// startOutside creates the fakes of the services around Behemoth.
+func (l *Lab) startOutside() {
+	l.Helper()
+	outside, err := newOutside()
+	if err != nil {
+		l.Fatal(err)
+	}
+	l.outside = outside
+}
+
+// startDatabase starts a database server, and returns the connection string of
+// an empty database.
+func startDatabase(t testing.TB, database testutils.Database) (dsn string) {
+	t.Helper()
+	dsn = database.Start(t)
+	if strings.HasSuffix(database.Name, "/sqlite") {
+		// Plugins read before they write in one transaction. SQLite refuses
+		// that while another connection writes, unless the transaction takes
+		// the write lock at its start. docs/api/username.md asks for this.
+		dsn += "&_txlock=immediate"
+	}
+	return dsn
+}
+
+// newConfig returns the settings of a replica on components.
+func newConfig(components combination, dsn string) systemConfig {
+	return systemConfig{
+		Database: components.database.Name, DSN: dsn, Router: components.router.name,
+		Secrets: map[int]string{1: masterSecret()}, Current: 1,
+	}
+}
+
+// add adds a replica that runs. The end of the test ends it.
+func (l *Lab) add(replica *Replica) {
 	l.Cleanup(func() {
 		replica.kill()
 		if l.Failed() {
@@ -181,7 +210,7 @@ func (l *Lab) serve(handler http.Handler) string {
 // createTables creates every table of the plugins, as an application's first
 // migration does.
 func createTables(ctx context.Context, database testutils.Database, dsn string) error {
-	app, err := engine.Prepare(newPlugins().list, engine.PrepareConfig{})
+	app, err := engine.Prepare(newPlugins(false).list, engine.PrepareConfig{})
 	if err != nil {
 		return err
 	}

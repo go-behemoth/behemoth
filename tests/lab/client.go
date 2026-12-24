@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -32,6 +33,7 @@ type Client struct {
 	http    *http.Client
 	jar     *cookiejar.Jar
 	bearer  string // the key of a service, for a client that is one
+	kept    string // the session token that Copy keeps, or empty
 
 	// only is the replica that takes the client's requests. Nil means that
 	// the replicas take turns.
@@ -44,13 +46,33 @@ func (l *Lab) Client() *Client {
 	n := l.clients.Add(1)
 	jar, _ := cookiejar.New(nil) // never fails
 	c := &Client{lab: l, address: fmt.Sprintf("10.%d.%d.%d", n>>16&0xff, n>>8&0xff, n&0xff), jar: jar}
-	c.http = &http.Client{Jar: jar, Timeout: answerLimit, Transport: &reroute{to: func(*http.Request) string {
-		if c.only != nil {
-			return c.only.address
-		}
-		return l.replicas[int(l.turn.Add(1))%len(l.replicas)].address
-	}}}
+	c.http = &http.Client{Jar: jar, Timeout: answerLimit, Transport: toReplica{c}}
 	return c
+}
+
+// toReplica sends each request of a client to the replica whose turn it is, or
+// to the client's only one.
+type toReplica struct{ *Client }
+
+func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
+	replica := t.only
+	if replica == nil {
+		replica = t.lab.replicas[int(t.lab.turn.Add(1))%len(t.lab.replicas)]
+	}
+	if replica.public == nil {
+		return nil, errors.New("lab: the replica does not run")
+	}
+	return replica.public.RoundTrip(req)
+}
+
+// Copy returns a client that holds the same session token, and keeps it as
+// someone who stole it does. A browser drops the cookie when it expires, or when
+// Behemoth removes it.
+func (c *Client) Copy() *Client {
+	other := c.lab.Client()
+	other.user, other.kept = c.user, c.token()
+	other.hold(other.kept)
+	return other
 }
 
 // Service returns a client that is another service of the application's, with a
@@ -148,6 +170,9 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		}
 	}()
 	c.lab.record.keep(body)
+	if c.kept != "" {
+		c.hold(c.kept)
+	}
 	var reader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -194,6 +219,10 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		c.lab.record.secret(cookie.Value, "the cookie "+cookie.Name)
 		if cookie.Name == sessionCookie {
 			a.token = cookie.Value
+			c.lab.record.lasts(cookie.Value, cookie.Expires)
+			if c.kept != "" {
+				c.kept = cookie.Value
+			}
 		}
 	}
 	if a.Done() {

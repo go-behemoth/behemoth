@@ -1,8 +1,12 @@
 package lab
 
 import (
+	"net/http"
 	"net/url"
 	"strings"
+
+	"github.com/go-behemoth/behemoth/crypto"
+	"github.com/go-behemoth/behemoth/keysource"
 )
 
 // The kinds of the messages that Behemoth sends.
@@ -136,6 +140,26 @@ func (c *Client) SignOut() *Answer {
 
 // SessionToken exchanges the session for a JWT.
 func (c *Client) SessionToken() *Answer { return c.post("/session/token", nil) }
+
+// VerifyJWT checks a JWT of SessionToken as another service does, with the code
+// of docs/api/session-tokens.md, and returns the user's ID.
+func (l *Lab) VerifyJWT(token string) (userID string, err error) {
+	source, err := keysource.NewJWKSet(&http.Client{Transport: toReplica{l.Client()}}, authURL+"/.well-known/jwks.json")
+	if err != nil {
+		return "", err
+	}
+	keys, err := crypto.NewCachedKeySet(source, crypto.CacheOptions{})
+	if err != nil {
+		return "", err
+	}
+	verified, err := crypto.VerifyJWT(l.Context(), token, keys, crypto.VerifyOptions{
+		Issuers: []string{authURL}, Audiences: []string{jwtAudience}, Algorithms: []string{"EdDSA"},
+	})
+	if err != nil {
+		return "", err
+	}
+	return verified.Subject, nil
+}
 
 // KeySet reads the public keys of the JWTs.
 func (c *Client) KeySet() *Answer { return c.send("GET", "/.well-known/jwks.json", nil) }

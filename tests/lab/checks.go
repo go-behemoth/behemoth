@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"regexp"
 	"strings"
+	"time"
 
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/core/hooks"
@@ -22,7 +23,16 @@ func (l *Lab) checkSystem() {
 	users := append([]*User(nil), l.record.users...)
 	sessions := make(map[string]session, len(l.record.sessions))
 	for token, s := range l.record.sessions {
-		sessions[token] = *s
+		known, until := *s, l.record.until[token]
+		// The cookie's date has no fraction of a second, so within that second
+		// the session may work or not.
+		if now := time.Now(); known.ended == "" && !until.IsZero() && now.After(until) {
+			if now.Before(until.Add(time.Second)) {
+				continue
+			}
+			known.ended = "its expiry"
+		}
+		sessions[token] = known
 	}
 	l.record.mu.Unlock()
 
@@ -45,10 +55,15 @@ func (l *Lab) checkSystem() {
 			l.Errorf("a link that was used works again: %s", a)
 		}
 	}
+	for _, user := range users {
+		l.checkUser(user)
+	}
+	if l.bubble {
+		return // it has no target for events
+	}
 	ctx, cancel := context.WithTimeout(l.Context(), l.eventLimit)
 	defer cancel()
 	for _, user := range users {
-		l.checkUser(user)
 		l.checkEvents(ctx, user)
 	}
 }

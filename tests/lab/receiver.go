@@ -128,6 +128,9 @@ func (r *receiver) received() []string {
 // arrives.
 func (l *Lab) Event(point core.HookPoint, u *User) Event {
 	l.Helper()
+	if l.bubble {
+		l.Fatal("lab: a Bubble has no events")
+	}
 	ctx, cancel := context.WithTimeout(l.Context(), l.eventLimit)
 	defer cancel()
 	event, err := l.outside.receiver.await(ctx, point, u.ID)

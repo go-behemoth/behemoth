@@ -62,6 +62,10 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			c, _ := l.SignedIn()
 			l.record.end(c.token(), "a sign-out")
 		}, "works on replica 1 after a sign-out"},
+		{"a session that works after its expiry", func(l *Lab) {
+			c, _ := l.SignedIn()
+			l.record.lasts(c.token(), time.Now().Add(-time.Minute))
+		}, "works on replica 1 after its expiry"},
 		{"a session that ended by itself", func(l *Lab) {
 			c, _ := l.SignedIn()
 			c.post("/sign-out", nil).MustBeDone() // the record doesn't know
@@ -100,7 +104,7 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 		}, "signed in with a password that is not theirs"},
 		{"a request without an answer", func(l *Lab) {
 			c := l.Client()
-			c.only = &Replica{} // it has no address
+			c.only = &Replica{} // it doesn't run
 			c.Session()
 		}, "a request had no clear answer: GET /api/auth/session"},
 		{"a request that an outside service refused", func(l *Lab) {
@@ -144,7 +148,7 @@ func TestLogChecks(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			heard := &complaints{TB: t}
-			l := &Lab{TB: heard, running: &running{record: newRecord(), outside: outside, replicas: []*Replica{{name: "replica 1", lines: []string{tc.line}}}}}
+			l := &Lab{TB: heard, running: &running{record: newRecord(), outside: outside, replicas: []*Replica{{name: "replica 1", lines: &logLines{all: []string{tc.line}}}}}}
 			l.checkLogs()
 			if tc.want == "" {
 				assert.Empty(t, heard.found)
