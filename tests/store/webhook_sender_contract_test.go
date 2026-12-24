@@ -17,6 +17,7 @@ import (
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/store"
+	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/go-behemoth/behemoth/webhook"
 	"github.com/stretchr/testify/assert"
@@ -88,6 +89,7 @@ func webhookSendersContract(t *testing.T, db behemoth.Database) {
 	running.Wait()
 	assert.Equal(t, want, got)
 	assert.Empty(t, rec.Logger.Entries())
+	assert.EqualValues(t, len(want), rec.Metrics.Count(telemetry.MetricWebhookDeliveries, behemoth.M{telemetry.AttrResult: "delivered"}))
 	assert.EqualValues(t, 1, waiting("unknown"), unknown)
 }
 

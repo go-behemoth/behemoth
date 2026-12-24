@@ -48,6 +48,14 @@ var retryWaits = [...]time.Duration{
 	10 * time.Hour, 14 * time.Hour, 20 * time.Hour, 24 * time.Hour,
 }
 
+// The results of an attempt, as the result attribute of
+// telemetry.MetricWebhookDeliveries.
+const (
+	resultDelivered = "delivered"
+	resultRetry     = "retry"  // it failed, and the event will be sent again
+	resultFailed    = "failed" // it failed, and it was the last one
+)
+
 // eventAttempts is how often an event is sent, the first time included.
 const eventAttempts = len(retryWaits) + 1
 
@@ -245,6 +253,7 @@ func (s *sender) deliver(ctx, sending context.Context, row *outboxRow) {
 		storing, cancel := statement(ctx)
 		defer cancel()
 		if failure == nil {
+			s.count(ctx, resultDelivered)
 			return row.Delivered(storing, s.plugin.store.DB())
 		}
 		return s.reschedule(storing, row, failure, stopped)
@@ -271,31 +280,48 @@ func (s *sender) send(ctx context.Context, row *outboxRow) error {
 	return err
 }
 
-// reschedule logs a failed attempt and sets the time of the next one: after a
-// wait, at once when a stop cut the attempt short, or never after the last
-// one. An attempt that was cut short counts, so an event has the same number
-// of them however often its senders are stopped.
+// reschedule sets the time of the attempt after a failed one: after a wait, at
+// once when a stop cut the attempt short, or never after the last one. An
+// attempt that was cut short counts, so an event has the same number of them
+// however often its senders are stopped.
 //
-// Not built: the error line and the metric for the last attempt.
+// It logs and counts the failure. The end of an event is logged as an error,
+// since nothing sends the event again. Only the sender that stored the end
+// reports it. When the write failed, or another sender has claimed the row
+// since, the end is reported by the sender that stores it.
 func (s *sender) reschedule(ctx context.Context, row *outboxRow, failure error, stopped bool) error {
-	fields := s.fields(row)
 	var next *time.Time
 	if wait, ok := retryWait(row.Attempts); ok {
 		if stopped {
 			wait = 0
 		}
 		at := s.plugin.store.Now().Add(wait)
-		next, fields["next_attempt_at"] = &at, at
+		next = &at
+	}
+	stored, err := row.Reschedule(ctx, s.plugin.store.DB(), next)
+	fields := s.fields(row)
+	if stored && next == nil {
+		s.plugin.log.Error(ctx, "webhook event given up after its last attempt", telemetry.ErrorFields(failure, fields))
+		s.count(ctx, resultFailed)
+		return nil
+	}
+	if stored {
+		fields["next_attempt_at"] = *next
 	}
 	s.plugin.log.Warn(ctx, "webhook event not delivered", telemetry.ErrorFields(failure, fields))
-	_, err := row.Reschedule(ctx, s.plugin.store.DB(), next)
+	s.count(ctx, resultRetry)
 	return err
 }
 
+func (s *sender) count(ctx context.Context, result string) {
+	s.plugin.tel.Count(ctx, telemetry.MetricWebhookDeliveries, behemoth.M{telemetry.AttrTarget: s.name, telemetry.AttrResult: result})
+}
+
 // fields returns what names row in a log line. The body stays out: it holds
-// personal data.
+// personal data. The claim that ends the row of a dead sender counted one more
+// attempt than there was.
 func (s *sender) fields(row *outboxRow) behemoth.M {
-	return behemoth.M{"target": s.name, telemetry.FieldPoint: row.Point, "webhook_id": row.ID, "attempt": row.Attempts}
+	return behemoth.M{"target": s.name, telemetry.FieldPoint: row.Point, "webhook_id": row.ID, "attempt": min(row.Attempts, eventAttempts)}
 }
 
 // statement returns the context of one write. It goes on when ctx ends, so that

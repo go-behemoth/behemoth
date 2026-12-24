@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"maps"
 	"net/http"
 	"slices"
@@ -260,6 +261,16 @@ func (s *sending) end() {
 
 func (s *sending) warnings() []telemetrytest.LogEntry { return s.rec.Logger.Entries() }
 
+// results returns the counted attempts of target: the delivered ones, those
+// with another one to come, and the last ones of events that were given up.
+func (s *sending) results(target string) [3]int64 {
+	var n [3]int64
+	for i, result := range []string{"delivered", "retry", "failed"} {
+		n[i] = s.rec.Metrics.Count("behemoth.webhook.deliveries", behemoth.M{"target": target, "result": result})
+	}
+	return n
+}
+
 // A due event is posted as it was stored, signed at that moment, and its row
 // is deleted. A row that isn't due, one that has ended, and one of a target
 // that the options don't have stay.
@@ -290,6 +301,7 @@ func TestSenderDelivers(t *testing.T) {
 			require.Len(t, got, 2)
 			assert.Equal(t, later, got[1].id)
 			s.end()
+			assert.Equal(t, [3]int64{2, 0, 0}, s.results("crm"))
 			for _, id := range []string{ended, unknown} {
 				row, ok := s.db.row(id)
 				assert.True(t, ok)
@@ -315,7 +327,7 @@ func TestSenderDelivers(t *testing.T) {
 func TestSenderGivesUpAfterTheSchedule(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSending(t, always(http.StatusFound), fixedSecret, "crm") // a redirect isn't followed
-		id := s.db.add("crm", 0)
+		id := s.db.add("crm", 0, func(r *outboxRow) { r.Body = `"body of the event"` })
 		s.begin(t)
 		time.Sleep(5 * 24 * time.Hour)
 		synctest.Wait()
@@ -340,10 +352,18 @@ func TestSenderGivesUpAfterTheSchedule(t *testing.T) {
 		assert.Nil(t, row.NextAttemptAt)
 		assert.Equal(t, 10, row.Attempts)
 
+		assert.Equal(t, [3]int64{0, 9, 1}, s.results("crm"))
 		warnings := s.warnings()
 		require.Len(t, warnings, 10)
 		for i, w := range warnings {
-			assert.Equal(t, "webhook event not delivered", w.Message)
+			if i < 9 {
+				assert.Equal(t, slog.LevelWarn, w.Level)
+				assert.Equal(t, "webhook event not delivered", w.Message)
+			} else {
+				assert.Equal(t, slog.LevelError, w.Level)
+				assert.Equal(t, "webhook event given up after its last attempt", w.Message)
+			}
+			assert.NotContains(t, fmt.Sprint(w), "body of the event")
 			assert.Equal(t, i+1, w.Fields["attempt"])
 			assert.Equal(t, id, w.Fields["webhook_id"])
 			assert.Equal(t, "crm", w.Fields["target"])
@@ -530,9 +550,62 @@ func TestRowOfADeadSender(t *testing.T) {
 		assert.Nil(t, ended.NextAttemptAt)
 		warnings := s.warnings()
 		require.Len(t, warnings, 1)
+		assert.Equal(t, slog.LevelError, warnings[0].Level)
 		assert.Equal(t, last, warnings[0].Fields["webhook_id"])
+		assert.Equal(t, 10, warnings[0].Fields["attempt"], "the claim that ended the row was no attempt")
 		assert.Equal(t, "a process stopped during the last attempt", warnings[0].Fields["error"])
+		assert.Equal(t, [3]int64{1, 0, 1}, s.results("crm"))
 	})
+}
+
+// The end of an event is reported once: by the sender that stored it, and not
+// by one that couldn't, or whose row went to another sender after its lease.
+func TestEndOfAnEventIsReportedOnce(t *testing.T) {
+	last := func(r *outboxRow) { r.Attempts = eventAttempts - 1 }
+	synctest.Test(t, func(t *testing.T) { // the write fails
+		s := newSending(t, always(500), fixedSecret, "crm")
+		updates := 0
+		s.db.fail = func(_ context.Context, name string) error {
+			if name == "update" {
+				if updates++; updates == 2 { // the first one is the claim
+					return errors.New("connection refused")
+				}
+			}
+			return nil
+		}
+		s.db.add("crm", 0, last)
+		s.begin(t)
+		require.Len(t, s.warnings(), 2, "the failed attempt, and the failed write")
+		assert.NotContains(t, s.warnings()[0].Fields, "next_attempt_at")
+		assert.Empty(t, s.rec.Logger.At(slog.LevelError))
+		time.Sleep(lease + pollInterval)
+		synctest.Wait()
+		s.end()
+		assert.Len(t, s.rec.Logger.At(slog.LevelError), 1)
+		assert.Equal(t, [3]int64{0, 1, 1}, s.results("crm"))
+		assert.Len(t, s.to.attempts(), 1)
+	})
+
+	for _, change := range []func(*outboxRow){func(*outboxRow) {}, last} {
+		synctest.Test(t, func(t *testing.T) { // another sender has the row
+			var s *sending
+			var id string
+			s = newSending(t, func(context.Context, string, int) (int, error) {
+				row, _ := s.db.row(id)
+				ok, err := row.Claim(context.Background(), s.db, time.Now().UTC().Add(lease))
+				assert.NoError(t, err)
+				assert.True(t, ok)
+				return 500, nil
+			}, fixedSecret, "crm")
+			id = s.db.add("crm", 0, change)
+			s.begin(t)
+			s.end()
+			require.Len(t, s.warnings(), 1)
+			assert.Equal(t, slog.LevelWarn, s.warnings()[0].Level)
+			assert.NotContains(t, s.warnings()[0].Fields, "next_attempt_at", "the other sender sets it")
+			assert.Equal(t, [3]int64{0, 1, 0}, s.results("crm"))
+		})
+	}
 }
 
 // Each attempt is signed with the secret as it is then. A source that fails or
