@@ -12,23 +12,28 @@ func (l *Lab) operate(path string, in controlRequest) (controlAnswer, error) {
 func (l *Lab) DeleteUser(u *User) error {
 	tokens := l.record.tokensOf(u)
 	_, err := l.operate(controlDeleteUser, controlRequest{UserID: u.ID})
-	if err == nil {
-		u.deleted()
+	if err != nil {
+		u.mayExist()
 		for _, token := range tokens {
-			l.record.end(token, "the user's deletion")
+			l.record.mayEnd(token)
 		}
+		return err
 	}
-	return err
+	u.deleted()
+	for _, token := range tokens {
+		l.record.end(token, "the user's deletion")
+	}
+	return nil
 }
 
 // ResetTwoFactor turns every method of u off, as an admin does.
 func (l *Lab) ResetTwoFactor(u *User) error {
 	_, err := l.operate(controlResetTwoFactor, controlRequest{UserID: u.ID})
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	clear(u.factors) // after an error, none is on for sure
 	if err == nil {
-		u.mu.Lock()
-		clear(u.factors)
 		u.recovery = nil
-		u.mu.Unlock()
 	}
 	return err
 }

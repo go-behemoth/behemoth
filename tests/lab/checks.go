@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,15 +12,14 @@ import (
 	"github.com/go-behemoth/behemoth/core/hooks"
 )
 
-// checkSystem checks the invariants that need a running system. It sends each
-// request from a new client, whose rate limits are unused.
-//
-// The lab can't inject faults yet, so every request with an unknown outcome is
-// a failure. With faults, some of them will be expected.
+// checkSystem ends every fault, and checks the invariants that need a running
+// system. It sends each request from a new client, whose rate limits are
+// unused.
 func (l *Lab) checkSystem() {
 	l.Helper()
+	l.Restore()
 	l.record.mu.Lock()
-	unknown, links := l.record.unknown, l.record.links
+	links := l.record.links
 	users := append([]*User(nil), l.record.users...)
 	sessions := make(map[string]session, len(l.record.sessions))
 	for token, s := range l.record.sessions {
@@ -36,9 +36,6 @@ func (l *Lab) checkSystem() {
 	}
 	l.record.mu.Unlock()
 
-	for _, request := range unknown {
-		l.Errorf("nothing was wrong, and a request had no clear answer: %s", request)
-	}
 	for _, refusal := range l.outside.refusals() {
 		l.Errorf("a service outside Behemoth refused a request: %s", refusal)
 	}
@@ -61,7 +58,11 @@ func (l *Lab) checkSystem() {
 	if l.bubble {
 		return // it has no target for events
 	}
-	ctx, cancel := context.WithTimeout(l.Context(), l.eventLimit)
+	limit := l.eventLimit
+	if l.faulted() {
+		limit += claimLimit
+	}
+	ctx, cancel := context.WithTimeout(l.Context(), limit)
 	defer cancel()
 	for _, user := range users {
 		l.checkEvents(ctx, user)
@@ -77,6 +78,10 @@ func (l *Lab) checkSession(replica *Replica, token string, s session) {
 	c.hold(token)
 	a := c.Session()
 	switch {
+	case s.unsure && s.ended == "":
+		if a.Unknown() || a.Done() && a.userID() != s.user.ID {
+			l.Errorf("%s: a session of %s that may have ended, on %s", a, s.user.Email, replica.name)
+		}
 	case s.ended != "" && (!a.Refused() || a.Code == "session_pending"):
 		l.Errorf("%s: a session of %s works on %s after %s", a, s.user.Email, replica.name, s.ended)
 	case s.ended == "" && s.pending && a.Code != "session_pending":
@@ -89,19 +94,35 @@ func (l *Lab) checkSession(replica *Replica, token string, s session) {
 }
 
 // checkUser checks that a user who was created is there, and that only their
-// newest password signs them in.
+// newest password signs them in. After a change without a clear answer, either
+// password may be the one that does, and not both.
 func (l *Lab) checkUser(u *User) {
 	l.Helper()
 	u.mu.Lock()
-	exists, password, old := u.exists, u.Password, append([]string(nil), u.oldPasswords...)
+	state, unsure, newest, maybe, old := u.state, u.unsureEmail, u.Password, slices.Clone(u.maybePasswords), slices.Clone(u.oldPasswords)
 	u.mu.Unlock()
-	if password == "" {
+	if newest == "" || unsure {
 		return
 	}
-	if !exists {
-		old = append(old, password) // never signed up, or deleted
-	} else if a := l.Client().SignIn(u); !a.Done() {
-		l.Errorf("%s: %s can't sign in with their password", a, u.Email)
+	if state == absent {
+		old = append(old, newest) // never signed up, or deleted
+	} else {
+		var works []string
+		var a *Answer
+		for _, password := range append(maybe, newest) {
+			a = l.Client().SignInWith(u, password)
+			if a.Done() {
+				works = append(works, password)
+			} else if a.Code != "invalid_credentials" {
+				l.Errorf("%s: a sign-in of %s, want it done or invalid_credentials", a, u.Email)
+			}
+		}
+		if len(works) == 0 && state == there {
+			l.Errorf("%s: %s can't sign in with their password", a, u.Email)
+		}
+		if len(works) > 1 {
+			l.Errorf("%s signed in with %d passwords", u.Email, len(works))
+		}
 	}
 	for _, password := range old {
 		if a := l.Client().post("/sign-in/email", fields{"email": u.Email, "password": password}); a.Code != "invalid_credentials" {
@@ -116,13 +137,13 @@ func (l *Lab) checkUser(u *User) {
 func (l *Lab) checkEvents(ctx context.Context, u *User) {
 	l.Helper()
 	u.mu.Lock()
-	id, exists := u.ID, u.exists
+	id, state := u.ID, u.state
 	u.mu.Unlock()
 	if id == "" {
-		return // never created
+		return // never created, or with an answer that did not arrive
 	}
 	points := []core.HookPoint{hooks.HookUserCreated}
-	if !exists {
+	if state == absent {
 		points = append(points, hooks.HookUserDeleted)
 	}
 	for _, point := range points {
@@ -130,6 +151,14 @@ func (l *Lab) checkEvents(ctx context.Context, u *User) {
 			l.Errorf("%s: %v", u.Email, err)
 		}
 	}
+}
+
+// excusedLine reports whether a line of a log is from a time in which something
+// was broken.
+func (l *Lab) excusedLine(entry map[string]any) bool {
+	text, _ := entry["time"].(string)
+	at, err := time.Parse(time.RFC3339Nano, text)
+	return err == nil && l.excused(at, at)
 }
 
 // fraction matches the fraction of a second in a time, whose digits can look
@@ -182,7 +211,7 @@ func (l *Lab) checkLogs() {
 				l.Errorf("%s logged a line that is no JSON: %.300s", replica.name, line)
 				continue
 			}
-			if entry["level"] == "ERROR" {
+			if entry["level"] == "ERROR" && !l.excusedLine(entry) {
 				l.Errorf("nothing was wrong, and %s logged an error: %s", replica.name, line)
 			}
 			for _, what := range secretsIn(line, secrets) {

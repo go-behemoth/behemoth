@@ -7,6 +7,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -22,14 +23,25 @@ type User struct {
 	Username string // empty for a user who has none
 	Phone    string // empty until the user confirmed it
 
-	mu           sync.Mutex
-	exists       bool // Behemoth said that it created the user, and didn't delete it
-	oldPasswords []string
-	factors      map[string]bool // the methods of the second factor that are on
-	totpSecret   string
-	totpStep     int64 // the last step whose code was used
-	recovery     []string
+	mu             sync.Mutex
+	state          presence
+	unsureEmail    bool            // a change of Email had no clear answer
+	oldPasswords   []string        // never work again
+	maybePasswords []string        // work if a change without a clear answer was done
+	factors        map[string]bool // the methods of the second factor that are on for sure
+	totpSecret     string
+	totpStep       int64 // the last step whose code was used
+	recovery       []string
 }
+
+// presence is whether Behemoth has a user.
+type presence int
+
+const (
+	absent     presence = iota // never created, or deleted
+	maybeThere                 // a sign-up or a deletion had no clear answer
+	there
+)
 
 // NewUser returns a person without an account, with an address and a password
 // of their own.
@@ -73,25 +85,52 @@ func (l *Lab) SignedIn() (*Client, *User) {
 func (u *User) created(id string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.exists = true
+	u.state = there
 	if u.ID == "" {
 		u.ID = id
 	}
 }
 
+func (u *User) mayExist() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.state = maybeThere
+}
+
 func (u *User) deleted() {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.exists = false
+	u.state = absent
 }
 
 func (u *User) setPassword(password string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.Password != "" {
-		u.oldPasswords = append(u.oldPasswords, u.Password)
+	for _, old := range append(u.maybePasswords, u.Password) {
+		if old != "" && old != password {
+			u.oldPasswords = append(u.oldPasswords, old)
+		}
 	}
-	u.Password = password
+	u.Password, u.maybePasswords = password, nil
+}
+
+// maySetPassword records a change to password that had no clear answer.
+func (u *User) maySetPassword(password string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.maybePasswords = append(u.maybePasswords, password)
+}
+
+func (u *User) mayHave(password string) bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Contains(u.maybePasswords, password)
+}
+
+func (u *User) mayChangeEmail() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.unsureEmail = true
 }
 
 // hasSecondFactor reports whether a method of the second factor is on.

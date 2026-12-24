@@ -17,7 +17,14 @@
 //
 // Bubble runs a scenario on a fake clock, for what takes days or weeks.
 //
-// Several replicas, faults, gateways, and containers are not built yet. docs/internal/plans/scenario_tests.md has the plan.
+// Database and Redis make the two storages slow, silent, or unreachable, and
+// Restore ends that. A proxy in front of each one causes these faults, and the
+// driver inside the replica causes those that a proxy can't. Both are always
+// there, so a scenario needs no preparation.
+//
+// Several replicas, gateways, and containers are not built yet, and neither are
+// faults of the outside services. docs/internal/plans/scenario_tests.md has the
+// plan.
 package lab
 
 import (
@@ -28,8 +35,11 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -77,21 +87,37 @@ type running struct {
 	turn     atomic.Int64 // counts the requests, which the replicas take in turn
 	record   *record
 
-	bubble     bool          // whether the clock is fake
-	eventLimit time.Duration // how long to wait for an event of the webhooks plugin
+	bubble        bool          // whether the clock is fake
+	eventLimit    time.Duration // how long to wait for an event of the webhooks plugin
+	recoveryLimit time.Duration // how long the system may take to work again after a fault
+
+	database *testutils.Proxy // in front of the database, or nil for SQLite
+	redis    *testutils.Proxy // in front of Redis, or nil without one
+	sql      bool             // whether the replicas' driver can cause faults
+
+	faultMu sync.Mutex
+	windows []window // when something was broken: the last one is open until Restore
 }
 
-func newRunning() *running { return &running{record: newRecord(), eventLimit: answerLimit} }
+func newRunning() *running {
+	return &running{record: newRecord(), eventLimit: answerLimit, recoveryLimit: 10 * time.Second}
+}
+
+// Need is something that a scenario can't run without.
+type Need int
+
+// NeedsRedis makes a scenario run with a Redis, whatever -kv says.
+const NeedsRedis Need = iota
 
 // Run runs a scenario once for each combination of components that the flags
 // name, each as a subtest with a system of its own. A combination that needs
 // Docker is skipped under go test -short.
-func Run(t *testing.T, scenario func(l *Lab)) {
+func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	t.Helper()
 	if len(chosen) == 0 {
 		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
 	}
-	for _, components := range chosen {
+	for _, components := range meeting(needs, chosen) {
 		t.Run(components.name(), func(t *testing.T) {
 			l := &Lab{TB: t, t: t, running: newRunning()}
 			l.start(components)
@@ -99,6 +125,23 @@ func Run(t *testing.T, scenario func(l *Lab)) {
 			l.finish()
 		})
 	}
+}
+
+// meeting returns the combinations of all, changed to meet needs.
+func meeting(needs []Need, all []combination) []combination {
+	if !slices.Contains(needs, NeedsRedis) {
+		return all
+	}
+	var found []combination
+	seen := map[string]bool{}
+	for _, c := range all {
+		c.kv = kvRedis
+		if !seen[c.name()] {
+			seen[c.name()] = true
+			found = append(found, c)
+		}
+	}
+	return found
 }
 
 // Part runs a part of the scenario as a subtest on the same system, so that a
@@ -121,15 +164,27 @@ func (l *Lab) start(components combination) {
 		if testing.Short() {
 			l.Skip("starts a Redis container")
 		}
-		_, url, stop := testutils.StartRedis(l.TB, context.Background())
+		_, address, stop := testutils.StartRedis(l.TB, context.Background())
 		l.Cleanup(stop)
-		redis = url
+		server, err := url.Parse(address)
+		if err != nil {
+			l.Fatal(err)
+		}
+		l.redis = testutils.NewProxy(l.TB, server.Host)
+		server.Host = l.redis.Address()
+		redis = server.String()
 	}
-	cfg := newConfig(components, startDatabase(l.TB, components.database))
-	cfg.Outside, cfg.Redis = l.serve(l.outside), redis
-	if err := createTables(l.Context(), components.database, cfg.DSN); err != nil {
+	dsn := startDatabase(l.TB, components.database)
+	if err := createTables(l.Context(), components.database, dsn); err != nil {
 		l.Fatalf("create the tables: %v", err)
 	}
+	dsn, proxy, err := components.database.BehindProxy(l.TB, dsn)
+	if err != nil {
+		l.Fatal(err)
+	}
+	l.database, l.sql = proxy, components.database.IsSQL()
+	cfg := newConfig(components, dsn)
+	cfg.Outside, cfg.Redis = l.serve(l.outside), redis
 	replica, err := startReplica(l.TB, "replica 1", cfg)
 	if err != nil {
 		l.Fatal(err)
@@ -157,6 +212,11 @@ func startDatabase(t testing.TB, database testutils.Database) (dsn string) {
 		// that while another connection writes, unless the transaction takes
 		// the write lock at its start. docs/api/username.md asks for this.
 		dsn += "&_txlock=immediate"
+	}
+	if database.Name == "mongo" {
+		// The driver waits 30 seconds for a server that is gone, and every
+		// request waits with it.
+		dsn += "?serverSelectionTimeoutMS=2000"
 	}
 	return dsn
 }

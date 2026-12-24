@@ -9,7 +9,6 @@ import (
 // end of the run read it.
 type record struct {
 	mu       sync.Mutex
-	unknown  []string // the requests with an unknown outcome
 	users    []*User
 	sessions map[string]*session  // by token
 	until    map[string]time.Time // when the cookie of a session token expires
@@ -22,6 +21,7 @@ type session struct {
 	user    *User
 	pending bool   // it waits for a second factor
 	ended   string // what ended it, or empty while it works
+	unsure  bool   // an operation without a clear answer may have ended it
 }
 
 // usedLink is a link of a message that did what it is for.
@@ -86,6 +86,16 @@ func (r *record) end(token, operation string) {
 	defer r.mu.Unlock()
 	if s := r.sessions[token]; s != nil && s.ended == "" {
 		s.ended = operation
+	}
+}
+
+// mayEnd records that an operation without a clear answer may have ended the
+// session of token.
+func (r *record) mayEnd(token string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if s := r.sessions[token]; s != nil {
+		s.unsure = true
 	}
 }
 

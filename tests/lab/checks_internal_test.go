@@ -2,12 +2,15 @@ package lab
 
 import (
 	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/go-behemoth/behemoth/core/hooks"
 )
 
 // The tests in this file break an invariant, or put something false into the
@@ -23,6 +26,30 @@ type complaints struct {
 
 func (c *complaints) Errorf(format string, args ...any) {
 	c.found = append(c.found, fmt.Sprintf(format, args...))
+}
+
+func (c *complaints) Fatal(args ...any) {
+	c.Errorf("%s", fmt.Sprint(args...))
+	runtime.Goexit()
+}
+
+func (c *complaints) Fatalf(format string, args ...any) {
+	c.Errorf(format, args...)
+	runtime.Goexit()
+}
+
+// ends runs do on a goroutine that it may end, and returns the complaints.
+func ends(t *testing.T, l *Lab, do func()) string {
+	t.Helper()
+	heard := &complaints{TB: t}
+	l.TB = heard
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		do()
+	}()
+	<-done
+	return strings.Join(heard.found, "\n")
 }
 
 // broken starts a system, runs change on it, and returns what the checks at
@@ -122,6 +149,24 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 		{"a secret in an event", func(l *Lab) {
 			l.record.secret(l.SignUp().Email, "an address")
 		}, "the receiver of the webhooks got a secret (an address)"},
+		{"two passwords that work", func(l *Lab) {
+			u := l.SignUp()
+			u.maySetPassword(u.Password)
+		}, "signed in with 2 passwords"},
+		{"a lost user after a fault", func(l *Lab) {
+			u := l.SignUp()
+			l.Database().Delay(time.Millisecond)
+			u.oldPasswords, u.Password = []string{u.Password}, NewPassword()
+			u.maySetPassword(NewPassword())
+		}, "can't sign in with their password"},
+		{"an answer that failed after the fault", func(l *Lab) {
+			l.Database().Refuse()
+			l.Client().SignIn(l.NewUser()).MustFail()
+			l.Restore()
+			l.setDriverFault(fault{Refuse: true}) // the lab doesn't know
+			l.Client().SignIn(l.NewUser())
+			l.setDriverFault(fault{})
+		}, "nothing was wrong, and a request had no clear answer"},
 		{"a secret in the log", func(l *Lab) {
 			l.Client().SignIn(l.NewUser()) // refused, and Behemoth logs why
 			l.record.secret("invalid email or password", "a password")
@@ -157,6 +202,85 @@ func TestLogChecks(t *testing.T) {
 			assert.Contains(t, strings.Join(heard.found, "\n"), tc.want)
 		})
 	}
+}
+
+// An error in the log is excused while something is broken, and only then.
+func TestErrorsDuringAFaultAreExcused(t *testing.T) {
+	l := &Lab{TB: t, t: t, running: newRunning()}
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	l.windows = []window{{from: at, to: at.Add(time.Minute)}, {from: at.Add(time.Hour)}}
+	for after, want := range map[time.Duration]bool{-time.Second: false, 0: true, time.Second: true, 2 * time.Minute: false, 2 * time.Hour: true} {
+		entry := map[string]any{"time": at.Add(after).Format(time.RFC3339Nano)}
+		assert.Equal(t, want, l.excusedLine(entry), "%s after the first fault", after)
+	}
+	assert.False(t, l.excusedLine(map[string]any{}), "a line without a time")
+	assert.True(t, l.excused(at.Add(-time.Minute), at.Add(2*time.Minute)), "a request that began before the fault and ended after it")
+}
+
+// A fault replaces the one before it, whether the proxy or the driver causes
+// them. Without that, the second sign-up would be slow.
+func TestAFaultReplacesTheOneBefore(t *testing.T) {
+	const slow = 700 * time.Millisecond // a rate-limit count gives up before that
+	Run(t, func(l *Lab) {
+		l.Database().Delay(slow)
+		l.Client().SignUp(l.NewUser()).MustFail()
+		l.Database().Break("no_such_table", 0)
+		l.Client().SignUp(l.NewUser()).MustBeDone()
+		l.Database().Break("users", 0)
+		l.Client().SignUp(l.NewUser()).MustFail()
+		l.Database().Delay(time.Millisecond)
+		l.Client().SignUp(l.NewUser()).MustBeDone()
+	})
+}
+
+// Restore fails the test when the system doesn't work again.
+func TestRestoreFindsASystemThatStaysBroken(t *testing.T) {
+	l := &Lab{TB: t, t: t, running: newRunning()}
+	l.recoveryLimit = 50 * time.Millisecond
+	l.start(chosen[0])
+	l.breaks()
+	l.setDriverFault(fault{Refuse: true})
+	l.sql = false // so that Restore does not end the fault
+	assert.Contains(t, ends(t, l, l.Restore), "replica 1 does not work")
+}
+
+// The methods that a run can't have say so.
+func TestMisuse(t *testing.T) {
+	run, bubble := &Lab{t: t, running: newRunning()}, &Lab{t: t, running: newRunning()}
+	bubble.bubble = true
+	for want, do := range map[string]struct {
+		l  *Lab
+		do func()
+	}{
+		"Pass needs a Bubble":    {run, func() { run.Pass(time.Hour) }},
+		"pass NeedsRedis to Run": {run, func() { run.Redis().Hang() }},
+		"a Bubble has no Part":   {bubble, func() { bubble.Part("one", nil) }},
+		"a Bubble has no faults": {bubble, func() { bubble.Database().Refuse() }},
+		"a Bubble has no events": {bubble, func() { bubble.Event(hooks.HookUserCreated, &User{}) }},
+	} {
+		assert.Contains(t, ends(t, do.l, do.do), want)
+	}
+}
+
+// A failure in a KnownIssue skips its part, and the scenario goes on.
+func TestKnownIssue(t *testing.T) {
+	l := &Lab{TB: t, t: t, running: newRunning()}
+	var ran []string
+	l.KnownIssue("M1", "an error", func(l *Lab) {
+		l.Errorf("one")
+		ran = append(ran, "an error")
+	})
+	l.KnownIssue("M1", "a failed requirement", func(l *Lab) {
+		require.Equal(l, 1, 2)
+		ran = append(ran, "never")
+	})
+	l.KnownIssue("M1", "a fatal error", func(l *Lab) {
+		l.Fatal("two")
+		ran = append(ran, "never")
+	})
+	l.KnownIssue("M1", "nothing", func(l *Lab) { ran = append(ran, "nothing") })
+	assert.Equal(t, []string{"an error", "nothing"}, ran)
+	assert.False(t, t.Failed())
 }
 
 // The codes of RFC 6238, appendix B, cut to six digits.

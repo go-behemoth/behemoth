@@ -14,6 +14,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/go-sql-driver/mysql"
+	goredis "github.com/redis/go-redis/v9"
+
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
@@ -42,11 +45,29 @@ func runReplica(config string) int {
 	}()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
-	if err := replica(ctx, config, telemetry.NewJSONLogger(os.Stdout, slog.LevelDebug)); err != nil {
+	logger := telemetry.NewJSONLogger(os.Stdout, slog.LevelDebug)
+	_ = mysql.SetLogger(driverLog{logger}) // it refuses only nil
+	goredis.SetLogger(driverLog{logger})
+	if err := replica(ctx, config, logger); err != nil {
 		fmt.Fprintln(os.Stderr, "lab: the replica failed:", err)
 		return 1
 	}
 	return 0
+}
+
+// driverLog sends what the clients of MySQL and Redis log, such as a closed
+// connection, to the replica's log. By default it goes to standard error, where
+// the lab looks for panics.
+type driverLog struct{ logger telemetry.Logger }
+
+// Print is the method that MySQL's driver calls.
+func (l driverLog) Print(args ...any) {
+	l.logger.Warn(context.Background(), "the MySQL driver: "+fmt.Sprint(args...), nil)
+}
+
+// Printf is the method that go-redis calls.
+func (l driverLog) Printf(ctx context.Context, format string, args ...any) {
+	l.logger.Warn(ctx, "go-redis: "+fmt.Sprintf(format, args...), nil)
 }
 
 func replica(ctx context.Context, config string, logger telemetry.Logger) error {
