@@ -229,8 +229,27 @@ jobs:
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+    # Docker Hub can refuse a runner. With this, Docker asks Google's public
+    # cache first and Docker Hub second, for the images of BuildKit and of the
+    # kind node. The databases of tests/image have a fallback of their own in
+    # tests/testutils.
+    - name: Make mirror.gcr.io Docker's mirror of Docker Hub
+      run: |
+        config=/etc/docker/daemon.json
+        [ -s "$config" ] || echo '{}' | sudo tee "$config"
+        jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$config" > "$RUNNER_TEMP/daemon.json"
+        sudo cp "$RUNNER_TEMP/daemon.json" "$config"
+        sudo systemctl reload docker
+        timeout 20 sh -c 'until docker info --format "{{.RegistryConfig.Mirrors}}" | grep mirror.gcr.io; do sleep 1; done'
+
+    # BuildKit pulls the base images itself and doesn't read Docker's
+    # settings, so it gets the same mirror here.
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      with:
+        buildkitd-config-inline: |
+          [registry."docker.io"]
+            mirrors = ["mirror.gcr.io"]
 
     # GitHub's cache keeps the layers between runs. The layer of the module
     # downloads changes only with a go.mod or a go.sum, so a run usually

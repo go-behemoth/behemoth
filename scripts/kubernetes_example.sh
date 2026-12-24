@@ -12,7 +12,8 @@
 #   1. creates the kind cluster behemoth-example, after it deletes one of
 #      that name, and loads IMAGE into it as behemothd:local, the image the
 #      example names
-#   2. starts PostgreSQL in the cluster, which the example doesn't include
+#   2. loads the image of PostgreSQL, which the example doesn't include, and
+#      starts it in the cluster
 #   3. creates the two Secrets, as the README does
 #   4. runs the review Job and checks that it prints SQL, then runs the
 #      migration Job, and applies the service
@@ -34,6 +35,7 @@ set -euo pipefail
 
 CLUSTER=behemoth-example
 LOCAL_IMAGE=behemothd:local
+POSTGRES_IMAGE=postgres:18-alpine
 
 die() { echo "kubernetes_example: $*" >&2; exit 1; }
 step() { echo; echo "== $*"; }
@@ -126,7 +128,14 @@ kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 3m
 kind load docker-image "$LOCAL_IMAGE" --name "$CLUSTER"
 
 step "PostgreSQL"
-kubectl apply -f - <<'EOF'
+# The cluster would pull the image without Docker's mirrors and login, so
+# Docker pulls it. The archive holds one platform: "kind load docker-image"
+# asks for all of them, and fails when Docker's containerd image store has
+# pulled only one.
+docker image inspect "$POSTGRES_IMAGE" >/dev/null 2>&1 || docker pull -q "$POSTGRES_IMAGE"
+docker save --platform "linux/$(docker version --format '{{.Server.Arch}}')" -o "$WORK/postgres.tar" "$POSTGRES_IMAGE"
+kind load image-archive "$WORK/postgres.tar" --name "$CLUSTER"
+kubectl apply -f - <<EOF
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -142,7 +151,7 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:18-alpine
+          image: $POSTGRES_IMAGE
           env:
             - {name: POSTGRES_USER, value: behemoth}
             - {name: POSTGRES_PASSWORD, value: behemoth}
