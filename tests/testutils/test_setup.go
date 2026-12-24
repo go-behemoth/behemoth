@@ -454,7 +454,7 @@ func SetupBunTestDBWithSchema(t *testing.T, schema string) (db *bun.DB, cleanup 
 // StartRedis starts a Redis container with opts applied, such as
 // testcontainers.WithCmdArgs("--requirepass", "secret"), and returns the URL
 // of its server, without a password. stop terminates the container.
-func StartRedis(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (c *redis.RedisContainer, url string, stop func()) {
+func StartRedis(t testing.TB, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (c *redis.RedisContainer, url string, stop func()) {
 	t.Helper()
 	c, err := redis.Run(ctx, PulledImage(t, ctx, RedisImage()), opts...)
 	stop = func() { _ = testcontainers.TerminateContainer(c) }

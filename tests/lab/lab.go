@@ -1,0 +1,173 @@
+// Package lab runs Behemoth as a system, for tests that send it traffic. A
+// scenario is a test that calls Run. The components it runs on are chosen by
+// the flags of the test:
+//
+//	go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis
+//	go test ./lab -db all -timeout 60m
+//
+// For each run of a scenario, the lab starts:
+//
+//   - the database, and a Redis when -kv asks for one
+//   - a replica: a process with Behemoth and every plugin
+//   - fakes of the services around Behemoth, which receive its messages and
+//     sign users in with OAuth
+//
+// A scenario names no component, so the same one runs on all of them.
+//
+// Several replicas, faults, gateways, containers, and a fake clock are not
+// built yet. docs/internal/plans/scenario_tests.md has the plan.
+package lab
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"os"
+	"testing"
+
+	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/tests/testutils"
+)
+
+// chosen holds the combinations that the flags name. Main sets it before any
+// test runs, and nothing changes it afterwards. It is a variable of the package
+// because a test can't be given what TestMain read from the flags.
+var chosen []combination
+
+// Main runs the tests of a package of scenarios, and exits. Call it from
+// TestMain, and do nothing before: in the process of a replica, it runs the
+// replica instead.
+func Main(m *testing.M) {
+	if config := os.Getenv(replicaVariable); config != "" {
+		os.Exit(runReplica(config))
+	}
+	options := newOptions()
+	options.register(flag.CommandLine)
+	flag.Parse()
+	var err error
+	if chosen, err = options.combinations(); err != nil {
+		fmt.Fprintln(os.Stderr, "lab:", err)
+		os.Exit(2)
+	}
+	os.Exit(m.Run())
+}
+
+// Lab is the system that one run of a scenario uses. It is also the
+// testing.TB of the run.
+type Lab struct {
+	testing.TB
+
+	replicas []*Replica
+	outside  *outsideServices
+}
+
+// Run runs a scenario once for each combination of components that the flags
+// name, each as a subtest with a system of its own. A combination that needs
+// Docker is skipped under go test -short.
+func Run(t *testing.T, scenario func(l *Lab)) {
+	t.Helper()
+	if len(chosen) == 0 {
+		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
+	}
+	for _, components := range chosen {
+		t.Run(components.name(), func(t *testing.T) {
+			l := &Lab{TB: t}
+			l.start(components)
+			scenario(l)
+			l.finish()
+		})
+	}
+}
+
+// start starts the components. The end of the test stops them, in the reverse
+// order, whether or not finish ran.
+func (l *Lab) start(components combination) {
+	l.Helper()
+	outside, err := newOutside()
+	if err != nil {
+		l.Fatal(err)
+	}
+	l.outside = outside
+	cfg := systemConfig{
+		Database: components.database.Name, Router: components.router.name,
+		Secrets: map[int]string{1: masterSecret()}, Current: 1,
+		Outside: l.serve(outside),
+	}
+	if components.kv == kvRedis {
+		if testing.Short() {
+			l.Skip("starts a Redis container")
+		}
+		_, url, stop := testutils.StartRedis(l.TB, context.Background())
+		l.Cleanup(stop)
+		cfg.Redis = url
+	}
+	cfg.DSN = components.database.Start(l.TB)
+	if err := createTables(l.Context(), components.database, cfg.DSN); err != nil {
+		l.Fatalf("create the tables: %v", err)
+	}
+	replica, err := startReplica(l.TB, "replica 1", cfg)
+	if err != nil {
+		l.Fatal(err)
+	}
+	l.Cleanup(func() {
+		replica.kill()
+		if l.Failed() {
+			l.Logf("the end of the log of %s:\n%s", replica.name, replica.tail())
+		}
+	})
+	l.replicas = append(l.replicas, replica)
+}
+
+// finish ends a scenario that has run to its end: it checks that the
+// services outside Behemoth got what they expect, and stops the replicas.
+func (l *Lab) finish() {
+	l.Helper()
+	for _, refusal := range l.outside.refusals() {
+		l.Errorf("a service outside Behemoth refused a request: %s", refusal)
+	}
+	for _, replica := range l.replicas {
+		if err := replica.stop(); err != nil {
+			l.Error(err)
+		}
+	}
+}
+
+// serve serves handler on a free port until the test's end, and returns its
+// address.
+func (l *Lab) serve(handler http.Handler) string {
+	l.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		l.Fatal(err)
+	}
+	server := serverOf(handler)
+	go func() { _ = server.Serve(listener) }()
+	l.Cleanup(func() { _ = server.Close() })
+	return listener.Addr().String()
+}
+
+// createTables creates every table of the plugins, as an application's first
+// migration does.
+func createTables(ctx context.Context, database testutils.Database, dsn string) error {
+	app, err := engine.Prepare(newPlugins().list, engine.PrepareConfig{})
+	if err != nil {
+		return err
+	}
+	opened, err := database.Open(dsn, app.Resolver)
+	if err != nil {
+		return err
+	}
+	defer opened.Close()
+	return opened.CreateTables(ctx, app.Schemas.All())
+}
+
+// masterSecret returns a new master secret.
+func masterSecret() string {
+	b := make([]byte, 32)
+	_, _ = rand.Read(b) // never fails
+	return hex.EncodeToString(b)
+}
