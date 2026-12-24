@@ -12,7 +12,8 @@
 //   - fakes of the services around Behemoth, which receive its messages and
 //     sign users in with OAuth
 //
-// A scenario names no component, so the same one runs on all of them.
+// A scenario sends its requests through a Client, and names no component, so
+// the same scenario runs on all of them.
 //
 // Several replicas, faults, gateways, containers, and a fake clock are not
 // built yet. docs/internal/plans/scenario_tests.md has the plan.
@@ -27,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-behemoth/behemoth/engine"
@@ -57,12 +59,20 @@ func Main(m *testing.M) {
 }
 
 // Lab is the system that one run of a scenario uses. It is also the
-// testing.TB of the run.
+// testing.TB of the run, or of the part of it that Part started.
 type Lab struct {
 	testing.TB
+	t *testing.T
+	*running
+}
 
+// running is what the parts of one run share.
+type running struct {
 	replicas []*Replica
 	outside  *outsideServices
+	clients  atomic.Int64 // counts the clients, each of which gets an address
+	turn     atomic.Int64 // counts the requests, which the replicas take in turn
+	record   *record
 }
 
 // Run runs a scenario once for each combination of components that the flags
@@ -75,12 +85,19 @@ func Run(t *testing.T, scenario func(l *Lab)) {
 	}
 	for _, components := range chosen {
 		t.Run(components.name(), func(t *testing.T) {
-			l := &Lab{TB: t}
+			l := &Lab{TB: t, t: t, running: &running{record: newRecord()}}
 			l.start(components)
 			scenario(l)
 			l.finish()
 		})
 	}
+}
+
+// Part runs a part of the scenario as a subtest on the same system, so that a
+// part that fails doesn't end the others.
+func (l *Lab) Part(name string, part func(l *Lab)) {
+	l.Helper()
+	l.t.Run(name, func(t *testing.T) { part(&Lab{TB: t, t: t, running: l.running}) })
 }
 
 // start starts the components. The end of the test stops them, in the reverse

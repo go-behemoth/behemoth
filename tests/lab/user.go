@@ -1,0 +1,152 @@
+package lab
+
+import (
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha1"
+	"encoding/base32"
+	"encoding/binary"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+)
+
+// User is a person with an account, or one who is about to have it. The
+// methods of a Client keep it as Behemoth should have it: a password reset
+// that was done changes Password, for example.
+type User struct {
+	ID       string
+	Email    string
+	Password string // empty for a user who has none
+	Username string // empty for a user who has none
+	Phone    string // empty until the user confirmed it
+
+	mu           sync.Mutex
+	exists       bool // Behemoth said that it created the user, and didn't delete it
+	oldPasswords []string
+	factors      map[string]bool // the methods of the second factor that are on
+	totpSecret   string
+	totpStep     int64 // the last step whose code was used
+	recovery     []string
+}
+
+// NewUser returns a person without an account, with an address and a password
+// of their own.
+func (l *Lab) NewUser() *User {
+	name := strings.ToLower(rand.Text()[:10])
+	u := &User{Email: name + "@example.com", Password: "correct horse " + rand.Text(), factors: map[string]bool{}}
+	l.record.mu.Lock()
+	defer l.record.mu.Unlock()
+	l.record.users = append(l.record.users, u)
+	return u
+}
+
+// NewPhone returns a phone number that nobody has.
+func (l *Lab) NewPhone() string {
+	var b [4]byte
+	_, _ = rand.Read(b[:]) // never fails
+	return fmt.Sprintf("+1415%010d", binary.BigEndian.Uint32(b[:]))
+}
+
+// NewPassword returns a password that nobody has.
+func NewPassword() string { return "battery staple " + rand.Text() }
+
+// SignUp returns a new user who signed up with an email and a password.
+func (l *Lab) SignUp() *User {
+	l.Helper()
+	u := l.NewUser()
+	l.Client().SignUp(u).MustBeDone()
+	return u
+}
+
+// SignedIn returns a new user, and the client they are signed in at.
+func (l *Lab) SignedIn() (*Client, *User) {
+	l.Helper()
+	u, c := l.SignUp(), l.Client()
+	c.SignIn(u).MustBeDone()
+	return c, u
+}
+
+func (u *User) created(id string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.exists = true
+	if id != "" {
+		u.ID = id
+	}
+}
+
+func (u *User) deleted() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.exists = false
+}
+
+func (u *User) setPassword(password string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.Password != "" {
+		u.oldPasswords = append(u.oldPasswords, u.Password)
+	}
+	u.Password = password
+}
+
+// hasSecondFactor reports whether a method of the second factor is on.
+func (u *User) hasSecondFactor() bool {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return len(u.factors) > 0
+}
+
+func (u *User) setFactor(method string, on bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if on {
+		u.factors[method] = true
+	} else {
+		delete(u.factors, method)
+	}
+}
+
+// RecoveryCode returns a recovery code that the user has not used.
+func (u *User) RecoveryCode() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if len(u.recovery) == 0 {
+		return ""
+	}
+	code := u.recovery[0]
+	u.recovery = u.recovery[1:]
+	return code
+}
+
+// totpPeriod is the length of a step of TOTP.
+const totpPeriod = 30 * time.Second
+
+// TOTPCode returns a code of the user's authenticator app that it has not
+// returned before. Behemoth takes each code once, and accepts the code of the
+// next 30-second step too. A second call within a step therefore returns the
+// next step's code, and a third call waits until that step begins.
+func (u *User) TOTPCode() string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	step := max(time.Now().Unix()/int64(totpPeriod.Seconds()), u.totpStep+1)
+	u.totpStep = step
+	time.Sleep(time.Until(time.Unix((step-1)*int64(totpPeriod.Seconds()), 0)))
+	return totpCode(u.totpSecret, step)
+}
+
+// totpCode computes a code as RFC 6238 describes, with SHA-1 and six digits.
+// It shares no code with the plugin, so that a mistake in the plugin shows.
+func totpCode(secret string, step int64) string {
+	key, err := base32.StdEncoding.WithPadding(base32.NoPadding).DecodeString(strings.TrimRight(secret, "="))
+	if err != nil {
+		return ""
+	}
+	mac := hmac.New(sha1.New, key)
+	_ = binary.Write(mac, binary.BigEndian, step) // a hash takes every write
+	sum := mac.Sum(nil)
+	at := sum[len(sum)-1] & 0xf
+	return fmt.Sprintf("%06d", (binary.BigEndian.Uint32(sum[at:])&0x7fffffff)%1_000_000)
+}
