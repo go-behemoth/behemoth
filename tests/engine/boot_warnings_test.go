@@ -173,6 +173,52 @@ func TestBootWarnsAboutPlainHTTPTrustedOrigins(t *testing.T) {
 	}
 }
 
+// Boot warns while a password hash holds less memory than OWASP recommends
+// for its number of passes. Its five settings count as equally strong, so
+// none of them gets the warning, and neither do the defaults.
+func TestBootWarnsAboutWeakPasswordHashes(t *testing.T) {
+	const mib = 1024 // in KiB
+	for name, tc := range map[string]struct {
+		params *crypto.Params
+		least  uint32 // the warning's least_memory_kib; 0: no warning
+	}{
+		"no params":                         {nil, 0},
+		"all zero":                          {&crypto.Params{}, 0},
+		"1 pass":                            {&crypto.Params{Memory: 46 * mib, Iterations: 1, Parallelism: 1}, 0},
+		"2 passes":                          {&crypto.Params{Memory: 19 * mib, Iterations: 2, Parallelism: 1}, 0},
+		"3 passes":                          {&crypto.Params{Memory: 12 * mib, Iterations: 3, Parallelism: 1}, 0},
+		"4 passes":                          {&crypto.Params{Memory: 9 * mib, Iterations: 4, Parallelism: 1}, 0},
+		"5 passes":                          {&crypto.Params{Memory: 7 * mib, Iterations: 5, Parallelism: 1}, 0},
+		"more passes":                       {&crypto.Params{Memory: 7 * mib, Iterations: 20, Parallelism: 1}, 0},
+		"1 pass over the default memory":    {&crypto.Params{Iterations: 1}, 0},
+		"1 pass, under":                     {&crypto.Params{Memory: 46*mib - 1, Iterations: 1, Parallelism: 1}, 46 * mib},
+		"2 passes, under":                   {&crypto.Params{Memory: 19*mib - 1, Iterations: 2, Parallelism: 1}, 19 * mib},
+		"3 passes, under":                   {&crypto.Params{Memory: 12*mib - 1, Iterations: 3, Parallelism: 1}, 12 * mib},
+		"4 passes, under":                   {&crypto.Params{Memory: 9*mib - 1, Iterations: 4, Parallelism: 1}, 9 * mib},
+		"5 passes, under":                   {&crypto.Params{Memory: 7*mib - 1, Iterations: 5, Parallelism: 1}, 7 * mib},
+		"many passes over too little":       {&crypto.Params{Memory: 7*mib - 1, Iterations: 20, Parallelism: 1}, 7 * mib},
+		"too little for the default passes": {&crypto.Params{Memory: 64}, 12 * mib},
+		"a test's fast hashes":              {&crypto.Params{Memory: 8, Iterations: 1, Parallelism: 1}, 46 * mib},
+	} {
+		t.Run(name, func(t *testing.T) {
+			warnings := bootWarnings(t, engine.BootConfig{
+				Crypto:    crypto.Config{Password: tc.params},
+				RateLimit: core.RateLimitConfig{Timeout: core.DefaultRateLimitTimeout},
+			})
+			if tc.least == 0 {
+				assert.Empty(t, warnings)
+				return
+			}
+			require.Len(t, warnings, 1)
+			assert.Contains(t, warnings[0].Message, "crypto.Config.Password is weaker than the least OWASP recommends")
+			set := tc.params.WithDefaults()
+			assert.EqualValues(t, set.Memory, warnings[0].Fields["memory_kib"])
+			assert.EqualValues(t, set.Iterations, warnings[0].Fields["iterations"])
+			assert.EqualValues(t, tc.least, warnings[0].Fields["least_memory_kib"])
+		})
+	}
+}
+
 // A plugin whose AllowInsecureURL is set warns at every start, in a process
 // that serves no route too, since a worker can send links. Without the
 // setting, a plain-HTTP page stops the start, except on localhost.

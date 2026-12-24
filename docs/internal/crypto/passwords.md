@@ -23,7 +23,7 @@ $argon2id$v=19$m=65536,t=3,p=4,kv=1$<salt>$<key>
 
 ### Params
 
-`Config.Password` is a `*Params`. `Params.withDefaults` fills each zero field from `DefaultParams`, so a configuration that sets only `Memory` is complete, as [`../guidelines/service_ready_components.md`](../guidelines/service_ready_components.md) asks of every option. The hasher keeps that copy, not the caller's struct. `New` and `NewArgon2idHasher` refuse these values with a configuration error:
+`Config.Password` is a `*Params`. `Params.WithDefaults` fills each zero field from `DefaultParams`, so a configuration that sets only `Memory` is complete, as [`../guidelines/service_ready_components.md`](../guidelines/service_ready_components.md) asks of every option. The hasher keeps that copy, not the caller's struct. `New` and `NewArgon2idHasher` refuse these values with a configuration error (`Params.checked`):
 
 | Value | Why |
 | --- | --- |
@@ -33,7 +33,7 @@ $argon2id$v=19$m=65536,t=3,p=4,kv=1$<salt>$<key>
 
 A zero `Iterations` also panicked at the first hash, and now takes the default.
 
-`Memory` and `Iterations` have no floor above Argon2id's own. They trade memory for passes (OWASP lists several equivalent pairs), and the tests run with 1 MiB and one pass.
+`Memory` and `Iterations` have no floor above Argon2id's own, and the tests run with 1 MiB and one pass. `Boot` warns at every start while they are weaker than the least OWASP recommends (`leastHashMemory` in `engine/init.go`). OWASP lists five pairs that it counts as equally strong, so the least memory depends on the passes: 46 MiB for 1, 19 MiB for 2, 12 MiB for 3, 9 MiB for 4, and 7 MiB for 5. See [*Weak password hashes get a warning*](../security/relaxed_settings.md#weak-password-hashes-get-a-warning).
 
 The floors apply to the hasher's own params. `Verify` runs with the params written in the stored hash, so a hash made before a change still verifies.
 

@@ -1,6 +1,6 @@
 # Relaxed settings
 
-Behemoth has no development mode. When development needs a protection relaxed, the application turns on a setting named for what it relaxes. `Boot` then logs a Warn line about it at every start, and a plugin does so for a setting of its own. This document lists those settings, their warnings, the combinations `Boot` refuses, and the relaxation that has no warning yet. It is current as of 2026-12-24.
+Behemoth has no development mode. When development needs a protection relaxed, the application turns on a setting named for what it relaxes. `Boot` then logs a Warn line about it at every start, and a plugin does so for a setting of its own. This document lists those settings, their warnings, and the combinations `Boot` refuses. It is current as of 2026-12-24.
 
 `Boot` writes the warnings to the application's logger, with the component `boot`. When the application set no logger, it writes them to standard error. A plugin's warning goes to the same logger, with the plugin's name as the component, and is dropped without a logger. [`../telemetry/logging.md`](../telemetry/logging.md) gives the text of each line and its fields.
 
@@ -19,6 +19,7 @@ Each setting is off by default, so a configuration that leaves them all out keep
 | `PrepareConfig.SkipSecretVersions` | `Boot` records no version of the master secret, and a start without a version that values still depend on goes unnoticed. Meant for a deployment that never retires a version. See ADR-0016. | `PrepareConfig.SkipSecretVersions is set` | at every start | nothing |
 | `BootConfig.AllowMissingSecretVersions` | `Boot` starts without the versions it lists, although `secret_versions` records them and they aren't retired. Meant for a version whose secret is lost, until `Instance.RetireVersion` retires it. See ADR-0016. | `BootConfig.AllowMissingSecretVersions is set`, with the fields `versions` and `missing` | at every start while the list isn't empty and the table is on | a version under 1 |
 | An `http` origin in `RouterConfig.TrustedOrigins` | The origin check accepts requests from a page served over plain HTTP, which anyone on the network path can change. Meant for an internal host without TLS. | `RouterConfig.TrustedOrigins has plain-HTTP origins` | at a start that serves routes under a cookie delivery, with an `https` base URL. `localhost` and the loopback addresses get no warning. | nothing |
+| `crypto.Config.Password` under OWASP's least Argon2id settings | Each password is faster to guess for someone who has the password hashes and the master secret, which the pepper comes from. Meant for tests that keep hashing fast. | `crypto.Config.Password is weaker than the least OWASP recommends`, with the fields `memory_kib`, `iterations`, and `least_memory_kib` | at every start | a `Memory` under 8 KiB for each lane, and a `SaltLength` or a `KeyLength` under 16 bytes |
 | `AllowInsecureURL` in `magiclink.Options`, `emailverification.Options`, `emailpassword.ResetOptions`, and `oauth.Options` | The page that a link or a provider sends the browser to may be plain HTTP on any host. Anyone on the network path can read the token of a link and use it before the user does. An OAuth code alone finishes no sign-in, which also takes the binding value, but the callback page itself can be changed on the way. Meant for development on several devices and for a network without TLS. | `Options.AllowInsecureURL is set`, or `Options.Reset.AllowInsecureURL is set` | at every start, in the plugin's `Init`. For `emailpassword`, only with password reset on. | Without the setting, `Options.Validate` refuses an `http` page, except on `localhost` and the loopback addresses. |
 
 ## Relaxed without a setting
@@ -30,12 +31,6 @@ Plain HTTP to `localhost` and the loopback addresses (127.0.0.0/8 and `::1`) nee
 - The warning about plain-HTTP trusted origins leaves out the origins on these hosts.
 
 All of them use `weburl.IsLoopback`.
-
-## Relaxed without a warning yet
-
-One setting relaxes a protection and gets no warning. `docs/ongoing.md` has an entry for it, under the quoted title.
-
-`crypto.Params` accepts password hash parameters down to Argon2id's own floor, 8 KiB of memory per lane and one iteration. The defaults are 64 MiB, 3 iterations, and 4 lanes. "Weak password hash parameters start without a warning".
 
 ## Not in this list
 
@@ -84,3 +79,17 @@ A new setting that relaxes a protection follows the settings above:
 **Decision:** Refuse it, with the setting. It is the rule `outbound.CheckURL` has for the URLs Behemoth calls. Those have no setting, but a page has users on other devices: a developer who opens it from a phone, or an internal host without TLS.
 
 **Revisit if:** more plugins get such a page. One setting of `RouterConfig` could then replace the option in each.
+
+### Weak password hashes get a warning
+
+**Context:** `crypto.Params` accepts everything Argon2id can run, down to 8 KiB and one pass. A configuration copied from a test that keeps hashing fast then worked in production, and nothing said so.
+
+**Options considered:**
+
+- *Refuse weak parameters, with a setting that allows them.* Every test that keeps hashing fast would need the setting. A setting in the same struct as the weak values gets copied along with them.
+- *Compare each field with OWASP's minimum of 19 MiB and 2 passes.* It is the simplest check. It warns about 12 MiB and 3 passes, which OWASP counts as equally strong.
+- *Compare the memory with the least that OWASP lists for the number of passes, and warn.* It follows all five of OWASP's settings, and refuses nothing.
+
+**Decision:** The third. The warning names the least memory for the configured passes, so it says what to change.
+
+**Revisit if:** OWASP changes its list. `leastHashMemory` in `engine/init.go` names the date it was read.
