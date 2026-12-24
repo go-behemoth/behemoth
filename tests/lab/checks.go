@@ -94,8 +94,8 @@ func (l *Lab) checkSession(replica *Replica, token string, s session) {
 }
 
 // checkUser checks that a user who was created is there, and that only their
-// newest password signs them in. After a change without a clear answer, either
-// password may be the one that does, and not both.
+// newest password signs them in. After a password change without a clear answer,
+// the old or the new one may work, but not both.
 func (l *Lab) checkUser(u *User) {
 	l.Helper()
 	u.mu.Lock()
@@ -153,8 +153,7 @@ func (l *Lab) checkEvents(ctx context.Context, u *User) {
 	}
 }
 
-// excusedLine reports whether a line of a log is from a time in which something
-// was broken.
+// excusedLine reports whether a log line was written while something was broken.
 func (l *Lab) excusedLine(entry map[string]any) bool {
 	text, _ := entry["time"].(string)
 	at, err := time.Parse(time.RFC3339Nano, text)

@@ -203,20 +203,20 @@ func TestSignOutDuringAnOutage(t *testing.T) {
 | Method of `l.Database()` | What happens | Where it works |
 | --- | --- | --- |
 | `Delay(d)` | each reply waits for `d` | everywhere |
-| `Hang()` | nothing is answered, and the work goes on after `Restore` | everywhere |
+| `Hang()` | the database stops answering, and goes on after `Restore` | everywhere |
 | `Refuse()` | connections close, and new ones are refused | everywhere |
 | `Cut(n)` | one connection ends after `n` more bytes of replies | every database but SQLite |
-| `Break(table, after)` | a query that names the table fails after so many rows | every SQL database |
-| `LoseCommit(after)` | the database does a commit, and Behemoth gets an error | every SQL database |
-| `FailCommit(after)` | the same error, and the database rolls back | every SQL database |
+| `Break(table, after)` | a query that names the table fails after it returned `after` rows | every SQL database |
+| `LoseCommit(after)` | after `after` commits that work, the database carries out the next one, and Behemoth gets an error | every SQL database |
+| `FailCommit(after)` | as `LoseCommit`, but the database rolls back | every SQL database |
 
-- `l.Redis()` has `Delay`, `Hang`, and `Refuse`. Pass `lab.NeedsRedis` after the scenario, and it runs with a Redis whatever `-kv` says.
+- `l.Redis()` has `Delay`, `Hang`, and `Refuse`. A scenario that uses it passes `lab.NeedsRedis` as the last argument of `lab.Run`, and then runs with Redis whatever `-kv` says.
 - A method replaces the fault that the same storage had before. `l.Restore` ends all of them, and waits until each replica is ready and signs a user up. The test fails when that takes more than 10 seconds.
-- A scenario is skipped on a database that doesn't have the fault it asks for.
-- `MustFail` expects a `500` or a `503`. A `4xx` would tell users that an outage is their mistake.
+- A scenario is skipped on a database that doesn't support the fault it asks for.
+- `MustFail` expects a `500` or a `503`. During an outage, a `4xx` would tell users that they made a mistake.
 - `requests` in `faults_test.go` prepares one request of each kind. Add a new flow there, and every outage covers it.
 
-A request that fails during a fault may have been done. The lab then accepts either result: a user who exists or not, or one of two passwords, but never both.
+A request that fails during a fault may still have taken effect, and the lab accepts either result. After a failed sign-up, the user may exist or not. After a failed password change, the old or the new password may work, but not both.
 
 A part that fails because of an entry in `docs/ongoing.md` runs with `l.KnownIssue("M45", name, part)`. Its failure becomes a skip that names the entry. When you fix the entry, change the call to `l.Part(name, part)`.
 
@@ -257,7 +257,7 @@ The lab compares the system with what the clients were told:
 - A link that was used doesn't work again.
 - Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
 - No request ended without a clear answer, and no replica logged an error, except while something was broken.
-- The receiver of webhooks got an event for each user who was created or deleted. After a fault, this can take a minute longer: that is how long a sender keeps an event that it claimed.
+- The receiver of webhooks got an event for each user who was created or deleted. After a fault, this can take a minute longer, because a sender's claim on an event lasts that long.
 - The fake services refused no request. They check signatures, client secrets, and PKCE verifiers.
 - The replica stopped with exit code 0, and wrote no panic and no race report.
 - No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got.

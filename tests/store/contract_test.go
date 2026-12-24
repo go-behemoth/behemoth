@@ -99,8 +99,8 @@ func createTables(t *testing.T, driver migration.SchemaDriver, tables []schema.T
 // database, creates tables in it, and returns the adapter. The "sql" adapters
 // are the control: the contract holds for them.
 //
-// The SQLite ones are there a second time, opened with testutils.SQLFaults. The
-// tests that cause faults rely on it to change nothing until they ask.
+// The SQLite adapters run a second time through testutils.SQLFaults, which must
+// change nothing until a test sets a fault.
 func contractBackends() map[string]func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
 	backends := map[string]func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database{}
 	for _, database := range testutils.Databases() {

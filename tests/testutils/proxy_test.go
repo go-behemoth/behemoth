@@ -44,7 +44,7 @@ func TestProxy(t *testing.T) {
 		t.Cleanup(func() { _ = conn.Close() })
 		return conn
 	}
-	// ask sends a line, and returns what comes back within a time.
+	// ask sends a line, and returns what comes back within limit.
 	ask := func(conn net.Conn, limit time.Duration) (string, error) {
 		_, err := io.WriteString(conn, "hello\n")
 		if err != nil {
@@ -86,7 +86,7 @@ func TestProxy(t *testing.T) {
 	got, err := ask(late, 10*time.Second)
 	assert.ErrorIs(t, err, io.EOF)
 	assert.Equal(t, "hel", got)
-	works(conn) // one connection ends
+	works(conn) // only the other connection ended
 
 	proxy.Refuse()
 	_, err = ask(conn, 10*time.Second)

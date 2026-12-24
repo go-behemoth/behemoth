@@ -8,8 +8,8 @@ import (
 	"github.com/go-behemoth/behemoth/tests/lab"
 )
 
-// request is something that a user does, which is right and has not been done
-// yet. do can run again.
+// request is a valid request that a user has not sent yet. do may run more than
+// once.
 type request struct {
 	name string
 	do   func() *lab.Answer
@@ -77,8 +77,8 @@ func withTwoFactors(l *lab.Lab) (*lab.Client, *lab.User) {
 }
 
 // interrupted runs every request at once while something is broken, ends the
-// fault after a second, and runs those that failed again. An outage must not
-// look like a mistake of the user, nor use up their link or code.
+// fault after a second, and repeats those that failed. An outage must not look
+// like the user's mistake or use up their link or code.
 func interrupted(l *lab.Lab, all []request, breakIt func()) {
 	l.Helper()
 	breakIt()
@@ -107,7 +107,8 @@ func interrupted(l *lab.Lab, all []request, breakIt func()) {
 	}
 }
 
-// TestDatabaseOutage takes the database away for a second, in four ways.
+// TestDatabaseOutage makes the database slow, frozen, or unreachable for a
+// second.
 func TestDatabaseOutage(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		l.Part("slow", func(l *lab.Lab) {
@@ -126,8 +127,8 @@ func TestDatabaseOutage(t *testing.T) {
 	})
 }
 
-// TestRedisOutage does the same to Redis, and takes it away in the middle of a
-// password reset.
+// TestRedisOutage does the same to Redis, and also makes it unreachable in the
+// middle of a password reset.
 func TestRedisOutage(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		l.Part("slow", func(l *lab.Lab) {
@@ -147,9 +148,9 @@ func TestRedisOutage(t *testing.T) {
 			c := l.Client()
 			c.RequestPasswordReset(u).MustBeDone()
 			link, password := c.Mail(u, lab.MailPasswordReset), lab.NewPassword()
-			// The slow database makes the reset take more than a second. After
-			// half of one, the rate limits have been counted, and the user's
-			// sessions have not been ended.
+			// The slow database makes the reset take more than a second. Half a
+			// second in, the rate limits have been counted, but the user's
+			// sessions have not ended yet.
 			l.Database().Delay(100 * time.Millisecond)
 			answer := make(chan *lab.Answer)
 			go func() { answer <- c.ResetPassword(u, link, password) }()
@@ -164,8 +165,8 @@ func TestRedisOutage(t *testing.T) {
 	}, lab.NeedsRedis)
 }
 
-// oneByOne breaks something before each request, and runs a request that failed
-// again after the fault. The second try may find that the first one was done.
+// oneByOne breaks something before each request, and repeats a request that
+// failed after the fault. The second try may find that the first one took effect.
 func oneByOne(l *lab.Lab, all []request, breakIt func()) {
 	l.Helper()
 	var failed []request
@@ -196,8 +197,8 @@ func TestCutConnections(t *testing.T) {
 }
 
 // TestLostCommits ends the connection at the first commit of each request, then
-// at the second, and so on. The replica gets the same error whether the database
-// did the commit or not.
+// at the second, and so on. The replica gets the same error whether or not the
+// database carried out the commit.
 func TestLostCommits(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		for after := range 4 {
@@ -207,10 +208,9 @@ func TestLostCommits(t *testing.T) {
 	})
 }
 
-// TestBrokenReads makes the reads of each table end early, after none, one, or
-// two of their rows. A list without its last rows is dangerous for a user with
-// two second factors, and for one whose sessions are all to be ended: the lab
-// checks both.
+// TestBrokenReads makes the reads of each table fail after none, one, or two of
+// their rows. If an adapter ignored that error, a sign-in could skip a second
+// factor, and a password reset could leave a session alive. The lab checks both.
 func TestBrokenReads(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		for _, table := range l.Tables() {

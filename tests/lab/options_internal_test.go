@@ -22,7 +22,7 @@ func choose(t *testing.T, args ...string) ([]string, error) {
 	return names, err
 }
 
-// A scenario that needs a Redis runs once per database and router, with one.
+// A scenario that needs Redis runs once for each database and router, with Redis.
 func TestNeedsRedis(t *testing.T) {
 	database, _ := databaseNamed("sql/sqlite")
 	gin, _ := routerNamed("gin")

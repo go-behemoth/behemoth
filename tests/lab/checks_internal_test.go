@@ -38,7 +38,8 @@ func (c *complaints) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
-// ends runs do on a goroutine that it may end, and returns the complaints.
+// ends runs do on a goroutine of its own, which do may end, and returns the
+// complaints.
 func ends(t *testing.T, l *Lab, do func()) string {
 	t.Helper()
 	heard := &complaints{TB: t}
@@ -244,7 +245,7 @@ func TestRestoreFindsASystemThatStaysBroken(t *testing.T) {
 	assert.Contains(t, ends(t, l, l.Restore), "replica 1 does not work")
 }
 
-// The methods that a run can't have say so.
+// A method that a run doesn't support says so.
 func TestMisuse(t *testing.T) {
 	run, bubble := &Lab{t: t, running: newRunning()}, &Lab{t: t, running: newRunning()}
 	bubble.bubble = true

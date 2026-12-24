@@ -44,7 +44,7 @@ func TestSQLFaults(t *testing.T) {
 	require.NoError(t, add("b"))
 	assert.ErrorIs(t, add("c"), testutils.ErrLostCommit)
 	assert.Equal(t, 3, count(), "the commit was done")
-	require.NoError(t, add("d"), "one commit loses its reply")
+	require.NoError(t, add("d"), "only one commit loses its reply")
 
 	faults.FailCommit(0)
 	assert.ErrorIs(t, add("e"), testutils.ErrLostCommit)
@@ -77,8 +77,8 @@ func TestSQLFaults(t *testing.T) {
 	assert.Error(t, err)
 }
 
-// Every database with a server works behind a proxy, on the address that its
-// connection string names.
+// BehindProxy puts the proxy's address into each form of connection string, and
+// changes nothing else but MongoDB's directConnection.
 func TestDatabasesBehindAProxy(t *testing.T) {
 	for _, tc := range []struct{ name, dsn, want string }{
 		{"sql/postgres", "postgres://postgres:secret@127.0.0.1:%s/testdb?sslmode=disable", ""},

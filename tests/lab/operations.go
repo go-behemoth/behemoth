@@ -31,7 +31,7 @@ func (l *Lab) ResetTwoFactor(u *User) error {
 	_, err := l.operate(controlResetTwoFactor, controlRequest{UserID: u.ID})
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	clear(u.factors) // after an error, none is on for sure
+	clear(u.factors) // after an error, each of them may be off
 	if err == nil {
 		u.recovery = nil
 	}

@@ -134,9 +134,8 @@ func (a *Answer) MustBeRefused(code string) *Answer {
 	return a
 }
 
-// MustFail ends the test unless Behemoth answered that it can't do now what it
-// was asked, with a 500 or a 503. During an outage, a refusal would tell the
-// user that they made a mistake.
+// MustFail ends the test unless the answer is a 500 or a 503. During an outage,
+// a 4xx would tell users that they made a mistake.
 func (a *Answer) MustFail() *Answer {
 	a.client.lab.Helper()
 	if a.Status != http.StatusInternalServerError && a.Status != http.StatusServiceUnavailable {

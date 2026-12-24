@@ -257,8 +257,8 @@ func (s *system) closeStorages() error {
 }
 
 // The operations of the control listener. They have no route in Behemoth,
-// because an application calls them from its own code. The first is the lab's
-// own.
+// because an application calls them from its own code. The first one belongs to
+// the lab, and an application has nothing like it.
 const (
 	controlFault          = "/fault"            // sets a fault in the database's driver
 	controlReady          = "/ready"            // Instance.Ready

@@ -54,8 +54,8 @@ type Database struct {
 	move  moveServer
 }
 
-// moveServer returns dsn with its server at the address that to returns for the
-// current one. It is nil for a database without a server.
+// moveServer replaces the server's address in dsn with what to returns for it.
+// It is nil for a database without a server.
 type moveServer func(dsn string, to func(address string) string) (string, error)
 
 // OpenedDatabase is a Database that Open opened.
@@ -154,17 +154,18 @@ func (d Database) Open(dsn string, resolver behemoth.SchemaResolver) (*OpenedDat
 }
 
 // OpenWithFaults opens the database as Open does, with faults under the
-// adapter. MongoDB's driver has no place for them, and gets an error.
+// adapter. It returns an error for MongoDB, which has no database/sql driver.
 func (d Database) OpenWithFaults(dsn string, resolver behemoth.SchemaResolver, faults *SQLFaults) (*OpenedDatabase, error) {
 	return d.open(dsn, resolver, faults)
 }
 
-// IsSQL reports whether the database is a SQL one, which OpenWithFaults opens.
+// IsSQL reports whether the database is a SQL one, so that OpenWithFaults can
+// open it.
 func (d Database) IsSQL() bool { return strings.Contains(d.Name, "/") }
 
 // BehindProxy starts a Proxy in front of the database at dsn, and returns the
-// connection string that leads through it. SQLite has no server: it gets dsn
-// back, and a nil Proxy.
+// connection string that leads through it. For SQLite, which has no server, it
+// returns dsn and a nil Proxy.
 func (d Database) BehindProxy(t testing.TB, dsn string) (string, *Proxy, error) {
 	t.Helper()
 	if d.move == nil {
@@ -189,8 +190,8 @@ func (d Database) Setup(t testing.TB, tables []schema.Table, resolver behemoth.S
 	return d.SetupWithFaults(t, tables, resolver, nil)
 }
 
-// SetupWithFaults does what Setup does, and opens the database with
-// OpenWithFaults for the adapter that it returns.
+// SetupWithFaults does what Setup does, but the adapter it returns was opened
+// with OpenWithFaults.
 func (d Database) SetupWithFaults(t testing.TB, tables []schema.Table, resolver behemoth.SchemaResolver, faults *SQLFaults) behemoth.Database {
 	t.Helper()
 	dsn := d.Start(t)
@@ -298,8 +299,8 @@ func moveInMySQLDSN(dsn string, to func(address string) string) (string, error) 
 	return strings.Replace(dsn, "("+parsed.Addr+")", "("+to(parsed.Addr)+")", 1), nil
 }
 
-// moveInMongoURI also makes the driver stay at the address. Without that, it
-// connects to the one that the replica set names.
+// moveInMongoURI also sets directConnection. Without it, the driver goes past
+// the new address to the one that the replica set reports.
 func moveInMongoURI(uri string, to func(address string) string) (string, error) {
 	u, err := url.Parse(uri)
 	if err != nil {

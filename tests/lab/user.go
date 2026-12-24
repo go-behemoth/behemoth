@@ -27,8 +27,8 @@ type User struct {
 	state          presence
 	unsureEmail    bool            // a change of Email had no clear answer
 	oldPasswords   []string        // never work again
-	maybePasswords []string        // work if a change without a clear answer was done
-	factors        map[string]bool // the methods of the second factor that are on for sure
+	maybePasswords []string        // one works if a change without a clear answer was made
+	factors        map[string]bool // the second-factor methods that are certainly on
 	totpSecret     string
 	totpStep       int64 // the last step whose code was used
 	recovery       []string
