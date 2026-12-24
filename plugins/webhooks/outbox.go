@@ -1,9 +1,12 @@
 package webhooks
 
 import (
+	"context"
 	"time"
 
 	"github.com/go-behemoth/behemoth"
+	"github.com/go-behemoth/behemoth/clause"
+	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/schema"
 )
 
@@ -77,6 +80,98 @@ func (r *outboxRow) FromMap(m map[string]any) error {
 	}
 	r.CreatedAt, _ = m[colCreatedAt].(time.Time)
 	return nil
+}
+
+// Due, Claim and Reschedule are how a sender works through the rows. Every
+// replica runs senders over the same table, so a sender claims a row before it
+// posts it, and only one of them gets the row.
+//
+// They are methods, and exported, so that the contract test in tests/store
+// can run them on every database, on the model that Declare registers. A
+// sender calls them outside a transaction.
+//
+// Not built: the sender that calls them.
+
+// Due returns the rows of r.Target that are due at now, limit of them at
+// most, the longest waiting first. Another sender may get the same rows, so
+// Claim each one before it is posted.
+func (r *outboxRow) Due(ctx context.Context, db behemoth.Database, now time.Time, limit int) ([]behemoth.Model, error) {
+	var rows []behemoth.Model
+	err := retryDeadlock(func() (err error) {
+		rows, err = db.FindMany(ctx, &outboxRow{}, clause.Expression{Logic: clause.OpAnd, Conditions: []clause.Condition{
+			{Field: colTarget, Operator: clause.OpEqual, Value: r.Target},
+			{Field: colNextAttemptAt, Operator: clause.OpLessEq, Value: now},
+		}}, &behemoth.QueryOptions{Limit: limit, OrderBy: behemoth.Order{Field: colNextAttemptAt, Direction: behemoth.Asc}})
+		return err
+	})
+	return rows, err
+}
+
+// Claim takes r for one attempt, and counts it. It returns false when the row
+// is no longer as r was read: another sender claimed it, or it is gone.
+//
+// until ends the lease. The row is not due before then, and due again after
+// it, which is how the row of a sender that died is sent. until has to be
+// later than the attempt can take, with a margin for replicas whose clocks
+// differ and for the seconds that a claim can wait for the database.
+func (r *outboxRow) Claim(ctx context.Context, db behemoth.Database, until time.Time) (bool, error) {
+	ok, err := r.update(ctx, db, behemoth.M{colAttempts: r.Attempts + 1, colNextAttemptAt: until})
+	if ok {
+		r.Attempts++
+		r.NextAttemptAt = &until
+	}
+	return ok, err
+}
+
+// Reschedule ends the attempt that r was claimed for, after a failure. The
+// row is due again at next, or never when next is nil. It returns false, and
+// changes nothing, when the lease ended and another sender claimed the row
+// since: the row is then that sender's.
+func (r *outboxRow) Reschedule(ctx context.Context, db behemoth.Database, next *time.Time) (bool, error) {
+	var value any // NULL, as in ToMap
+	if next != nil {
+		value = *next
+	}
+	ok, err := r.update(ctx, db, behemoth.M{colNextAttemptAt: value})
+	if ok {
+		r.NextAttemptAt = next
+	}
+	return ok, err
+}
+
+// update writes changes to the row of r, while its number of attempts is
+// still r's. Every claim raises that number, so of several senders that read
+// the same row one writes, and a sender whose row was claimed again does not.
+// The time of the next attempt couldn't be the guard: the databases store it
+// with different precision.
+func (r *outboxRow) update(ctx context.Context, db behemoth.Database, changes behemoth.M) (bool, error) {
+	err := retryDeadlock(func() error {
+		return db.UpdateOne(ctx, &outboxRow{}, clause.Expression{Logic: clause.OpAnd, Conditions: []clause.Condition{
+			{Field: colID, Operator: clause.OpEqual, Value: r.ID},
+			{Field: colAttempts, Operator: clause.OpEqual, Value: r.Attempts},
+		}}, changes)
+	})
+	if errs.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// deadlockTries is how often a statement runs before its deadlock is
+// returned.
+const deadlockTries = 5
+
+// retryDeadlock runs statement again when the database ended it to break a
+// deadlock, which undoes the statement. On SQL Server, Due and Claim can
+// deadlock: Due locks the index and then the row, and Claim the row and then
+// the index. The statement must not be part of a transaction, which the
+// deadlock would have ended.
+func retryDeadlock(statement func() error) error {
+	for try := 1; ; try++ {
+		if err := statement(); !errs.IsDeadlock(err) || try == deadlockTries {
+			return err
+		}
+	}
 }
 
 // intOf reads an integer column in whichever width the driver returned.
