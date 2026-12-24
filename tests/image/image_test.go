@@ -66,7 +66,7 @@ func serviceImage(t *testing.T) string {
 // dialect is a database that the image supports.
 type dialect struct {
 	adapter string
-	start   func(*testing.T, context.Context, ...testcontainers.ContainerCustomizer) (string, func())
+	start   func(testing.TB, context.Context, ...testcontainers.ContainerCustomizer) (string, func())
 	// dsn is the connection string of the test database, from a container
 	// on the same network, where the database has the name db.
 	dsn string

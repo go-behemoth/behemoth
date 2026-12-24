@@ -77,7 +77,7 @@ func notesFactory() core.PluginFactory {
 type dialect struct {
 	adapter string
 	driver  string // the database/sql driver of the test's own connection
-	start   func(*testing.T, context.Context) (string, func())
+	start   func(testing.TB, context.Context) (string, func())
 	// script returns the DSN for a connection that runs several statements
 	// at once.
 	script func(dsn string) string
