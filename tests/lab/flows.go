@@ -106,7 +106,7 @@ func (c *Client) SignInWith(u *User, password string) *Answer {
 	c.lab.Helper()
 	a := c.signIn(u, func() *Answer { return c.post("/sign-in/email", fields{"email": u.Email, "password": password}) })
 	if a.Done() && u.mayHave(password) {
-		u.setPassword(password) // the change without a clear answer was done
+		u.setPassword(password) // so the change without a clear answer was made
 	}
 	return a
 }
@@ -209,8 +209,8 @@ func (c *Client) useLink(path, token string, more fields) *Answer {
 	return a
 }
 
-// setsPassword records what the answer means for the password of u, which the
-// request was to change.
+// setsPassword records what the answer to a password change means for the
+// password of u.
 func (a *Answer) setsPassword(u *User, password string) *Answer {
 	switch {
 	case a.Done():
@@ -221,7 +221,7 @@ func (a *Answer) setsPassword(u *User, password string) *Answer {
 	return a
 }
 
-// setsEmail does the same for the address.
+// setsEmail does the same for a change of u's email address.
 func (a *Answer) setsEmail(u *User, email string) *Answer {
 	switch {
 	case a.Done():
@@ -367,7 +367,7 @@ func (c *Client) ConfirmTwoFactor(u *User, method, code string) *Answer {
 func (c *Client) DisableTwoFactor(u *User, method string) *Answer {
 	a := c.post("/two-factor/disable", fields{"method": method})
 	if !a.Refused() {
-		u.setFactor(method, false) // without a clear answer, it is not on for sure
+		u.setFactor(method, false) // without a clear answer, the method may be off
 	}
 	return a
 }

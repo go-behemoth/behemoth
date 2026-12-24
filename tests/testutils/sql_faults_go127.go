@@ -4,9 +4,9 @@ package testutils
 
 import "database/sql/driver"
 
-// newFaultRows returns rows that end after left of them. From Go 1.27 on,
-// database/sql reads rows that have the methods of driver.RowsColumnScanner
-// through them, as MySQL's do.
+// newFaultRows returns rows that break after left of them. From Go 1.27 on,
+// database/sql reads through driver.RowsColumnScanner when the driver's rows
+// have it, as MySQL's do. The wrapped rows then have it too.
 func newFaultRows(rows driver.Rows, left int) driver.Rows {
 	wrapped := &faultRows{rows, left}
 	if scanner, ok := rows.(driver.RowsColumnScanner); ok {

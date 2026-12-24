@@ -163,7 +163,7 @@ On 2026-12-24, the store contract passed through the wrapper, with no fault set,
 
 The replica set tells the driver its own address, and the driver then connects there and not through the proxy. In the same experiment, a delay of 200 ms per reply had no effect on a transaction (1.7 ms) until the connection string had `directConnection=true` (414 ms). Transactions work with that option.
 
-While no server can be reached, the driver waits 30 seconds for one, and every request waits with it. The lab sets `serverSelectionTimeoutMS=2000`.
+While the server is unreachable, the driver makes every request wait up to 30 seconds for it. The lab sets `serverSelectionTimeoutMS=2000`.
 
 The driver wrapper doesn't cover MongoDB. A read that fails partway there needs a list longer than the first batch and a cut in a later one, or the server's `failCommand`. Deferred until a scenario needs it.
 
@@ -266,7 +266,7 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | A one-time code or link works once | At most one done answer for each code and link |
 | A done change is there | Users whose sign-up was done can sign in, and only with their newest password |
 | The event of a created or deleted user is sent | The receiver of the webhooks plugin gets `data.user.created` or `data.user.deleted` for the user, at least once |
-| An outage is not reported as the user's mistake | No 4xx for a request that was right when it was sent, except after an unknown answer to the same step. The scenarios check this one, because the lab can't tell which requests are right |
+| An outage is not reported as the user's mistake | No 4xx for a request that was valid when it was sent, except after an unknown answer to the same step. The scenarios check this one, because the lab can't tell which requests are valid |
 | The system recovers | Within 10 seconds of the last fault, `Instance.Ready` and a sign-up on every replica |
 | A replica stops cleanly | Exit code 0 after `SIGTERM` within its limit, and no panic and no race in its log |
 | Secrets stay out of the logs and the webhooks | No password, token, or code of the record appears in a replica's log, or in a request of the webhooks plugin |

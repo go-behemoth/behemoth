@@ -7,10 +7,10 @@ import (
 	"time"
 )
 
-// Proxy is a TCP proxy in front of a server, such as a database, which makes
-// the network or the server fail on request. It keeps its address through every
-// fault, so its clients reconnect to it. SQLFaults has the faults that a proxy
-// can't cause.
+// Proxy is a TCP proxy in front of a server, such as a database. On request, it
+// makes the server look slow, frozen, or unreachable to its clients. Its address
+// stays the same through every fault, so that they can reconnect. SQLFaults has
+// the faults that a proxy can't cause.
 type Proxy struct {
 	t       testing.TB
 	address string
@@ -21,7 +21,7 @@ type Proxy struct {
 	conns    map[net.Conn]bool
 	delay    time.Duration
 	hang     chan struct{} // closed when the traffic goes on, nil when it does not hang
-	cut      int           // the bytes of the server until a connection ends, or -1
+	cut      int           // how many more bytes the server may send before a connection ends, or -1
 }
 
 // NewProxy starts a proxy in front of the server at target. The test's end
@@ -43,13 +43,14 @@ func (p *Proxy) Restore() {
 	p.set(0, false, -1)
 }
 
-// Delay makes each reply of the server wait for d.
+// Delay makes each reply of the server wait for d. A long reply can pass in
+// several pieces, and each piece waits.
 func (p *Proxy) Delay(d time.Duration) {
 	p.t.Helper()
 	p.set(d, false, -1)
 }
 
-// Hang holds everything that the client and the server send, and takes new
+// Hang holds everything that the client and the server send. It still accepts
 // connections, as a frozen server does.
 func (p *Proxy) Hang() {
 	p.t.Helper()
@@ -117,8 +118,8 @@ func (p *Proxy) serve(listener net.Listener) {
 	}
 }
 
-// connect copies between client and a new connection to the server. listener is
-// the one that accepted client: when it is closed by now, so is client.
+// connect copies between client and a new connection to the server. When
+// listener, which accepted client, has been closed since, it closes client too.
 func (p *Proxy) connect(listener net.Listener, client net.Conn) {
 	server, err := net.Dial("tcp", p.target)
 	if err != nil {
@@ -161,8 +162,8 @@ func (p *Proxy) copy(to, from net.Conn, replies bool) {
 	}
 }
 
-// pass waits as the fault that is set asks, and returns how many of n bytes may
-// pass. The connection ends when that is less than n.
+// pass applies the current fault to n bytes that arrived, and returns how many
+// of them may pass. When that is less than n, the connection ends.
 func (p *Proxy) pass(n int, replies bool) int {
 	p.mu.Lock()
 	hang, delay := p.hang, p.delay

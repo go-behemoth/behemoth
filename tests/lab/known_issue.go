@@ -7,9 +7,9 @@ import (
 	"testing"
 )
 
-// KnownIssue runs a part of a scenario that fails because of an open entry of
-// docs/ongoing.md, such as M45. It runs as Part does, and a failure becomes a
-// skip that names the entry. Whoever fixes the entry changes the call to Part.
+// KnownIssue runs a part of a scenario, as Part does, that fails because of an
+// open entry in docs/ongoing.md, such as M45. Its failure becomes a skip that
+// names the entry. Whoever fixes the entry changes the call to Part.
 func (l *Lab) KnownIssue(entry, name string, part func(l *Lab)) {
 	l.Helper()
 	l.Part(name, func(l *Lab) {
@@ -18,12 +18,12 @@ func (l *Lab) KnownIssue(entry, name string, part func(l *Lab)) {
 		if known.Failed() {
 			known.skip()
 		}
-		known.Logf("%s did not show", entry)
+		known.Logf("%s did not occur in this run", entry)
 	})
 }
 
-// knownIssue is a testing.TB that keeps its failures, and skips the test in
-// their place.
+// knownIssue is a testing.TB that collects failures, and skips the test where it
+// would fail.
 type knownIssue struct {
 	testing.TB
 	entry string

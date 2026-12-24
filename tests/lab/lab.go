@@ -17,10 +17,11 @@
 //
 // Bubble runs a scenario on a fake clock, for what takes days or weeks.
 //
-// Database and Redis make the two storages slow, silent, or unreachable, and
-// Restore ends that. A proxy in front of each one causes these faults, and the
-// driver inside the replica causes those that a proxy can't. Both are always
-// there, so a scenario needs no preparation.
+// Database and Redis make the two storages slow, frozen, or unreachable, and
+// Restore ends that. Each database server and Redis is behind a proxy, which
+// causes these faults. For a SQL database, the replica also wraps the driver,
+// which causes the faults that a proxy can't. The lab sets this up by itself, so
+// a scenario needs no preparation. A Bubble has no faults.
 //
 // Several replicas, gateways, and containers are not built yet, and neither are
 // faults of the outside services. docs/internal/plans/scenario_tests.md has the
@@ -96,7 +97,7 @@ type running struct {
 	sql      bool             // whether the replicas' driver can cause faults
 
 	faultMu sync.Mutex
-	windows []window // when something was broken: the last one is open until Restore
+	windows []window // when something was broken; the last one has no end until Restore
 }
 
 func newRunning() *running {
@@ -127,7 +128,8 @@ func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	}
 }
 
-// meeting returns the combinations of all, changed to meet needs.
+// meeting returns the combinations in all, changed to meet needs and without the
+// duplicates that this causes.
 func meeting(needs []Need, all []combination) []combination {
 	if !slices.Contains(needs, NeedsRedis) {
 		return all
@@ -214,8 +216,7 @@ func startDatabase(t testing.TB, database testutils.Database) (dsn string) {
 		dsn += "&_txlock=immediate"
 	}
 	if database.Name == "mongo" {
-		// The driver waits 30 seconds for a server that is gone, and every
-		// request waits with it.
+		// By default, every request waits 30 seconds while the server is gone.
 		dsn += "?serverSelectionTimeoutMS=2000"
 	}
 	return dsn

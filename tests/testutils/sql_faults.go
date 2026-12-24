@@ -31,8 +31,8 @@ type SQLFaults struct {
 	mu          sync.Mutex
 	table       string // reads that name it end early
 	after       int    // the number of rows they return first
-	badCommit   int    // the number of the next commit that fails, from 1, or 0
-	committed   bool   // whether the database does that commit
+	badCommit   int    // the number of the commit that fails, counted from 1, or 0 for none
+	committed   bool   // whether the database carries that commit out
 	delay       time.Duration
 	unreachable bool
 	hang        chan struct{} // closed when the database goes on, nil when it does not hang
@@ -47,12 +47,13 @@ func (f *SQLFaults) Break(table string, after int) {
 	f.table, f.after = table, after
 }
 
-// LoseCommit makes one commit succeed in the database and return ErrLostCommit:
-// the next one, after the given number of others.
+// LoseCommit makes one commit succeed in the database and return ErrLostCommit.
+// after is the number of commits that work before it.
 func (f *SQLFaults) LoseCommit(after int) { f.failCommit(after+1, true) }
 
 // FailCommit makes one commit return ErrLostCommit before it reaches the
-// database, which then rolls the transaction back. after is as for LoseCommit.
+// database, which then rolls the transaction back. after counts as it does for
+// LoseCommit.
 func (f *SQLFaults) FailCommit(after int) { f.failCommit(after+1, false) }
 
 func (f *SQLFaults) failCommit(number int, committed bool) {
@@ -93,8 +94,8 @@ func (f *SQLFaults) set(delay time.Duration, hang, unreachable bool) {
 	f.delay, f.unreachable = delay, unreachable
 }
 
-// reach waits as the fault that is set asks, and returns an error when the
-// database can't be reached or ctx ends first.
+// reach applies the current delay, hang, or refusal. It returns an error when
+// the database can't be reached or ctx ends first.
 func (f *SQLFaults) reach(ctx context.Context) error {
 	for {
 		f.mu.Lock()
@@ -136,8 +137,8 @@ func (f *SQLFaults) rowsOf(query string) int {
 	return f.after
 }
 
-// commit reports whether the commit that starts now fails, and whether the
-// database does it all the same.
+// commit reports whether the commit that starts now returns an error, and
+// whether the database still carries it out.
 func (f *SQLFaults) commit() (fails, committed bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -150,7 +151,7 @@ func (f *SQLFaults) commit() (fails, committed bool) {
 
 // Open opens a database as sql.Open does, with the faults of f.
 func (f *SQLFaults) Open(driverName, dsn string) (*sql.DB, error) {
-	plain, err := sql.Open(driverName, dsn) // connects to nothing, and knows the driver
+	plain, err := sql.Open(driverName, dsn) // only looks up the driver, and opens no connection
 	if err != nil {
 		return nil, err
 	}
@@ -164,7 +165,8 @@ func (f *SQLFaults) Open(driverName, dsn string) (*sql.DB, error) {
 	return sql.OpenDB(faultConnector{connector, f}), nil
 }
 
-// dsnConnector is what sql.Open makes of a driver without a connector.
+// dsnConnector connects through a driver that has no connector of its own, as
+// sql.Open does.
 type dsnConnector struct {
 	driver driver.Driver
 	dsn    string
@@ -190,10 +192,10 @@ func (c faultConnector) Connect(ctx context.Context) (driver.Conn, error) {
 }
 
 // database/sql looks for optional interfaces on what a driver returns, and
-// takes another path through the driver when one is missing. The types below
-// therefore have the interfaces that the driver's own types have. A driver
-// that lacks one of the interfaces that all four supported drivers have is an
-// error, since a wrapper around it would take a path that production doesn't.
+// takes another path through the driver when one is missing. So that a test
+// takes the path that production takes, the types below pass on the interfaces
+// of the driver's own types. These two list what all four supported drivers
+// have, and wrapping a driver that lacks one of them is an error.
 type (
 	wrappedConn interface {
 		driver.Conn
@@ -228,13 +230,12 @@ func newFaultConn(conn driver.Conn, faults *SQLFaults) (driver.Conn, error) {
 type faultConn struct {
 	wrappedConn
 	faults *SQLFaults
-	lost   bool // the pool has to discard it
+	lost   bool // the pool must discard the connection
 }
 
-// reach is SQLFaults.reach for a connection that exists. The connection is
-// lost when it fails. For an unreachable database it returns
-// driver.ErrBadConn, as a driver does that finds its connection closed, and
-// database/sql then opens a new one.
+// reach is SQLFaults.reach for an open connection, which is lost after an
+// error. For an unreachable database it returns driver.ErrBadConn, as a driver
+// does when it finds its connection closed. database/sql then opens a new one.
 func (c *faultConn) reach(ctx context.Context) error {
 	if c.lost {
 		return driver.ErrBadConn
@@ -262,7 +263,7 @@ func (c *faultConn) CheckNamedValue(value *driver.NamedValue) error {
 	if checker, ok := c.wrappedConn.(driver.NamedValueChecker); ok {
 		return checker.CheckNamedValue(value)
 	}
-	return driver.ErrSkip // database/sql then does what it does without a checker
+	return driver.ErrSkip // database/sql then converts the value itself
 }
 
 func (c *faultConn) PrepareContext(ctx context.Context, query string) (driver.Stmt, error) {
@@ -324,9 +325,10 @@ type faultStmt struct {
 	query string
 }
 
-// CheckNamedValue asks the statement, and then its connection, in the order
-// that database/sql has. A statement's ColumnConverter is left out: MySQL's
-// has one, and a checker that never leaves a value to it.
+// CheckNamedValue asks the statement or, when that has no checker, its
+// connection, in the order of database/sql. It doesn't pass on a statement's
+// ColumnConverter. Of the four drivers only MySQL's has one, and its checker
+// converts every value first.
 func (s *faultStmt) CheckNamedValue(value *driver.NamedValue) error {
 	if checker, ok := s.wrappedStmt.(driver.NamedValueChecker); ok {
 		return checker.CheckNamedValue(value)
@@ -357,8 +359,8 @@ type faultTx struct {
 	conn *faultConn
 }
 
-// Commit returns an error without a commit when the connection is lost before
-// it. The pool then closes the connection, and the database rolls back.
+// Commit commits nothing when the database can't be reached. The pool then
+// closes the connection, and the database rolls back.
 func (tx faultTx) Commit() error {
 	if err := tx.conn.reach(context.Background()); err != nil {
 		return err
@@ -380,9 +382,9 @@ func (tx faultTx) Rollback() error {
 	return tx.Tx.Rollback()
 }
 
-// faultRows are rows that end with ErrBrokenRead after left more of them, or
-// never when left is negative. A method that the driver's rows don't have
-// returns what database/sql assumes without it.
+// faultRows returns left more rows and then ErrBrokenRead, or every row when
+// left is negative. For an optional method that the driver's rows lack, it
+// returns what database/sql assumes in that case.
 type faultRows struct {
 	driver.Rows
 	left int

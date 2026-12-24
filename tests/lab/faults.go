@@ -10,24 +10,24 @@ import (
 )
 
 // claimLimit is how much longer an event may take after a fault. When the
-// webhooks plugin claims an event and doesn't learn of it, the event has to wait
-// for the end of the claim, which is a minute.
+// webhooks plugin claims an event and the reply is lost, nothing sends the event
+// until the claim ends, a minute later.
 const claimLimit = 70 * time.Second
 
-// window is a time in which something was broken. A request or a log line from
+// window is a time in which something was broken. Requests and log lines from
 // that time may report a failure.
 type window struct{ from, to time.Time }
 
-// fault is what the driver of a replica's database does wrong. It travels to
-// the replica as JSON, and replaces the fault before it.
+// fault is a fault for the database driver inside a replica. The lab sends it to
+// the replica as JSON, and it replaces the one before it.
 type fault struct {
 	Delay      time.Duration `json:",omitempty"`
 	Hang       bool          `json:",omitempty"`
 	Refuse     bool          `json:",omitempty"`
 	Table      string        `json:",omitempty"`
 	After      int           `json:",omitempty"`
-	LoseCommit int           `json:",omitempty"` // the number of the commit, from 1
-	FailCommit int           `json:",omitempty"` // as LoseCommit
+	LoseCommit int           `json:",omitempty"` // the number of the commit, counted from 1
+	FailCommit int           `json:",omitempty"` // counted as LoseCommit is
 }
 
 // set makes faults cause f, and nothing else.
@@ -53,10 +53,10 @@ func (f fault) set(faults *testutils.SQLFaults) {
 // Database makes the database fail. Each method replaces the fault before it,
 // and Lab.Restore ends it.
 //
-// The faults of the network happen in a proxy in front of the server. SQLite has
-// none, so the driver in the replica causes them. Break, LoseCommit, and
-// FailCommit happen in the driver for every SQL database. A method that the
-// chosen database doesn't have skips the test.
+// A proxy in front of the server causes the faults of the network. SQLite has no
+// server, so the driver in the replica causes them there. The driver also causes
+// Break, LoseCommit, and FailCommit, for every SQL database. A method that the
+// chosen database doesn't support skips the test.
 type Database struct{ l *Lab }
 
 // Database returns the database, to make it fail.
@@ -68,15 +68,15 @@ func (d Database) Delay(delay time.Duration) {
 	d.network(func(p *testutils.Proxy) { p.Delay(delay) }, fault{Delay: delay})
 }
 
-// Hang stops the database from answering. It keeps its connections and takes
-// new ones, and goes on where it was after Restore.
+// Hang stops the database from answering until Restore. It keeps its connections
+// and accepts new ones, and afterwards goes on where it stopped.
 func (d Database) Hang() {
 	d.l.Helper()
 	d.network((*testutils.Proxy).Hang, fault{Hang: true})
 }
 
-// Refuse makes the database unreachable: it closes its connections, and takes
-// no new ones.
+// Refuse makes the database unreachable: it closes its connections and refuses
+// new ones.
 func (d Database) Refuse() {
 	d.l.Helper()
 	d.network((*testutils.Proxy).Refuse, fault{Refuse: true})
@@ -99,16 +99,16 @@ func (d Database) Break(table string, after int) {
 	d.driver(fault{Table: table, After: after})
 }
 
-// LoseCommit makes one commit succeed in the database and fail in the replica,
-// as when the connection ends before the reply. It is the next one, after the
-// given number of others.
+// LoseCommit makes one commit succeed in the database and return an error to the
+// replica, as when the connection ends before the reply. after is the number of
+// commits that work before it.
 func (d Database) LoseCommit(after int) {
 	d.l.Helper()
 	d.driver(fault{LoseCommit: after + 1})
 }
 
 // FailCommit makes one commit fail in both: the connection ends before it, and
-// the database rolls back. after is as for LoseCommit.
+// the database rolls back. after counts as it does for LoseCommit.
 func (d Database) FailCommit(after int) {
 	d.l.Helper()
 	d.driver(fault{FailCommit: after + 1})
@@ -147,7 +147,7 @@ func (d Database) driver(f fault) {
 	d.l.Helper()
 	d.l.breaks()
 	if !d.l.sql {
-		d.l.Skip("lab: MongoDB's driver has no place for this fault")
+		d.l.Skip("lab: MongoDB has no database/sql driver, which causes this fault")
 	}
 	if d.l.database != nil {
 		d.l.database.Restore()
@@ -164,11 +164,11 @@ func (l *Lab) setDriverFault(f fault) {
 	}
 }
 
-// Redis makes Redis fail, as Database does the database. A scenario that uses it
-// passes NeedsRedis to Run.
+// Redis makes Redis fail. Its methods work as those of Database do. A scenario
+// that uses it passes NeedsRedis to Run.
 type Redis struct{ l *Lab }
 
-// Redis returns the Redis, to make it fail.
+// Redis returns the Redis of this run, to make it fail.
 func (l *Lab) Redis() Redis { return Redis{l} }
 
 // Delay makes every reply of Redis wait for d.
@@ -211,7 +211,7 @@ func (l *Lab) breaks() {
 	}
 }
 
-// broken reports whether a fault has been set and not ended.
+// broken reports whether something is broken now.
 func (l *Lab) broken() bool {
 	l.faultMu.Lock()
 	defer l.faultMu.Unlock()
@@ -238,8 +238,8 @@ func (l *Lab) excused(from, to time.Time) bool {
 	return false
 }
 
-// Restore ends every fault, and waits until the system works again. The test
-// fails when that takes longer than 10 seconds.
+// Restore ends every fault, and waits until each replica is ready and signs a
+// user up. The test fails when that takes longer than 10 seconds.
 func (l *Lab) Restore() {
 	l.Helper()
 	if !l.broken() {
@@ -272,7 +272,7 @@ func (l *Lab) Restore() {
 	l.windows[len(l.windows)-1].to = time.Now()
 }
 
-// works returns an error unless a replica is ready and signs a new user up.
+// works returns an error unless the replica is ready and signs a new user up.
 func (l *Lab) works(replica *Replica) error {
 	ctx, cancel := context.WithTimeout(l.Context(), l.recoveryLimit)
 	defer cancel()

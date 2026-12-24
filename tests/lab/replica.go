@@ -46,7 +46,7 @@ func runReplica(config string) int {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
 	logger := telemetry.NewJSONLogger(os.Stdout, slog.LevelDebug)
-	_ = mysql.SetLogger(driverLog{logger}) // it refuses only nil
+	_ = mysql.SetLogger(driverLog{logger}) // it returns an error only for nil
 	goredis.SetLogger(driverLog{logger})
 	if err := replica(ctx, config, logger); err != nil {
 		fmt.Fprintln(os.Stderr, "lab: the replica failed:", err)
@@ -55,9 +55,9 @@ func runReplica(config string) int {
 	return 0
 }
 
-// driverLog sends what the clients of MySQL and Redis log, such as a closed
-// connection, to the replica's log. By default it goes to standard error, where
-// the lab looks for panics.
+// driverLog writes what the clients of MySQL and Redis log, such as a closed
+// connection, to the replica's log. By default they write to standard error,
+// where the lab looks for panics.
 type driverLog struct{ logger telemetry.Logger }
 
 // Print is the method that MySQL's driver calls.
