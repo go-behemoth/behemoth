@@ -12,7 +12,6 @@ import (
 	"strings"
 
 	"github.com/go-behemoth/behemoth"
-	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/telemetry"
 )
 
@@ -66,10 +65,7 @@ type memoryFit struct {
 // nears that limit. With GOMEMLIMIT=off, the runtime has no limit, and
 // fitMemory sets none.
 func fitMemory(root fs.FS, environ []string, cfg *Config, procs int, goLimit int64) memoryFit {
-	fit := memoryFit{hashMemory: int64(crypto.DefaultParams.Memory) * 1024}
-	if cfg.Password != nil && cfg.Password.Memory != 0 {
-		fit.hashMemory = int64(cfg.Password.Memory) * 1024
-	}
+	fit := memoryFit{hashMemory: int64(cfg.Password.WithDefaults().Memory) * 1024}
 	fit.limit, fit.noLimit = memoryLimit(root)
 	if cfg.PasswordLimit.MaxConcurrent == 0 {
 		switch {

@@ -386,7 +386,7 @@ A password hash holds `password.memory_kib` while it runs, 64 MiB by default, an
 
 The limit comes from cgroup v2: the smallest `memory.max` of the process's cgroup and of those above it, under `/sys/fs/cgroup`. In Kubernetes it is the container's `resources.limits.memory`, and a memory request alone sets none. `GOMAXPROCS` follows the container's CPU limit, and without one it is the number of CPUs on the node. Without a memory limit, or without cgroup v2, the service sets no memory limit for Go. The bound then comes from `GOMEMLIMIT` the same way, half of it for the hashes, and is `GOMAXPROCS` without the variable. The library does the same for an application that embeds Behemoth.
 
-When the limit is under twice the memory of one hash, a line at the `WARN` level says so, since a single hash can then take memory that the rest of the process needs. Raise the limit, or lower `password.memory_kib`. The log also names the limit and the values that the service set: see [Read the log](#read-the-log).
+When the limit is under twice the memory of one hash, a line at the `WARN` level says so, since a single hash can then take memory that the rest of the process needs. Raise the limit, or lower `password.memory_kib`, but not under [the least that OWASP recommends](emailpassword.md#set-the-strength-of-the-password-hashes). The log also names the limit and the values that the service set: see [Read the log](#read-the-log).
 
 ### Check the health
 

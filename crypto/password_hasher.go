@@ -30,6 +30,10 @@ import (
 // KeyLength under 16 bytes, and a Memory under 8 KiB per lane
 // (Parallelism), the least Argon2id allows. These floors apply to the
 // hasher's own params: a stored hash made with other params still verifies.
+//
+// Boot warns at each start while Memory is under what OWASP recommends at
+// least for Iterations passes: 46 MiB for 1, 19 MiB for 2, 12 MiB for 3, 9
+// MiB for 4, and 7 MiB for 5 or more. OWASP counts these as equally strong.
 type Params struct {
 	// Memory is what one hash holds while it runs, in KiB. Its key in a
 	// configuration file names the unit, since a value meant as MiB would
@@ -63,13 +67,9 @@ const (
 	minKeyLength  = 16
 )
 
-// withDefaults returns a copy of p with its zero fields taken from
-// DefaultParams; a nil p is all zero. A value under a floor is a
-// configuration error, reported when the hasher is built and not at the
-// first sign-in: argon2 panics on zero iterations or a zero key length,
-// hashes without a salt on a zero salt length, and silently raises a memory
-// under 8 KiB per lane, so the hash string would not say what ran.
-func (p *Params) withDefaults() (*Params, error) {
+// WithDefaults returns p with each zero field set to the value of
+// DefaultParams. A nil p has only zero fields.
+func (p *Params) WithDefaults() Params {
 	out := *DefaultParams
 	if p != nil {
 		if p.Memory != 0 {
@@ -88,6 +88,16 @@ func (p *Params) withDefaults() (*Params, error) {
 			out.KeyLength = p.KeyLength
 		}
 	}
+	return out
+}
+
+// checked returns p with its defaults set (WithDefaults). A value under a
+// floor is a configuration error, reported when the hasher is built and not
+// at the first sign-in: argon2 panics on zero iterations or a zero key
+// length, hashes without a salt on a zero salt length, and silently raises a
+// memory under 8 KiB per lane, so the hash string would not say what ran.
+func (p *Params) checked() (*Params, error) {
+	out := p.WithDefaults()
 
 	var problem string
 	switch {
@@ -218,7 +228,7 @@ func NewArgon2idHasher(params *Params, limit PasswordLimit, km KeyManager, tel *
 // newArgon2idHasher is NewArgon2idHasher with the process's limits as a
 // parameter.
 func newArgon2idHasher(params *Params, limit PasswordLimit, km KeyManager, tel *telemetry.Telemetry, process processLimits) (*Argon2idHasher, error) {
-	params, err := params.withDefaults()
+	params, err := params.checked()
 	if err != nil {
 		return nil, err
 	}
@@ -306,7 +316,7 @@ func (h *Argon2idHasher) Verify(ctx context.Context, hash, password string) (ok 
 
 // deriveKey runs Argon2id with params once there is room for it. The room
 // is given back by a defer, so a panic in argon2 does not keep it. The
-// hasher's own params can't cause one (Params.withDefaults); a stored hash
+// hasher's own params can't cause one (Params.checked); a stored hash
 // whose params were edited in the database can.
 func (h *Argon2idHasher) deriveKey(ctx context.Context, op string, password, salt []byte, params *Params) ([]byte, error) {
 	release, err := h.acquire(ctx, op, params.Memory)

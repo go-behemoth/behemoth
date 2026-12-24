@@ -356,6 +356,7 @@ func TestParams_ZeroFieldsTakeTheDefaults(t *testing.T) {
 	} {
 		h := newHasher(t, km, tc.params, PasswordLimit{}, nil)
 		assert.Equal(t, tc.want, *h.params, name)
+		assert.Equal(t, tc.want, tc.params.WithDefaults(), name)
 		assert.NotSame(t, DefaultParams, h.params, name)
 	}
 

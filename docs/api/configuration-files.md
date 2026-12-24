@@ -451,7 +451,7 @@ password_limit:
 | `httpapi.RouterConfig` | `base_path`, `base_url`, `trusted_origins`, `trusted_proxies`, `client_ip_header`, `request_id_header`, `carrier` | [Router settings](#router-settings) |
 | `httpapi.TokenCarrierConfig`, under `carrier` | `delivery`, `cookie_name`, `cookie_domain`, `cookie_same_site`, `cookie_insecure` | [Sessions](sessions.md#configuration) |
 | `crypto.JWTConfig` | `issuer`, `audiences`, `ttl`, `jwks_path` | [Session tokens](session-tokens.md#setup) |
-| `crypto.Params` | `memory_kib`, `iterations`, `parallelism`, `salt_length`, `key_length` | [Passwords](emailpassword.md) |
+| `crypto.Params` | `memory_kib`, `iterations`, `parallelism`, `salt_length`, `key_length` | [Passwords](emailpassword.md#set-the-strength-of-the-password-hashes) |
 | `crypto.PasswordLimit` | `max_concurrent`, `max_wait` | [Bound the password hashes that run at once](emailpassword.md#bound-the-password-hashes-that-run-at-once) |
 | `outbound.Options` | `timeout`, `follow_redirects`, `user_agent` | [Outbound calls](outbound.md#setup) |
 

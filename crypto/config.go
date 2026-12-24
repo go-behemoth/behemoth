@@ -36,7 +36,7 @@ func New(ctx context.Context, cfg Config, tel *telemetry.Telemetry) (Services, e
 	}
 	// Checked first, so that a wrong setting fails before the secrets are
 	// loaded.
-	if _, err := cfg.Password.withDefaults(); err != nil {
+	if _, err := cfg.Password.checked(); err != nil {
 		return Services{}, err
 	}
 	if err := cfg.PasswordLimit.check(); err != nil {
