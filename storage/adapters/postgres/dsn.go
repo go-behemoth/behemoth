@@ -33,7 +33,7 @@ var (
 // wellFormed reports whether dsn is written the way PostgreSQL documents
 // its connection strings, in either form: a URL, or key=value pairs.
 //
-// The error of a driver for another DSN can quote a piece of the password.
+// For any other DSN, a driver's error can quote a piece of the password.
 // An unescaped / ends the host's part of a URL, so in
 // postgres://app:PIECE/REST@db/name the driver looks for a port PIECE. An
 // unescaped @ can turn a piece into the name of the host. A space ends an
@@ -42,8 +42,8 @@ var (
 // one.
 //
 // A driver may accept a DSN that isn't well formed: pgx reads a # in the
-// password of a URL. The opener therefore asks only once the connection
-// failed.
+// password of a URL. The opener therefore calls wellFormed only after the
+// connection has failed.
 func wellFormed(dsn string) bool {
 	for _, scheme := range []string{"postgres://", "postgresql://"} {
 		if rest, ok := strings.CutPrefix(dsn, scheme); ok {
@@ -91,8 +91,8 @@ func wellFormedURL(rest string) bool {
 }
 
 // wellFormedHost reports whether host is one host of a URL, with or without
-// a port. A second @ and the characters of a password's piece aren't part
-// of a host.
+// a port. It refuses a second @, and any other character that a host's name
+// or address doesn't have.
 func wellFormedHost(host string) bool {
 	name := host
 	if i := strings.LastIndex(host, ":"); i >= 0 && !strings.HasSuffix(host, "]") {

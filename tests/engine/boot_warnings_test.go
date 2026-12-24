@@ -173,9 +173,9 @@ func TestBootWarnsAboutPlainHTTPTrustedOrigins(t *testing.T) {
 	}
 }
 
-// Boot warns while a password hash holds less memory than OWASP recommends
-// for its number of passes. Its five settings count as equally strong, so
-// none of them gets the warning, and neither do the defaults.
+// Boot warns while a password hash holds less memory than OWASP's minimum for
+// its number of passes. OWASP counts five settings as equally strong, so none
+// of them gets the warning, and neither do the defaults.
 func TestBootWarnsAboutWeakPasswordHashes(t *testing.T) {
 	const mib = 1024 // in KiB
 	for name, tc := range map[string]struct {

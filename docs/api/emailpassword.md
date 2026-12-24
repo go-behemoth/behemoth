@@ -57,9 +57,9 @@ plugin := emailpassword.New(emailpassword.Options{
 
 `crypto.Config.Password` sets the Argon2id parameters, in the `password` section of a configuration file. A field left at zero takes the value of `crypto.DefaultParams`: 64 MiB of memory, 3 iterations, and 4 lanes. A salt or key length under 16 bytes, or a `Memory` under 8 KiB per lane (`Parallelism`), is a configuration error from `Boot`.
 
-`Boot` logs a warning at each start while `Memory` is under the least that [OWASP recommends](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id) for the number of `Iterations`. If the password hashes and the master secret leak, weaker parameters make the passwords faster to guess. OWASP counts these settings as equally strong:
+`Boot` logs a warning at each start while `Memory` is under [OWASP's minimum](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id) for the number of `Iterations`. If the password hashes and the master secret leak, weaker parameters make the passwords faster to guess. OWASP counts these settings as equally strong:
 
-| `Iterations` | Least `Memory`, in KiB |
+| `Iterations` | Minimum `Memory`, in KiB |
 | --- | --- |
 | 1 | `47104` (46 MiB) |
 | 2 | `19456` (19 MiB) |
@@ -67,7 +67,7 @@ plugin := emailpassword.New(emailpassword.Options{
 | 4 | `9216` (9 MiB) |
 | 5 | `7168` (7 MiB) |
 
-With more than 5 iterations, the least is still 7 MiB.
+With more than 5 iterations, the minimum is still 7 MiB.
 
 After you raise the parameters, each user's stored hash is replaced at their next sign-in. See [Stored hashes move at sign-in](#stored-hashes-move-at-sign-in).
 

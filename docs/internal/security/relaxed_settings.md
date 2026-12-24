@@ -19,8 +19,8 @@ Each setting is off by default, so a configuration that leaves them all out keep
 | `PrepareConfig.SkipSecretVersions` | `Boot` records no version of the master secret, and a start without a version that values still depend on goes unnoticed. Meant for a deployment that never retires a version. See ADR-0016. | `PrepareConfig.SkipSecretVersions is set` | at every start | nothing |
 | `BootConfig.AllowMissingSecretVersions` | `Boot` starts without the versions it lists, although `secret_versions` records them and they aren't retired. Meant for a version whose secret is lost, until `Instance.RetireVersion` retires it. See ADR-0016. | `BootConfig.AllowMissingSecretVersions is set`, with the fields `versions` and `missing` | at every start while the list isn't empty and the table is on | a version under 1 |
 | An `http` origin in `RouterConfig.TrustedOrigins` | The origin check accepts requests from a page served over plain HTTP, which anyone on the network path can change. Meant for an internal host without TLS. | `RouterConfig.TrustedOrigins has plain-HTTP origins` | at a start that serves routes under a cookie delivery, with an `https` base URL. `localhost` and the loopback addresses get no warning. | nothing |
-| `crypto.Config.Password` under OWASP's least Argon2id settings | Each password is faster to guess for someone who has the password hashes and the master secret, which the pepper comes from. Meant for tests that keep hashing fast. | `crypto.Config.Password is weaker than the least OWASP recommends`, with the fields `memory_kib`, `iterations`, and `least_memory_kib` | at every start | a `Memory` under 8 KiB for each lane, and a `SaltLength` or a `KeyLength` under 16 bytes |
-| `AllowInsecureURL` in `magiclink.Options`, `emailverification.Options`, `emailpassword.ResetOptions`, and `oauth.Options` | The page that a link or a provider sends the browser to may be plain HTTP on any host. Anyone on the network path can read the token of a link and use it before the user does. An OAuth code alone finishes no sign-in, which also takes the binding value, but the callback page itself can be changed on the way. Meant for development on several devices and for a network without TLS. | `Options.AllowInsecureURL is set`, or `Options.Reset.AllowInsecureURL is set` | at every start, in the plugin's `Init`. For `emailpassword`, only with password reset on. | Without the setting, `Options.Validate` refuses an `http` page, except on `localhost` and the loopback addresses. |
+| `crypto.Config.Password` under OWASP's minimum for Argon2id | Each password is faster to guess for someone who has the password hashes and the master secret, which the pepper comes from. Meant for tests that keep hashing fast. | `crypto.Config.Password is weaker than the least OWASP recommends`, with the fields `memory_kib`, `iterations`, and `least_memory_kib` | at every start | a `Memory` under 8 KiB for each lane, and a `SaltLength` or a `KeyLength` under 16 bytes |
+| `AllowInsecureURL` in `magiclink.Options`, `emailverification.Options`, `emailpassword.ResetOptions`, and `oauth.Options` | The page that a link or a provider sends the browser to may be plain HTTP on any host. Anyone on the network path can read the token of a link and use it before the user does. An OAuth code alone can't finish a sign-in, which also takes the binding value, but the callback page can be changed on the way. Meant for development on several devices and for a network without TLS. | `Options.AllowInsecureURL is set`, or `Options.Reset.AllowInsecureURL is set` | at every start, in the plugin's `Init`. For `emailpassword`, only with password reset on. | Without the setting, `Options.Validate` refuses an `http` page, except on `localhost` and the loopback addresses. |
 
 ## Relaxed without a setting
 
@@ -68,28 +68,28 @@ A new setting that relaxes a protection follows the settings above:
 
 ### A plain-HTTP page needs a setting of the plugin
 
-**Context:** The pages of the link plugins and of the OAuth plugin could be `http` on any host. A wrong scheme in a production configuration then sent every link's token over the network in clear text, and nothing said so. A redirect to `https` at that address does not help, because the first request already carries the token.
+**Context:** The pages of the link plugins and of the OAuth plugin could be `http` on any host. A wrong scheme in a production configuration would send every link's token over the network in clear text, and nothing would say so. A redirect to `https` at that address does not help, because the first request already carries the token.
 
 **Options considered:**
 
-- *Log a warning at every start.* No configuration breaks. The start succeeds, and the links go out until someone reads the log.
+- *Log a warning at every start.* No configuration breaks, but the links go out in clear text until someone reads the log.
 - *Refuse it, with a setting that allows it.* The check is in `Options.Validate`, so a file is refused without a database. Four plugins get one more option.
-- *Allow it when `RouterConfig.BaseURL` is `http`.* It needs no new option. The base URL can be empty, the page can be on another origin than Behemoth, and `Options.Validate` sees neither.
+- *Allow it when `RouterConfig.BaseURL` is `http`.* It needs no new option. But the base URL can be empty, the page can be on another origin than Behemoth, and `Options.Validate` doesn't see the base URL.
 
-**Decision:** Refuse it, with the setting. It is the rule `outbound.CheckURL` has for the URLs Behemoth calls. Those have no setting, but a page has users on other devices: a developer who opens it from a phone, or an internal host without TLS.
+**Decision:** Refuse it, with the setting. `outbound.CheckURL` has the same rule for the URLs that Behemoth calls, without a setting. A page needs one because people open it on other devices, such as a developer's phone, or on an internal network without TLS.
 
 **Revisit if:** more plugins get such a page. One setting of `RouterConfig` could then replace the option in each.
 
 ### Weak password hashes get a warning
 
-**Context:** `crypto.Params` accepts everything Argon2id can run, down to 8 KiB and one pass. A configuration copied from a test that keeps hashing fast then worked in production, and nothing said so.
+**Context:** `crypto.Params` accepts everything Argon2id can run, down to 8 KiB and one pass. A configuration copied from a test that keeps hashing fast would start in production, and nothing would say that its hashes are weak.
 
 **Options considered:**
 
-- *Refuse weak parameters, with a setting that allows them.* Every test that keeps hashing fast would need the setting. A setting in the same struct as the weak values gets copied along with them.
-- *Compare each field with OWASP's minimum of 19 MiB and 2 passes.* It is the simplest check. It warns about 12 MiB and 3 passes, which OWASP counts as equally strong.
-- *Compare the memory with the least that OWASP lists for the number of passes, and warn.* It follows all five of OWASP's settings, and refuses nothing.
+- *Refuse weak parameters, with a setting that allows them.* Every test that keeps hashing fast would need the setting. It would be in the same struct as the weak values, so whoever copies them copies it too.
+- *Compare each field with OWASP's minimum of 19 MiB and 2 passes.* It is the simplest check, but it warns about 12 MiB and 3 passes, which OWASP counts as equally strong.
+- *Compare the memory with OWASP's minimum for the number of passes, and warn.* It accepts all five of OWASP's settings, and refuses nothing.
 
-**Decision:** The third. The warning names the least memory for the configured passes, so it says what to change.
+**Decision:** The third. The warning gives the minimum memory for the configured passes, so the reader knows what to change.
 
 **Revisit if:** OWASP changes its list. `leastHashMemory` in `engine/init.go` names the date it was read.

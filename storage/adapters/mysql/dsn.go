@@ -19,7 +19,7 @@ var networkPattern = regexp.MustCompile(`^[A-Za-z0-9_+.-]*$`)
 // driver finds them: the name starts after the last /, and the network after
 // the last @ before it. The password may hold any character.
 //
-// The error of the driver for another DSN can quote a piece of the
+// For a DSN of another form, the driver's error can quote a piece of the
 // password. Without the host, as in app:PASSWORD/name, or without the /, as
 // in app:PIECE/REST@tcp(db), the driver takes app:PASSWORD or app:PIECE for
 // the network, and its error names the network. database.Open removes a

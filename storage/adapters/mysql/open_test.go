@@ -159,7 +159,7 @@ func TestOpenerLeavesOutTheDriversErrorForAMalformedDSN(t *testing.T) {
 		t.Errorf("err = %v, which has the driver's error", err)
 	}
 
-	// A driver may accept such a DSN, and then nothing is wrong.
+	// When the driver accepts such a DSN, so does the opener.
 	opened, err := Opener(fakeDriverName).Open(t.Context(), database.OpenInput{DSN: "app:hun/ter2@tcp(db)"})
 	if err != nil {
 		t.Fatalf("Open: %v, want no error for a DSN the driver accepts", err)
