@@ -1,0 +1,290 @@
+package lab
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"time"
+
+	goredis "github.com/redis/go-redis/v9"
+
+	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/crypto"
+	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/identity"
+	"github.com/go-behemoth/behemoth/messaging"
+	"github.com/go-behemoth/behemoth/outbound"
+	"github.com/go-behemoth/behemoth/plugins/emailpassword"
+	"github.com/go-behemoth/behemoth/plugins/emailverification"
+	"github.com/go-behemoth/behemoth/plugins/magiclink"
+	"github.com/go-behemoth/behemoth/plugins/oauth"
+	"github.com/go-behemoth/behemoth/plugins/phonenumber"
+	"github.com/go-behemoth/behemoth/plugins/twofactor"
+	"github.com/go-behemoth/behemoth/plugins/username"
+	"github.com/go-behemoth/behemoth/schema"
+	redisadapter "github.com/go-behemoth/behemoth/storage/adapters/redis"
+	"github.com/go-behemoth/behemoth/telemetry"
+)
+
+// The addresses that Behemoth is configured with. None of them exists: the
+// lab's clients and the replicas have a transport that sends each request to
+// where the lab runs its receiver. They are https, as in a deployment whose
+// gateway ends TLS, so the cookies are Secure and the checks of URLs apply.
+const (
+	authURL     = "https://auth.lab.test"
+	appURL      = "https://app.lab.test"
+	messagesURL = "https://messages.lab.test"
+	basePath    = "/api/auth"
+)
+
+// The pages of the application that the links lead to.
+const (
+	pageReset    = appURL + "/reset-password"
+	pageMagic    = appURL + "/magic-link"
+	pageVerify   = appURL + "/verify-email"
+	pageChange   = appURL + "/confirm-email"
+	pageRevert   = appURL + "/revert-email"
+	pageCallback = appURL + "/callback"
+)
+
+// The OAuth providers. Both store their tokens, and Globex may link its
+// account to a user with the same verified address.
+const (
+	Acme   = "acme"
+	Globex = "globex"
+)
+
+// The secrets that Behemoth shares with the services around it.
+const (
+	messageSecret = "whsec_MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+	oauthClientID = "lab-client"
+	oauthSecret   = "lab-client-secret-5f0c6d1e"
+	serviceKey    = "bhsvc_" + "5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b5e4d3c2b1a0f9e8d7c6b5a4f3e2d1c0b"
+	jwtAudience   = "https://api.lab.test"
+)
+
+func issuerOf(provider string) string { return "https://" + provider + ".lab.test" }
+
+// secret returns a source of the one secret value.
+func secret(value string) crypto.SecretSource {
+	return crypto.StaticSecretSource{Secrets: map[int]string{1: value}, Current: 1}
+}
+
+// plugins are the plugins of a replica: all of them, with every route on.
+type plugins struct {
+	oauth     *oauth.Plugin
+	twoFactor *twofactor.Plugin
+	list      []core.Plugin
+}
+
+func newPlugins() plugins {
+	passwords := emailpassword.New(emailpassword.Options{Reset: emailpassword.ResetOptions{LinkURL: pageReset}})
+	p := plugins{
+		oauth: oauth.New(oauth.Options{
+			Providers: []oauth.ProviderConfig{
+				{Kind: oauth.KindOIDC, ID: Acme, Issuer: issuerOf(Acme), ClientID: oauthClientID, ClientSecret: secret(oauthSecret)},
+				{Kind: oauth.KindOIDC, ID: Globex, Issuer: issuerOf(Globex), ClientID: oauthClientID, ClientSecret: secret(oauthSecret)},
+			},
+			CallbackURL:         pageCallback,
+			LinkByVerifiedEmail: []string{Globex},
+			StoreTokens:         []string{Acme, Globex},
+		}),
+		twoFactor: twofactor.New(twofactor.Options{
+			Issuer:  "Lab",
+			Methods: []twofactor.Method{twofactor.MethodTOTP, twofactor.MethodEmail, twofactor.MethodSMS},
+		}),
+	}
+	p.list = []core.Plugin{
+		passwords,
+		username.New(passwords, username.Options{AvailabilityRoute: true}),
+		phonenumber.New(passwords, phonenumber.Options{PasswordReset: true}),
+		magiclink.New(magiclink.Options{LinkURL: pageMagic}),
+		emailverification.New(emailverification.Options{LinkURL: pageVerify, ChangeLinkURL: pageChange, RevertLinkURL: pageRevert}),
+		p.twoFactor,
+		p.oauth,
+	}
+	return p
+}
+
+// systemConfig is what one replica needs to know. It travels to the replica's
+// process as JSON.
+type systemConfig struct {
+	Database string // the name of a testutils.Database
+	DSN      string
+	Router   string
+	Redis    string         // the URL of a Redis, or empty for none
+	Secrets  map[int]string // the master secrets, by version
+	Current  int            // the version in use
+	Outside  string         // the address of the fake outside services
+}
+
+// system is one Behemoth with every plugin, as a replica runs it.
+type system struct {
+	instance *engine.Instance
+	plugins  plugins
+	server   server // serves Behemoth's routes
+	closers  []func() error
+}
+
+// newSystem boots Behemoth on the components of cfg. The tables are there
+// already. outside carries the calls to other services.
+//
+// It keeps Behemoth's defaults. Password hashing is the exception, and runs at
+// its lowest cost, so that a scenario doesn't spend its time there.
+func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper, logger telemetry.Logger) (_ *system, err error) {
+	s := &system{plugins: newPlugins()}
+	defer func() {
+		if err != nil {
+			_ = s.closeStorages()
+		}
+	}()
+	database, ok := databaseNamed(cfg.Database)
+	if !ok {
+		return nil, fmt.Errorf("no database %q", cfg.Database)
+	}
+	router, ok := routerNamed(cfg.Router)
+	if !ok {
+		return nil, fmt.Errorf("no router %q", cfg.Router)
+	}
+	app, err := engine.Prepare(s.plugins.list, engine.PrepareConfig{})
+	if err != nil {
+		return nil, err
+	}
+	opened, err := database.Open(cfg.DSN, app.Resolver)
+	if err != nil {
+		return nil, err
+	}
+	s.closers = append(s.closers, opened.Close)
+
+	tel := telemetry.New(logger, nil, nil)
+	send := outbound.Options{Transport: outside}
+	post := func(path string) messaging.PostOptions {
+		return messaging.PostOptions{URL: messagesURL + path, Secret: secret(messageSecret), HTTPClient: outbound.NewClient(send, tel)}
+	}
+	public := schema.NewPublicView(app.Schemas.All())
+	mail, err := messaging.NewMailPoster(post(pathMail), public, tel)
+	if err != nil {
+		return nil, err
+	}
+	sms, err := messaging.NewSMSPoster(post(pathSMS), public, tel)
+	if err != nil {
+		return nil, err
+	}
+	boot := engine.BootConfig{
+		Crypto: crypto.Config{
+			Secrets:  crypto.StaticSecretSource{Secrets: cfg.Secrets, Current: cfg.Current},
+			Password: &crypto.Params{Memory: 8, Iterations: 1, Parallelism: 1},
+		},
+		Telemetry: tel,
+		Mail:      core.MailConfig{Sender: mail},
+		SMS:       core.SMSConfig{Sender: sms},
+		Outbound:  send,
+		Router: httpapi.RouterConfig{
+			BasePath:       basePath,
+			BaseURL:        authURL,
+			TrustedOrigins: []string{appURL},
+			TrustedProxies: []string{"127.0.0.0/8", "::1/128"}, // the lab's clients, which name their own address
+		},
+		JWT: crypto.JWTConfig{Audiences: map[crypto.JWTKind][]string{crypto.JWTExternal: {jwtAudience}}},
+		Services: map[string]core.ServiceConfig{
+			"support": {Key: secret(serviceKey), Permissions: []core.Permission{core.PermissionSessionIntrospect}},
+		},
+	}
+	if cfg.Redis != "" {
+		parsed, err := goredis.ParseURL(cfg.Redis)
+		if err != nil {
+			return nil, err
+		}
+		client := goredis.NewClient(parsed)
+		s.closers = append(s.closers, client.Close)
+		boot.KV = redisadapter.NewRedisAdapter(client)
+	}
+	boot.HTTP, s.server = router.build()
+	if s.instance, err = engine.Boot(ctx, app, opened.Adapter, boot); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+// close stops Behemoth, and then closes its storages.
+func (s *system) close(ctx context.Context) error {
+	return errors.Join(s.instance.Close(ctx), s.closeStorages())
+}
+
+func (s *system) closeStorages() error {
+	var found []error
+	for _, closeOne := range s.closers {
+		found = append(found, closeOne())
+	}
+	return errors.Join(found...)
+}
+
+// The operations of the control listener. They have no route in Behemoth,
+// because an application calls them from its own code.
+const (
+	controlReady          = "/ready"            // Instance.Ready
+	controlDeleteUser     = "/delete-user"      // Store.DeleteUser
+	controlAccessToken    = "/access-token"     // oauth.Plugin.AccessToken
+	controlResetTwoFactor = "/reset-two-factor" // twofactor.Plugin.Reset
+)
+
+// controlRequest is the body of a request to the control listener.
+type controlRequest struct {
+	UserID   string `json:"user_id,omitempty"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// controlAnswer is the body of its answer. Error is empty when the operation
+// succeeded.
+type controlAnswer struct {
+	Error       string `json:"error,omitempty"`
+	AccessToken string `json:"access_token,omitempty"`
+}
+
+// control returns the handler of the listener that only the lab's program
+// has. It calls the system's Go API, for a test in another process.
+func (s *system) control() http.Handler {
+	mux := http.NewServeMux()
+	handle := func(path string, do func(ctx context.Context, in controlRequest) (controlAnswer, error)) {
+		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
+			var in controlRequest
+			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+			defer cancel()
+			out, err := do(ctx, in)
+			if err != nil {
+				out.Error = err.Error()
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(out)
+		})
+	}
+	// The application's own code is a system caller. It names a user when it
+	// does what the user could do themselves.
+	system := identity.System("lab")
+
+	handle(controlReady, func(ctx context.Context, _ controlRequest) (controlAnswer, error) {
+		return controlAnswer{}, s.instance.Ready(ctx)
+	})
+	handle(controlDeleteUser, func(ctx context.Context, in controlRequest) (controlAnswer, error) {
+		return controlAnswer{}, s.instance.Auth.Store.DeleteUser(identity.WithCaller(ctx, system), in.UserID)
+	})
+	handle(controlAccessToken, func(ctx context.Context, in controlRequest) (controlAnswer, error) {
+		token, err := s.plugins.oauth.AccessToken(identity.WithCaller(ctx, system.For(in.UserID)), oauth.AccessTokenRequest{Provider: in.Provider})
+		if err != nil {
+			return controlAnswer{}, err
+		}
+		return controlAnswer{AccessToken: token.AccessToken}, nil
+	})
+	handle(controlResetTwoFactor, func(ctx context.Context, in controlRequest) (controlAnswer, error) {
+		_, err := s.plugins.twoFactor.Reset(identity.WithCaller(ctx, system), twofactor.ResetRequest{UserID: in.UserID})
+		return controlAnswer{}, err
+	})
+	return mux
+}
