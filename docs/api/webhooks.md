@@ -35,13 +35,14 @@ webhooks.New(webhooks.Options{
 })
 ```
 
-The plugin adds one table, `webhook_outbox`. Generate and apply a migration after you add the plugin. On MongoDB, run `EnsureIndexes`. The table is for sending the after and failed points, which isn't built yet. It stays empty until then: callouts don't use it.
+The plugin adds one table, `webhook_outbox`. Generate and apply a migration after you add the plugin. On MongoDB, run `EnsureIndexes`. The table holds events, which are the after and failed points sent to a service of yours. Events aren't built yet: nothing writes a row, and a target in the `events` option gets nothing. Callouts don't use the table.
 
 `behemoth secret generate -webhook` prints a secret to sign with. The receiver holds the same secret. Don't use the master secret for it.
 
 | Option | File key | Default | Meaning |
 | --- | --- | --- | --- |
 | `Callouts` | `callouts` | none | the callouts, in the order they run |
+| `Events` | `events` | none | the targets of events, by name, each with a `url` and a `secret`. Nothing is sent to them yet |
 | `RedactKeys` | `redact_keys` | none | more keys whose values are [left out of a request](#what-is-left-out) |
 
 Each callout has these options:

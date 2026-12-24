@@ -81,8 +81,8 @@ func TestDeclareAddsTheOutbox(t *testing.T) {
 	assert.ErrorIs(t, New(Options{}).Declare(&core.PluginInitContext{Schemas: refusing{}}), errRefused)
 }
 
-// brokenDB is a database whose reads and updates fail with err, the first
-// failing times.
+// brokenDB is a database whose statements fail with err, the first failing
+// times.
 type brokenDB struct {
 	behemoth.Database
 	err            error
@@ -107,6 +107,12 @@ func (db *brokenDB) UpdateOne(context.Context, behemoth.Model, clause.Expression
 	return db.fail()
 }
 
+func (db *brokenDB) Delete(context.Context, behemoth.Model) error { return db.fail() }
+
+func (db *brokenDB) DeleteMany(context.Context, behemoth.Model, clause.Expression) error {
+	return db.fail()
+}
+
 // A statement that lost a deadlock runs again, and any other failure is
 // returned at once. A row that couldn't be written stays as it was read. The
 // contract test in tests/store covers what the statements do.
@@ -123,6 +129,14 @@ func TestOutboxStatementsThatFail(t *testing.T) {
 		"Claim": func(r *outboxRow, db behemoth.Database) (bool, error) { return r.Claim(t.Context(), db, later) },
 		"Reschedule": func(r *outboxRow, db behemoth.Database) (bool, error) {
 			return r.Reschedule(t.Context(), db, &later)
+		},
+		"Delivered": func(r *outboxRow, db behemoth.Database) (bool, error) {
+			err := r.Delivered(t.Context(), db)
+			return err == nil, err
+		},
+		"DeleteOlder": func(r *outboxRow, db behemoth.Database) (bool, error) {
+			err := r.DeleteOlder(t.Context(), db, at)
+			return err == nil, err
 		},
 	} {
 		for _, tc := range []struct {

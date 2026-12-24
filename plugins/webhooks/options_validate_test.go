@@ -1,6 +1,8 @@
 package webhooks_test
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -50,6 +52,26 @@ func TestOptionsValidate(t *testing.T) {
 			assert.Equal(t, err, webhooks.New(opts).Init(&core.AuthContext{}), "Init checks the options too")
 		})
 	}
+
+	target := webhooks.EventTarget{URL: "https://crm.example.com/behemoth", Secret: secret(1)}
+	for _, name := range []string{"crm", "crm-eu_2", "2", strings.Repeat("a", 64)} {
+		assert.NoError(t, webhooks.Options{Events: map[string]webhooks.EventTarget{name: target}}.Validate(), name)
+	}
+	for _, name := range []string{"", "CRM", "crm.eu", "-crm", "crm ", "crm\n", strings.Repeat("a", 65)} {
+		err := webhooks.Options{Events: map[string]webhooks.EventTarget{"billing": target, name: target}}.Validate()
+		assert.ErrorContains(t, err, fmt.Sprintf("Options.Events has the target %q", name))
+		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	}
+	for want, broken := range map[string]webhooks.EventTarget{
+		`Options.Events["crm"].URL is empty`:                     {Secret: target.Secret},
+		`Options.Events["crm"].URL is not an absolute https URL`: {URL: "http://crm.example.com/?key=in-query", Secret: target.Secret},
+		`Options.Events["crm"].Secret is nil`:                    {URL: target.URL},
+	} {
+		err := webhooks.Options{Events: map[string]webhooks.EventTarget{"billing": target, "crm": broken}}.Validate()
+		assert.ErrorContains(t, err, want)
+		assert.NotContains(t, err.Error(), "in-query")
+	}
+
 	assert.ErrorContains(t, webhooks.Options{RedactKeys: []string{"pin", " "}}.Validate(), "RedactKeys[1] is empty")
 }
 
@@ -92,8 +114,12 @@ func TestFactory(t *testing.T) {
 	assert.NotContains(t, err.Error(), "in-file")
 	_, err = factory.Build(input(callout(map[string]any{"on_failure": "ignore"})))
 	assert.ErrorContains(t, err, `OnFailure is "ignore"`)
-	_, err = factory.Build(input(map[string]any{"events": map[string]any{}}))
-	assert.ErrorContains(t, err, "webhooks.events: unknown key", "events are not built")
+
+	target := map[string]any{"url": "https://crm.example.com/behemoth", "secret": map[string]any{"file": "/run/secrets/crm"}}
+	_, err = factory.Build(input(map[string]any{"events": map[string]any{"crm": target}}))
+	assert.NoError(t, err)
+	_, err = factory.Build(input(map[string]any{"events": map[string]any{"CRM": target}}))
+	assert.ErrorContains(t, err, `the target "CRM"`)
 
 	fix := func(o *webhooks.Options) { o.Callouts[0].OnFailure = webhooks.OnFailureRefuse }
 	_, err = webhooks.Factory(nil, fix).Build(input(callout(map[string]any{"on_failure": "ignore"})))

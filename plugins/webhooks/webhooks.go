@@ -12,15 +12,22 @@
 // value is left out of the request, and an answer can't set one. An
 // application adds its own keys with Options.RedactKeys.
 //
+// An event is a request about something that has happened, so no operation
+// waits for its answer. Plugin.RunBackground sends the events in OutboxTable,
+// each with up to 10 attempts over about three days.
+//
 // Experimental: the options and the request bodies can still change. Not
-// built: events, which post the after and failed points. The table they need,
-// OutboxTable, is declared already.
+// built: what writes the events, which are the after and failed points. Until
+// then a target in Options.Events gets nothing.
 package webhooks
 
 import (
 	"context"
 	"fmt"
+	"maps"
 	"net/http"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -28,6 +35,7 @@ import (
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/outbound"
+	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/webhook"
 )
@@ -76,6 +84,16 @@ type Options struct {
 	// left, and the first rejection ends the chain.
 	Callouts []Callout `config:"callouts"`
 
+	// Events are the services that events are sent to, each under a name that
+	// you choose. The name is in the rows of OutboxTable, so a target with a
+	// new name doesn't get the events that wait for the old one. A name has up
+	// to 64 lowercase letters, digits, hyphens, and underscores, and starts
+	// with a letter or a digit.
+	//
+	// Not built: the list of points that a target gets. A target gets nothing
+	// until then.
+	Events map[string]EventTarget `config:"events"`
+
 	// RedactKeys adds keys to the ones whose values are left out of a
 	// request, for a credential that the application's clients send under a
 	// name of its own, such as "pin". A key matches in any case, as the
@@ -110,6 +128,20 @@ type Callout struct {
 	// OnFailure is what happens to the operation when the callout fails.
 	// Empty means OnFailureRefuse.
 	OnFailure OnFailure `config:"on_failure"`
+}
+
+// EventTarget is a service that receives events. A slow or unreachable one
+// doesn't delay the others.
+type EventTarget struct {
+	// URL receives the requests, under the same rules as Callout.URL. Any 2xx
+	// answer means that the target has the event. Required.
+	URL string `config:"url"`
+
+	// Secret is the source of the secret that signs each request, in the form
+	// of Callout.Secret. The plugin loads it at start, and again for each
+	// request, so an event that waited is signed with the versions there are
+	// by then. Required.
+	Secret crypto.SecretSource `config:"secret"`
 }
 
 // withDefaults returns o with each zero option of a callout replaced by its
@@ -156,31 +188,58 @@ func (o Options) Validate() error {
 		case strings.HasPrefix(string(c.Point), dataPrefix):
 			return fail("%s.Point is %q, which runs inside a database transaction: a callout there would hold the transaction open "+
 				"while it waits. Use the before point of the flow, such as auth.signUp.before", name, c.Point)
-		case c.URL == "":
-			return fail("%s.URL is empty: name the URL that receives the requests", name)
-		case outbound.CheckURL(c.URL) != nil:
-			return fail("%s.URL is not an absolute https URL without credentials or a fragment "+
-				"(http is allowed to a loopback address)", name)
-		case c.Secret == nil:
-			return fail("%s.Secret is nil: name the source of the secret that signs the requests", name)
 		case c.Timeout < 0:
 			return fail("%s.Timeout is negative: %s", name, c.Timeout)
 		case c.OnFailure != OnFailureRefuse && c.OnFailure != OnFailureContinue:
 			return fail("%s.OnFailure is %q: it is %q or %q", name, c.OnFailure, OnFailureRefuse, OnFailureContinue)
 		}
+		if problem := receiverProblem(c.URL, c.Secret); problem != "" {
+			return fail("%s.%s", name, problem)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(o.Events)) {
+		if !targetName.MatchString(name) {
+			return fail("Options.Events has the target %q: a name has up to 64 lowercase letters, digits, hyphens, and underscores, "+
+				"and starts with a letter or a digit", name)
+		}
+		if problem := receiverProblem(o.Events[name].URL, o.Events[name].Secret); problem != "" {
+			return fail("Options.Events[%q].%s", name, problem)
+		}
 	}
 	return nil
 }
 
-// Plugin sends hook points to other services. It implements [core.Plugin].
-// Create it with [New], and pass it to engine.Prepare.
+// targetName is the form of a name in Options.Events. It fits the target
+// column of OutboxTable. MySQL and SQL Server compare that column without
+// regard to case, so two names must not differ by case alone.
+var targetName = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
+
+// receiverProblem returns what is wrong with the URL or the secret of a
+// callout or an event target, starting with the option's name, or "".
+func receiverProblem(url string, secret crypto.SecretSource) string {
+	switch {
+	case url == "":
+		return "URL is empty: name the URL that receives the requests"
+	case outbound.CheckURL(url) != nil:
+		return "URL is not an absolute https URL without credentials or a fragment (http is allowed to a loopback address)"
+	case secret == nil:
+		return "Secret is nil: name the source of the secret that signs the requests"
+	}
+	return ""
+}
+
+// Plugin sends hook points to other services. It implements [core.Plugin], and
+// [core.BackgroundPlugin] for the events. Create it with [New], and pass it to
+// engine.Prepare.
 type Plugin struct {
 	opts    Options
 	redacts func(key string) bool // whether a key's value stays in the process
 	catalog core.HookCatalog      // set by Declare
 	points  []pointCallouts       // set by New, and completed by Init
-	tel     *telemetry.Telemetry  // set by Init, like log
+	senders []*sender             // one for each event target; set and completed like points
+	tel     *telemetry.Telemetry  // set by Init, like log and store
 	log     telemetry.Logger
+	store   *store.Store
 }
 
 // pointCallouts are the callouts on one point, in the order of the options.
@@ -189,7 +248,10 @@ type pointCallouts struct {
 	callouts []*callout
 }
 
-var _ core.Plugin = (*Plugin)(nil)
+var (
+	_ core.Plugin           = (*Plugin)(nil)
+	_ core.BackgroundPlugin = (*Plugin)(nil)
+)
 
 // New returns the plugin with opts applied. A wrong option is reported by
 // [Options.Validate], which the plugin's Init calls.
@@ -212,6 +274,9 @@ func New(opts Options) *Plugin {
 			p.points = append(p.points, pointCallouts{point: c.Point})
 		}
 		p.points[at].callouts = append(p.points[at].callouts, &callout{plugin: p, index: i, opts: c})
+	}
+	for _, name := range slices.Sorted(maps.Keys(opts.Events)) {
+		p.senders = append(p.senders, newSender(p, name, opts.Events[name]))
 	}
 	return p
 }
@@ -295,35 +360,53 @@ func declaredBy(point core.HookPoint) string {
 }
 
 // Init implements [core.Plugin]. It checks the options with
-// [Options.Validate], and loads each callout's secret once, so that a missing
-// or mistyped one fails the start. It calls no receiver: one that is down
-// fails its callouts, and not the start.
+// [Options.Validate], and loads the secret of each callout and event target
+// once, so that a missing or mistyped one fails the start. It calls no
+// receiver: one that is down fails its callouts, and not the start.
 func (p *Plugin) Init(ac *core.AuthContext) error {
 	if err := p.opts.Validate(); err != nil {
 		return err
 	}
 	p.tel = telemetry.OrDefault(ac.Telemetry)
 	p.log = telemetry.Named(p.tel.Logger, PluginName)
+	p.store = ac.Store
 	httpClient := client(ac)
 	for _, at := range p.points {
 		for _, c := range at.callouts {
-			poster, err := webhook.NewPoster(c.opts.URL, c.opts.Secret, httpClient)
+			poster, err := newPoster(c.opts.URL, c.opts.Secret, httpClient, fmt.Sprintf("Options.Callouts[%d]", c.index))
 			if err != nil {
 				return err
-			}
-			if err := poster.CheckSecret(context.Background()); err != nil {
-				return errs.NewConfigurationError("webhooks.Init", fmt.Sprintf("Options.Callouts[%d].Secret: %v", c.index, err), err)
 			}
 			c.poster, c.target = poster, target(c.opts.URL)
 		}
 	}
+	for _, s := range p.senders {
+		poster, err := newPoster(s.opts.URL, s.opts.Secret, httpClient, fmt.Sprintf("Options.Events[%q]", s.name))
+		if err != nil {
+			return err
+		}
+		s.poster = poster
+	}
 	return nil
 }
 
+// newPoster returns a poster to url whose secret can be loaded. An error names
+// the option that the two come from.
+func newPoster(url string, secret crypto.SecretSource, httpClient *http.Client, option string) (*webhook.Poster, error) {
+	poster, err := webhook.NewPoster(url, secret, httpClient)
+	if err != nil {
+		return nil, err
+	}
+	if err := poster.CheckSecret(context.Background()); err != nil {
+		return nil, errs.NewConfigurationError("webhooks.Init", fmt.Sprintf("%s.Secret: %v", option, err), err)
+	}
+	return poster, nil
+}
+
 // client returns a copy of the AuthContext's client without its timeout, so
-// that the callouts go through the application's transport, and each is
-// bounded by its own Timeout alone. The context of a request carries that one
-// (callout.send).
+// that the requests go through the application's transport, and each is
+// bounded by its own timeout alone. The context of a request carries that one
+// (callout.send, sender.send).
 func client(ac *core.AuthContext) *http.Client {
 	base := ac.HTTPClient
 	if base == nil { // an AuthContext Boot did not build

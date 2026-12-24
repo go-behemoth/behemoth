@@ -415,7 +415,7 @@ readinessProbe:
 
 1. `/readyz` answers 503. The service closes its idle connections, and each of the others after its next answer, so that a client's next request opens a new connection. It goes on taking requests for `shutdown_delay`.
 2. It stops taking connections, and finishes the requests in progress.
-3. It waits for the mail and SMS messages that are still queued to be sent.
+3. It stops the [background work](plugin-background-work.md) of its plugins, and waits for the mail and SMS messages that are still queued to be sent.
 4. It sends the traces and metrics that it still holds, when it [sends them](#send-traces-and-metrics).
 5. It closes its connections to Redis and to the database.
 
