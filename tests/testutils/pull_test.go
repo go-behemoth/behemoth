@@ -103,7 +103,7 @@ func TestPullMissingTriesARefusedDownloadAgain(t *testing.T) {
 		registry.refusing.Store(false)
 	}
 
-	require.NoError(t, pullMissing(t.Context(), docker, registry.image, []time.Duration{0}, logf))
+	require.NoError(t, pullMissing(t.Context(), docker, registry.image, []string{registry.image}, []time.Duration{0}, logf))
 	assert.Equal(t, 1, failures)
 	_, err := docker.ImageInspect(t.Context(), registry.image)
 	require.NoError(t, err)
@@ -113,7 +113,55 @@ func TestPullMissingTriesARefusedDownloadAgain(t *testing.T) {
 func TestPullMissingReturnsTheRegistrysError(t *testing.T) {
 	docker, registry := dockerClient(t), newRegistry(t)
 
-	err := pullMissing(t.Context(), docker, registry.image, []time.Duration{0}, t.Logf)
+	err := pullMissing(t.Context(), docker, registry.image, []string{registry.image}, []time.Duration{0}, t.Logf)
 	require.ErrorContains(t, err, "attempt 2")
 	require.ErrorContains(t, err, "the test refuses it")
+}
+
+// An image that its own registry refuses comes from the second source in the
+// same attempt, and Docker has it under its own name.
+func TestPullMissingFallsBackToTheSecondSource(t *testing.T) {
+	docker, refusing, mirror := dockerClient(t), newRegistry(t), newRegistry(t)
+	mirror.refusing.Store(false)
+	t.Cleanup(func() {
+		for _, name := range []string{refusing.image, mirror.image} {
+			_, _ = docker.ImageRemove(context.Background(), name, client.ImageRemoveOptions{})
+		}
+	})
+	var logged []string
+	logf := func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
+
+	require.NoError(t, pullMissing(t.Context(), docker, refusing.image, []string{refusing.image, mirror.image}, nil, logf))
+	require.Len(t, logged, 1)
+	assert.Contains(t, logged[0], "the test refuses it")
+	_, err := docker.ImageInspect(t.Context(), refusing.image)
+	require.NoError(t, err)
+}
+
+// When every source fails, the error names each one.
+func TestPullMissingNamesEverySourceThatFailed(t *testing.T) {
+	docker, first, second := dockerClient(t), newRegistry(t), newRegistry(t)
+
+	err := pullMissing(t.Context(), docker, first.image, []string{first.image, second.image}, nil, t.Logf)
+	require.ErrorContains(t, err, "from "+first.image)
+	require.ErrorContains(t, err, "from "+second.image)
+}
+
+// Only an image of Docker Hub that has a tag has a copy to fall back to.
+func TestSources(t *testing.T) {
+	for image, mirrored := range map[string]string{
+		"postgres:15":                                   "mirror.gcr.io/library/postgres:15",
+		"postgres":                                      "mirror.gcr.io/library/postgres:latest",
+		"testcontainers/ryuk:0.14.0":                    "mirror.gcr.io/testcontainers/ryuk:0.14.0",
+		"docker.io/library/mysql:9":                     "mirror.gcr.io/library/mysql:9",
+		"mcr.microsoft.com/mssql/server:2019-latest":    "",
+		"localhost:5000/present:1":                      "",
+		"postgres:15@sha256:" + strings.Repeat("a", 64): "",
+	} {
+		want := []string{image}
+		if mirrored != "" {
+			want = append(want, mirrored)
+		}
+		assert.Equal(t, want, sources(image), image)
+	}
 }
