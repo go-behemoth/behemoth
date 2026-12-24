@@ -470,6 +470,33 @@ func TestCleanUpsAreSpread(t *testing.T) {
 	assert.Greater(t, len(firsts), 1)
 }
 
+// A clean-up that is waiting between two deletes ends at once when the process
+// stops, and logs no warning.
+func TestCleanUpStopsInAPause(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, deleted := newSending(t, always(200), fixedSecret), make(chan struct{})
+		for range 2 {
+			s.db.add("gone", 0, func(r *outboxRow) { r.CreatedAt = r.CreatedAt.Add(-8 * 24 * time.Hour) })
+		}
+		s.db.fail = func(_ context.Context, statement string) error {
+			if statement == "delete" {
+				time.Sleep(time.Minute)
+				close(deleted) // panics when there is a second delete
+			}
+			return nil
+		}
+		s.begin(t)
+		<-deleted
+		time.Sleep(time.Second) // into the wait of a minute
+		stopped := time.Now()
+		s.stop()
+		<-s.done
+		assert.Zero(t, time.Since(stopped))
+		assert.Equal(t, 1, s.db.len())
+		assert.Empty(t, s.warnings())
+	})
+}
+
 // A target that hangs holds back neither another target nor, while it has
 // room, its own events. It gets 8 requests at once, and each one ends after
 // 15 seconds.

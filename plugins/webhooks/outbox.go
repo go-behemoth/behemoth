@@ -147,11 +147,20 @@ const deleteBatch = 500
 // DeleteOlder deletes every row created before cutoff, whichever target it is
 // for and whether or not it has attempts left.
 //
-// It deletes the rows one by one, by their keys. One statement for all of them
-// could make a user write fail on MySQL: such a DELETE locks every gap between
-// the rows that it passes, and then waits for a row that the write has added
-// and not committed. When the write adds a row in one of those gaps, the two
-// deadlock, and MySQL may end the write.
+// It deletes the rows one by one, by their keys. On MySQL, one statement for all
+// of them, or for many keys, can deadlock with a user write. The DELETE locks
+// gaps between the rows that it passes, and waits for a row that the write has
+// added and not committed. The write adds a row for each target in the same
+// transaction. If its next row belongs in a locked gap, each waits for the
+// other, and MySQL may end the write.
+//
+// After each delete it waits for as long as the delete took, because SQLite has
+// one write lock and no queue for it. A user write that finds the lock taken
+// tries again after up to 100 ms. If the next delete started at once, the write
+// could keep missing the lock until its busy_timeout ends and it fails.
+//
+// When ctx ends, also during a wait, it returns the error of ctx. Rows that it
+// has already deleted stay deleted.
 func (r *outboxRow) DeleteOlder(ctx context.Context, db behemoth.Database, cutoff time.Time) error {
 	for {
 		var rows []behemoth.Model
@@ -165,13 +174,29 @@ func (r *outboxRow) DeleteOlder(ctx context.Context, db behemoth.Database, cutof
 			return err
 		}
 		for _, row := range rows {
+			started := time.Now()
 			if err := deleteRow(ctx, db, row); err != nil {
+				return err
+			}
+			if err := pause(ctx, time.Since(started)); err != nil {
 				return err
 			}
 		}
 		if len(rows) < deleteBatch {
 			return nil
 		}
+	}
+}
+
+// pause waits for d. It returns the error of ctx when ctx ends first.
+func pause(ctx context.Context, d time.Duration) error {
+	timer := time.NewTimer(d)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
 	}
 }
 
