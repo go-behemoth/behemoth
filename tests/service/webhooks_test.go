@@ -161,9 +161,9 @@ func calloutsAndEvents(t *testing.T, dsn string) {
 	receiver := newHookReceiver(t)
 	server, err := url.Parse(receiver.URL)
 	require.NoError(t, err)
-	crm := newProxy(t, server.Host) // takes the receiver of the events away
+	crm := testutils.NewProxy(t, server.Host) // takes the receiver of the events away
 	_, start := deployWebhooks(t, dsn, `{callouts: [{point: auth.signUp.before, url: `+receiver.URL+`/sign-up, secret: SECRET}],
-  events: {crm: {url: 'http://`+crm.address+`/events', secret: SECRET, points: [data.user.created, auth.signUp.after,
+  events: {crm: {url: 'http://`+crm.Address()+`/events', secret: SECRET, points: [data.user.created, auth.signUp.after,
     auth.signUp.failed, auth.signIn.after, auth.signIn.failed, auth.session.afterCreate, auth.signOut.after]}}}`)
 	a, b := start(), start()
 	arrive := func(kind string, n int) []hookEvent {
@@ -220,13 +220,13 @@ func calloutsAndEvents(t *testing.T, dsn string) {
 	assert.Zero(t, waiting(t, db), "and its event with it")
 
 	// While the receiver is down, a sign-up succeeds and its events wait.
-	crm.refuse()
+	crm.Refuse()
 	require.Equal(t, http.StatusCreated, a.post("/sign-up/email", "", signUpBody("carol@example.com")).StatusCode)
 	const notDelivered = "webhook event not delivered"
 	require.Eventually(t, func() bool { return a.line(notDelivered) != nil || b.line(notDelivered) != nil }, 10*time.Second, 20*time.Millisecond)
 	assert.Equal(t, 2, waiting(t, db), "data.user.created and auth.signUp.after")
 	assert.Len(t, receiver.of("data.user.created"), 1)
-	crm.up()
+	crm.Restore()
 	assert.Equal(t, "carol@example.com", arrive("data.user.created", 2)[1].Data.User.Email)
 	arrive("auth.signUp.after", 2)
 	allDelivered(t, db)
