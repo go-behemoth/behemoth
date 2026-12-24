@@ -11,10 +11,9 @@ import (
 )
 
 // OutboxTable is the table that the plugin declares. It holds the events to
-// deliver, one row for each event and target.
+// deliver, one row for each event and target. Plugin.RunBackground sends them.
 //
-// Not built: the sender that delivers the rows, and the events that write
-// them. The table is empty until then.
+// Not built: the events, which write the rows. The table is empty until then.
 const OutboxTable = "webhook_outbox"
 
 // Columns of OutboxTable.
@@ -82,15 +81,13 @@ func (r *outboxRow) FromMap(m map[string]any) error {
 	return nil
 }
 
-// Due, Claim and Reschedule are how a sender works through the rows. Every
+// The methods below are the statements that a sender runs (sender.go). Every
 // replica runs senders over the same table, so a sender claims a row before it
 // posts it, and only one of them gets the row.
 //
 // They are methods, and exported, so that the contract test in tests/store
 // can run them on every database, on the model that Declare registers. A
 // sender calls them outside a transaction.
-//
-// Not built: the sender that calls them.
 
 // Due returns the rows of r.Target that are due at now, limit of them at
 // most, the longest waiting first. Another sender may get the same rows, so
@@ -137,6 +134,27 @@ func (r *outboxRow) Reschedule(ctx context.Context, db behemoth.Database, next *
 		r.NextAttemptAt = next
 	}
 	return ok, err
+}
+
+// Delivered deletes the row of r once its event was delivered. It has no
+// guard: whoever holds the row by now, the receiver has the event. A row that
+// is gone already is not an error.
+func (r *outboxRow) Delivered(ctx context.Context, db behemoth.Database) error {
+	err := retryDeadlock(func() error { return db.Delete(ctx, r) })
+	if errs.IsNotFound(err) {
+		return nil
+	}
+	return err
+}
+
+// DeleteOlder deletes every row created before cutoff, whichever target it is
+// for and whether or not it has attempts left.
+func (r *outboxRow) DeleteOlder(ctx context.Context, db behemoth.Database, cutoff time.Time) error {
+	return retryDeadlock(func() error {
+		return db.DeleteMany(ctx, &outboxRow{}, clause.Expression{Conditions: []clause.Condition{
+			{Field: colCreatedAt, Operator: clause.OpLessThan, Value: cutoff},
+		}})
+	})
 }
 
 // update writes changes to the row of r, while its number of attempts is

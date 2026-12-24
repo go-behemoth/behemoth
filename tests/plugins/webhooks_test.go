@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/go-behemoth/behemoth"
+	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
@@ -96,6 +98,13 @@ type webhooksApp struct {
 // SQLite, with callouts.
 func bootWebhooks(t *testing.T, callouts ...webhooks.Callout) (*webhooksApp, error) {
 	t.Helper()
+	return bootWebhooksWith(t, webhooks.Options{Callouts: callouts}, nil)
+}
+
+// bootWebhooksWith is bootWebhooks with opts. It calls before, when given,
+// once the tables exist and before Boot.
+func bootWebhooksWith(t *testing.T, opts webhooks.Options, before func(behemoth.Database)) (*webhooksApp, error) {
+	t.Helper()
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "webhooks.db")+"?_foreign_keys=on&_busy_timeout=10000&_txlock=immediate")
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
@@ -103,12 +112,16 @@ func bootWebhooks(t *testing.T, callouts ...webhooks.Callout) (*webhooksApp, err
 	app.passwords = emailpassword.New(emailpassword.Options{})
 	app.plugin = twofactor.New(twofactor.Options{Issuer: "Example", Methods: []twofactor.Method{twofactor.MethodTOTP}})
 	// First in the list, so that only its priority puts its handlers last.
-	prepared, err := engine.Prepare([]core.Plugin{webhooks.New(webhooks.Options{Callouts: callouts}), app.passwords, app.plugin}, engine.PrepareConfig{})
+	prepared, err := engine.Prepare([]core.Plugin{webhooks.New(opts), app.passwords, app.plugin}, engine.PrepareConfig{})
 	require.NoError(t, err)
 	testutils.MigrateApp(t, db, prepared)
 	tel, rec := telemetrytest.New()
 	app.rec = rec
-	inst, err := testutils.Boot(t, context.Background(), prepared, sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver), engine.BootConfig{
+	adapter := sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver)
+	if before != nil {
+		before(adapter)
+	}
+	inst, err := testutils.Boot(t, context.Background(), prepared, adapter, engine.BootConfig{
 		Crypto:    crypto.Config{Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("5d", 32)}, Current: 1}},
 		Telemetry: tel,
 		HTTP:      app.routes,
@@ -266,6 +279,73 @@ func TestWebhooksBootChecksTheCallouts(t *testing.T) {
 		})
 	}
 	assert.Empty(t, r.got())
+}
+
+// Boot sends the events that wait in the table, and Close ends the request that
+// a target doesn't answer. Its event is due at once for the next process.
+func TestWebhooksSendEventsUntilClose(t *testing.T) {
+	r := newHookReceiver(t, "")
+	hanging := make(chan struct{})
+	hangs := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, req *http.Request) {
+		_, _ = io.Copy(io.Discard, req.Body) // until then the server doesn't see that the client is gone
+		close(hanging)
+		<-req.Context().Done()
+	}))
+	defer hangs.Close()
+
+	reg := dbschema.NewRegistry()
+	require.NoError(t, webhooks.New(webhooks.Options{}).Declare(&core.PluginInitContext{Schemas: reg}))
+	model, _ := reg.LookupModel(webhooks.OutboxTable)
+	rowOf := func(target, body string) behemoth.Model {
+		row, now := model.New(), time.Now().UTC()
+		require.NoError(t, row.(interface{ FromMap(map[string]any) error }).FromMap(map[string]any{"id": webhook.NewID(), "target": target,
+			"point": "data.user.created", "body": body, "attempts": 0, "next_attempt_at": now, "created_at": now}))
+		return row
+	}
+	var cut behemoth.Model
+	app, err := bootWebhooksWith(t, webhooks.Options{Events: map[string]webhooks.EventTarget{
+		"crm": {URL: r.URL, Secret: hookSource()}, "hangs": {URL: hangs.URL, Secret: hookSource()},
+	}}, func(db behemoth.Database) {
+		require.NoError(t, db.Create(context.Background(), rowOf("crm", `{"n":1}`)))
+		cut = rowOf("hangs", `{"n":2}`)
+		require.NoError(t, db.Create(context.Background(), cut))
+	})
+	require.NoError(t, err)
+	<-hanging
+	require.Eventually(t, func() bool { return len(r.got()) == 1 }, 10*time.Second, 10*time.Millisecond)
+	assert.Equal(t, `{"n":1}`, r.got()[0])
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	start := time.Now()
+	require.NoError(t, app.inst.Close(ctx))
+	assert.GreaterOrEqual(t, time.Since(start), 5*time.Second)
+	rows, err := app.ac.DB.FindMany(ctx, model, clause.Expression{}, nil)
+	require.NoError(t, err)
+	require.Len(t, rows, 1, "the delivered event's row is gone")
+	assert.Equal(t, cut.PrimaryKeyField(), rows[0].PrimaryKeyField())
+	columns, err := rows[0].(interface {
+		ToMap() (map[string]any, error)
+	}).ToMap()
+	require.NoError(t, err)
+	assert.Equal(t, 1, columns["attempts"])
+	assert.WithinDuration(t, time.Now(), columns["next_attempt_at"].(time.Time), 4*time.Second, "due, and not after its lease")
+	assert.True(t, columns["next_attempt_at"].(time.Time).Before(time.Now()))
+}
+
+// Boot refuses an event target that can't work, and names it.
+func TestWebhooksBootChecksTheTargets(t *testing.T) {
+	r := newHookReceiver(t, "")
+	for want, broken := range map[string]webhooks.EventTarget{
+		`Options.Events["crm"].Secret: `: {URL: r.URL, Secret: crypto.StaticSecretSource{Current: 1}},
+		`Options.Events["crm"].URL`:      {URL: "http://crm.example.com", Secret: hookSource()},
+	} {
+		_, err := bootWebhooksWith(t, webhooks.Options{Events: map[string]webhooks.EventTarget{
+			"billing": {URL: r.URL, Secret: hookSource()}, "crm": broken,
+		}}, nil)
+		assert.ErrorContains(t, err, want)
+		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	}
 }
 
 // declaredPoints is a core.HookCatalog that keeps what is declared.

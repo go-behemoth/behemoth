@@ -269,6 +269,8 @@ func TestStoreContract(t *testing.T) {
 			t.Run("WebhookOutbox", func(t *testing.T) { webhookOutboxContract(t, db) })
 			t.Run("ReadsThatEndEarly", func(t *testing.T) { endedReadContract(t, db) })
 			t.Run("WebhookOutboxClaims", func(t *testing.T) { webhookOutboxClaimsContract(t, db) })
+			t.Run("WebhookOutboxSenders", func(t *testing.T) { webhookSendersContract(t, db) })
+			t.Run("WebhookOutboxRemoval", func(t *testing.T) { webhookOutboxRemovalContract(t, db) })
 		})
 	}
 }
