@@ -102,7 +102,7 @@ The username plugin is the one caller; see [`username.md`](username.md) for the 
 
 ## Password reset
 
-Reset lives in `reset.go` and is off until `Options.Reset.LinkURL` is set. `Declare`, `Init`, and `Routes` each branch on `ResetOptions.enabled()` and call `declareReset`, `initReset`, or add the two routes. With reset off the exported flows return a configuration error (`resetOperation`).
+Reset lives in `reset.go` and is off until `Options.Reset.LinkURL` is set. `Declare`, `Init`, and `Routes` each branch on `ResetOptions.enabled()` and call `declareReset`, `initReset`, or add the two routes. With reset off the exported flows return a configuration error (`resetOperation`). `initReset` also logs a warning when `Reset.AllowInsecureURL` is set.
 
 The two flows have the shape of the magic link plugin's request and verify; see [`magiclink.md`](magiclink.md). The request side is the same code path with another token kind and mail kind. The second half differs: a magic link ends in a session, a reset ends in a new password and no session.
 

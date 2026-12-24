@@ -27,6 +27,7 @@ import (
 	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/internal/weburl"
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -304,10 +305,11 @@ func (v *verifyInput) FromMap(map[string]any) error { return nil }
 // out as a core.MailMessage of kind core.MailEmailVerification.
 type Options struct {
 	// LinkURL is the page of the application the link points to, such as
-	// "https://app.example.com/auth/verify-email". Required, absolute, http
-	// or https. The plugin adds the token as the "token" query parameter.
-	// The page posts that token to the verify route; a link that verified
-	// on a GET would be used up by mail scanners that open links.
+	// "https://app.example.com/auth/verify-email". Required, absolute, and
+	// https; see AllowInsecureURL for plain http. The plugin adds the token
+	// as the "token" query parameter. The page posts that token to the
+	// verify route; a link that verified on a GET would be used up by mail
+	// scanners that open links.
 	LinkURL string `config:"link_url"`
 
 	// TTL is how long a link works. Zero means DefaultTTL.
@@ -329,11 +331,20 @@ type Options struct {
 
 	// ChangeLinkURL and RevertLinkURL turn the email change flow on (see
 	// RequestChange). Set both or neither. Like LinkURL they are pages of
-	// the application, absolute, http or https, and get the token as the
+	// the application, absolute and https, and get the token as the
 	// "token" query parameter. The page at ChangeLinkURL posts it to the
 	// confirm route, the one at RevertLinkURL to the revert route.
 	ChangeLinkURL string `config:"change_link_url"`
 	RevertLinkURL string `config:"revert_link_url"`
+
+	// AllowInsecureURL accepts a LinkURL, a ChangeLinkURL, and a
+	// RevertLinkURL that are plain http on any host. The token in such a
+	// link crosses the network in clear text, and anyone on the path can use
+	// it to verify an address, or to confirm or undo a change of address. It
+	// is meant for development, such as a page opened from a phone, and for
+	// a network without TLS. Init logs a warning while it is set. localhost
+	// and the loopback addresses (127.0.0.0/8, ::1) don't need it.
+	AllowInsecureURL bool `config:"allow_insecure_url"`
 
 	// ChangeTTL is how long the link that confirms a new address works.
 	// Zero means DefaultChangeTTL.
@@ -405,11 +416,13 @@ func (o Options) withDefaults() Options {
 //
 //   - a negative TTL
 //   - a LinkURL that is missing or isn't an absolute http or https URL
+//   - a LinkURL that is plain http, except on localhost and the loopback
+//     addresses, without AllowInsecureURL
 //   - a SendLimit whose Max or Window isn't above zero
 //   - with the email change flow on, only one of ChangeLinkURL and
-//     RevertLinkURL, a negative ChangeTTL or RevertTTL, either URL not
-//     absolute http or https, or a ChangeLimit whose Max or Window isn't
-//     above zero
+//     RevertLinkURL, a negative ChangeTTL or RevertTTL, either URL wrong
+//     in one of the ways named for LinkURL, or a ChangeLimit whose Max or
+//     Window isn't above zero
 //
 // It reads an option left at zero as its default, as New does, so a limit
 // with neither field set takes the default limit. It needs no AuthContext
@@ -422,7 +435,7 @@ func (o Options) Validate() error {
 	if o.TTL < 0 {
 		return errs.NewConfigurationError(op, fmt.Sprintf("Options.TTL is negative: %s", o.TTL), nil)
 	}
-	if _, err := parseLinkURL(op, "LinkURL", o.LinkURL); err != nil {
+	if err := o.checkLinkURL(op, "LinkURL", o.LinkURL); err != nil {
 		return err
 	}
 	if l := o.SendLimit; l.Max <= 0 || l.Window <= 0 {
@@ -628,6 +641,9 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 	if ac.Telemetry != nil {
 		p.log = telemetry.Named(ac.Telemetry.Logger, PluginName)
 	}
+	if p.opts.AllowInsecureURL {
+		p.log.Warn(context.Background(), "Options.AllowInsecureURL is set; a link over plain HTTP carries its token in clear text, and anyone on the network path can read it and verify an address, or confirm or undo a change of address", nil)
+	}
 	p.send = core.WithLifecycle(ac.Dispatcher, HookSendBefore, HookSendAfter, HookSendFailed, p.sendBody)
 	p.verify = core.WithLifecycle(ac.Dispatcher, HookVerifyBefore, HookVerifyAfter, HookVerifyFailed, p.verifyBody)
 	if p.changeEnabled() {
@@ -636,14 +652,14 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 	return nil
 }
 
-// parseLinkURL parses one of the options that name a page of the application.
-func parseLinkURL(op, option, raw string) (*url.URL, error) {
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
-		return nil, errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.%s %q is not an absolute http or https URL", option, raw), err)
+// checkLinkURL returns a configuration error, with the operation op, when
+// raw is not a URL a link may point to (weburl.ParsePage). option is the name
+// of the field of o that holds raw, one of the pages of the application.
+func (o Options) checkLinkURL(op, option, raw string) error {
+	if _, err := weburl.ParsePage(raw, o.AllowInsecureURL); err != nil {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.%s %v", option, err), nil)
 	}
-	return u, nil
+	return nil
 }
 
 // withToken returns page with rawToken added as the "token" query

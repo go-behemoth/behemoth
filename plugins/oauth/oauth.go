@@ -42,7 +42,6 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/url"
 	"regexp"
 	"strings"
 	"time"
@@ -51,6 +50,7 @@ import (
 	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/internal/weburl"
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/outbound"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -149,13 +149,24 @@ type Options struct {
 
 	// CallbackURL is the page of the application a provider sends the
 	// browser back to, such as "https://app.example.com/auth/callback".
-	// Required, absolute, http or https, without a query or a fragment.
+	// Required, absolute, and https, without credentials, a query, or a
+	// fragment; see AllowInsecureURL for plain http.
 	//
 	// Each provider has a redirect URI of its own under it, CallbackURL
 	// followed by "/" and the provider's id (RedirectURI):
 	// "https://app.example.com/auth/callback/google". That is the URI to
 	// register at the provider, and the page the application serves.
 	CallbackURL string `config:"callback_url"`
+
+	// AllowInsecureURL accepts a CallbackURL that is plain http on any
+	// host. The authorization code and the state then cross the network in
+	// clear text. They don't finish a sign-in without its binding value
+	// (BeginResult.Binding), which is not in the address, but anyone on the
+	// path can also change the callback page itself. It is meant for
+	// development, such as a page opened from a phone, and for a network
+	// without TLS. Init logs a warning while it is set. localhost and the
+	// loopback addresses (127.0.0.0/8, ::1) don't need it.
+	AllowInsecureURL bool `config:"allow_insecure_url"`
 
 	// StateTTL is how long a started sign-in can be finished: the time a
 	// user has to sign in at the provider. Zero means DefaultStateTTL.
@@ -244,8 +255,10 @@ func (o Options) withDefaults() Options {
 // wrong:
 //
 //   - a negative StateTTL
-//   - a CallbackURL that isn't an absolute http or https URL, or has a
-//     query or a fragment
+//   - a CallbackURL that isn't an absolute http or https URL, or has
+//     credentials, a query, or a fragment
+//   - a CallbackURL that is plain http, except on localhost and the loopback
+//     addresses, without AllowInsecureURL
 //   - no provider in Providers or CustomProviders
 //   - a ProviderConfig that is incomplete, or whose fields contradict its
 //     kind
@@ -263,11 +276,13 @@ func (o Options) Validate() error {
 	if o.StateTTL < 0 {
 		return errs.NewConfigurationError(op, fmt.Sprintf("Options.StateTTL is negative: %s", o.StateTTL), nil)
 	}
-	callbackURL, err := url.Parse(o.CallbackURL)
-	if err != nil || (callbackURL.Scheme != "http" && callbackURL.Scheme != "https") || callbackURL.Host == "" ||
-		callbackURL.User != nil || callbackURL.RawQuery != "" || callbackURL.ForceQuery || callbackURL.Fragment != "" {
+	callbackURL, err := weburl.ParsePage(o.CallbackURL, o.AllowInsecureURL)
+	if err != nil {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.CallbackURL %v", err), nil)
+	}
+	if callbackURL.User != nil || callbackURL.RawQuery != "" || callbackURL.ForceQuery || callbackURL.Fragment != "" {
 		return errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.CallbackURL %q is not an absolute http or https URL without a query or a fragment", o.CallbackURL), err)
+			fmt.Sprintf("Options.CallbackURL %q has credentials, a query, or a fragment", o.CallbackURL), nil)
 	}
 	if len(o.Providers)+len(o.CustomProviders) == 0 {
 		return errs.NewConfigurationError(op, "Options.Providers and Options.CustomProviders are empty; the plugin needs at least one provider", nil)
@@ -448,6 +463,9 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 	p.log = telemetry.NoOpLogger{}
 	if ac.Telemetry != nil {
 		p.log = telemetry.Named(ac.Telemetry.Logger, PluginName)
+	}
+	if p.opts.AllowInsecureURL {
+		p.log.Warn(context.Background(), "Options.AllowInsecureURL is set; over plain HTTP, anyone on the network path can read the authorization code sent to the callback page, and can change the page", nil)
 	}
 	p.complete = core.WithLifecycle(ac.Dispatcher, hooks.HookSignInBefore, hooks.HookSignInAfter, hooks.HookSignInFailed, p.completeBody)
 	p.signUp = core.WithLifecycle(ac.Dispatcher, hooks.HookSignUpBefore, hooks.HookSignUpAfter, hooks.HookSignUpFailed, p.signUpBody)

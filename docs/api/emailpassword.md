@@ -304,17 +304,18 @@ Your sender gets two kinds of message, both as a `core.MailMessage`:
 
 | `ResetOptions` field | File key | Default | Meaning |
 | --- | --- | --- | --- |
-| `LinkURL` | `link_url` | empty: reset is off | The page of your application the link points to. Absolute, `http` or `https`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
+| `LinkURL` | `link_url` | empty: reset is off | The page of your application the link points to. Absolute, and `https`. Plain `http` works on `localhost` and the loopback addresses, and on any other host only with `AllowInsecureURL`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
 | `TTL` | `ttl` | 1 hour | How long a link works. `TokenConfig.TTLOverrides[core.TokenKindPasswordReset]` takes precedence. |
 | `RequestLimit` | `request_limit` | 5 per 15 minutes | Reset requests allowed per email. |
 | `WaitForSend` | `wait_for_send` | false | false: the request returns once the message is queued, and a failed send is logged. true: the request waits for your sender, and a failed send revokes the link. |
+| `AllowInsecureURL` | `allow_insecure_url` | false | Accepts a `LinkURL` that is plain `http` on any host. Anyone on the network path can then read the token in a link and set a new password. It is meant for development, such as a page you open from a phone, and for a network without TLS. The plugin logs a warning at each start while it is set and reset is on. |
 | `LeaveEmailUnverified` | `leave_email_unverified` | false | Set it to stop a completed reset from marking the email as verified. |
 
 In a configuration file, these keys sit under `reset`, in the `emailpassword` section.
 
 With reset on, `Options.Validate` returns a configuration error, without a database, for:
 
-- a `LinkURL` that is not an absolute URL
+- a `LinkURL` that is not an absolute URL, or that is plain `http` where `AllowInsecureURL` is needed
 - a negative `TTL`
 - a `RequestLimit` that sets only one of `Max` and `Window`, or sets either below zero
 

@@ -12,7 +12,6 @@ import (
 	"io"
 	"log/slog"
 	"maps"
-	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -29,6 +28,7 @@ import (
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/internal/weburl"
 	"github.com/go-behemoth/behemoth/migration"
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/outbound"
@@ -888,23 +888,11 @@ func plainHTTPOrigins(trusted []string) []string {
 		if err != nil || !strings.HasPrefix(origin, "http://") {
 			continue
 		}
-		if u, err := url.Parse(origin); err == nil && !isLoopbackHost(u.Hostname()) {
+		if u, err := url.Parse(origin); err == nil && !weburl.IsLoopback(u.Hostname()) {
 			plain = append(plain, origin)
 		}
 	}
 	return plain
-}
-
-// isLoopbackHost reports whether host, the host name of a URL without its
-// port, is localhost or a loopback address (127.0.0.0/8, ::1). A request to
-// such a host stays on the machine that sends it. outbound.CheckURL allows
-// plain HTTP to the same hosts.
-func isLoopbackHost(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
 
 // weakenedRateLimits lists what the rate-limit config (cfg) turns off or

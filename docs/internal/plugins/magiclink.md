@@ -16,7 +16,7 @@ The code lives in:
 | `Declare` | the `magic_link` token kind, three hook points, three rate-limit rules | see below |
 | `Register` | nothing | the plugin fires points; it does not handle any |
 | `Middlewares` | nothing | neither route needs a session |
-| `Init` | checks `Options`, parses `LinkURL`, wraps the flows with `core.WithLifecycle` | runs in `Boot`, after the dispatcher exists |
+| `Init` | checks `Options`, parses `LinkURL`, logs a warning when `AllowInsecureURL` is set, wraps the flows with `core.WithLifecycle` | runs in `Boot`, after the dispatcher exists |
 | `Routes` | `POST /sign-in/magic-link`, `POST /magic-link/verify` | |
 
 Compare with the email/password plugin, which declares nothing. This one is the first plugin to use all four catalogs a plugin gets in `Declare` except the schema: it needs no table, because a link is a row in core's `tokens`.

@@ -17,6 +17,7 @@ func TestOptionsKeys(t *testing.T) {
 	keys, err := config.Keys(emailverification.Options{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
+		"allow_insecure_url",
 		"change_limit.max",
 		"change_limit.window",
 		"change_link_url",

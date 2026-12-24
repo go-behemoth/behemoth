@@ -19,6 +19,7 @@ func TestOptionsKeys(t *testing.T) {
 	assert.Equal(t, []string{
 		"max_password_length",
 		"min_password_length",
+		"reset.allow_insecure_url",
 		"reset.leave_email_unverified",
 		"reset.link_url",
 		"reset.request_limit.max",

@@ -11,7 +11,7 @@ The code lives in `plugins/emailverification/`: `emailverification.go` has the v
 | `Meta` | name `emailverification`, no dependencies, no mount path |
 | `Declare` | the `email_verification` token kind (single use, `Options.TTL`, database backend), six hook points, three rate-limit rules |
 | `Register` | handlers on three user data points, a fourth with the change flow on, and with `RequireVerified` on `auth.signIn.credentialsVerified` |
-| `Init` | checks the options and the mailer, parses `LinkURL`, wraps the two flows with `core.WithLifecycle` |
+| `Init` | checks the options and the mailer, parses `LinkURL`, logs a warning when `AllowInsecureURL` is set, wraps the two flows with `core.WithLifecycle` |
 | `Routes` | `POST /email/send-verification`, `POST /email/verify` |
 
 It is the first plugin that registers handlers. The email/password and magic link plugins only fire points.

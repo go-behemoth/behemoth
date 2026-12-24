@@ -104,9 +104,9 @@ The client receives only `{"error": "internal server error"}` and the `X-Request
 
 When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugins in boot order (`plugins`), those of them with [background work](plugin-background-work.md) (`background_plugins`), the number of routes (`routes`), whether they were mounted on an HTTP framework (`routes_mounted`), whether a key-value store is configured (`kv`), whether `Boot` follows the secret source for new secrets (`secret_watch`), the [services](service-keys.md) that may call with a key (`services`) and those of them whose keys can change without a restart (`services_watched`), and the time between two purges of old rows (`purge_interval`). `secret_watch` is true for a source that reports new secrets, such as `secretsource.Dir`. It is false for one that can't, such as `secretsource.Env` or `crypto.StaticSecretSource`: rotating the secret then needs a restart. See [Secrets](secrets.md). A `purge_interval` of `0s` means that the instance purges nothing by itself. See [Remove old rows](core-tables.md#remove-old-rows).
 
-It also writes a warning at every start for each configuration that works but is probably not what you meant. One is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored. A setting that weakens a protection gets a warning too, such as `RouterConfig.Carrier.CookieInsecure`.
+It also writes a warning at every start for each configuration that works but is probably not what you meant. One is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored. A setting that weakens a protection gets a warning too, such as `RouterConfig.Carrier.CookieInsecure`. A plugin logs the warning for its own setting, such as `AllowInsecureURL` in [`magiclink.Options`](magiclink.md).
 
-Without a logger, `Boot` writes these warnings to standard error, one text line each, and drops the Info line:
+Without a logger, `Boot` writes its own warnings to standard error, one text line each. It drops the Info line and the warnings of plugins:
 
 ```
 time=2026-12-11T10:00:00.000Z level=WARN msg="RateLimitConfig.Timeout is not set; a rate-limit count waits up to the default before the rule's failure mode applies, so set a timeout measured against the counter storage" component=boot default=500ms

@@ -66,7 +66,8 @@ Serve your callback page at that URI. See [Build the callback page](#build-the-c
 | --- | --- | --- | --- |
 | `Providers` | `providers` | none | The built-in providers a user can sign in with, as data. See [Configure a provider](#configure-a-provider). |
 | `CustomProviders` | code only | none | Providers you implement. See [Write a provider](#write-a-provider). |
-| `CallbackURL` | `callback_url` | required | The page of your application the providers send the browser back to. Absolute, `http` or `https`, without a query or a fragment. Each provider's redirect URI is below it. |
+| `CallbackURL` | `callback_url` | required | The page of your application the providers send the browser back to. Absolute, `https`, and without credentials, a query, or a fragment. Plain `http` works on `localhost` and the loopback addresses, and on any other host only with `AllowInsecureURL`. Each provider's redirect URI is below it. |
+| `AllowInsecureURL` | `allow_insecure_url` | false | Accepts a `CallbackURL` that is plain `http` on any host. Anyone on the network path can then read the authorization code, and can change the callback page. The code alone finishes no sign-in, because that also takes the binding value, which is not in the address. The setting is meant for development, such as a page you open from a phone, and for a network without TLS. The plugin logs a warning at each start while it is set. |
 | `StateTTL` | `state_ttl` | 10 minutes | How long a started sign-in can be completed: the time a user has at the provider. `TokenConfig.TTLOverrides[core.TokenKindOAuthState]` takes precedence. |
 | `HTTPClient` | code only | `ac.HTTPClient`, the client of `BootConfig.Outbound` | The client the built-in providers call the provider with. Set it to give the plugin a client of its own, such as one for a test server. Build it with `outbound.NewClient`, or make sure it follows no redirect: the code exchange sends the client secret. See [Outbound calls](outbound.md). |
 | `LinkByVerifiedEmail` | `link_by_verified_email` | none | The ids of the providers whose first sign-in may link to an existing user with the same email, when both sides verified it. See [Link by a verified email](#link-by-a-verified-email). |
@@ -80,7 +81,7 @@ In a configuration file, the plugin's section is `oauth`, and `oauth.Factory` bu
 - a `ProviderConfig` that is incomplete, or whose fields don't fit its kind
 - a nil provider in `CustomProviders`
 - an id that is used twice, that is not 1 to 64 characters of `a-z`, `0-9`, `-`, and `_`, or that is `credential`
-- a `CallbackURL` that is not an absolute `http` or `https` URL, or that has a query or a fragment
+- a `CallbackURL` that is not an absolute `http` or `https` URL, that has credentials, a query, or a fragment, or that is plain `http` where `AllowInsecureURL` is needed
 - an id in `LinkByVerifiedEmail` or `StoreTokens` that is no provider's
 
 `Boot` calls it, and also returns a configuration error for a client secret that can't be read. It calls no provider, so a provider that is down fails its sign-ins and not the boot.

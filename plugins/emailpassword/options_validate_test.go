@@ -19,6 +19,7 @@ func TestOptionsValidate(t *testing.T) {
 		"one length":           {MinPasswordLength: 12, MaxPasswordLength: 12},
 		"reset with a link":    {Reset: emailpassword.ResetOptions{LinkURL: "https://app.example.com/reset"}},
 		"reset over http":      {Reset: emailpassword.ResetOptions{LinkURL: "http://localhost:3000/reset"}},
+		"insecure reset":       {Reset: emailpassword.ResetOptions{LinkURL: "http://192.168.1.20:3000/reset", AllowInsecureURL: true}},
 		"reset TTL is given":   {Reset: emailpassword.ResetOptions{LinkURL: "https://app.example.com/reset", TTL: time.Hour}},
 		"reset limit is given": {Reset: emailpassword.ResetOptions{LinkURL: "https://app.example.com/reset", RequestLimit: core.Limit{Max: 3, Window: time.Hour}}},
 		// Without a LinkURL, reset is off and its other options aren't read.
@@ -48,6 +49,10 @@ func TestOptionsValidate(t *testing.T) {
 			`Options.Reset.LinkURL "https:///reset" is not`},
 		"reset link with another scheme": {emailpassword.Options{Reset: reset("mailto:a@example.com", 0)},
 			`Options.Reset.LinkURL "mailto:a@example.com" is not`},
+		"reset link with plain http": {emailpassword.Options{Reset: reset("http://app.example.com/reset", 0)},
+			`Options.Reset.LinkURL "http://app.example.com/reset" is plain http`},
+		"relative reset link with plain http allowed": {emailpassword.Options{Reset: emailpassword.ResetOptions{LinkURL: "/reset", AllowInsecureURL: true}},
+			`Options.Reset.LinkURL "/reset" is not`},
 		"reset limit without a window": {emailpassword.Options{Reset: emailpassword.ResetOptions{LinkURL: "https://app.example.com/reset", RequestLimit: core.Limit{Max: 3}}},
 			"Options.Reset.RequestLimit has Max 3 and Window 0s: set both above zero, or neither for the default"},
 		"reset limit without a max": {emailpassword.Options{Reset: emailpassword.ResetOptions{LinkURL: "https://app.example.com/reset", RequestLimit: core.Limit{Window: time.Hour}}},

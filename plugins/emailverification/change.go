@@ -294,8 +294,8 @@ func (o Options) changeEnabled() bool {
 
 // validateChange returns a configuration error, with the operation op, for
 // the first option of the flow that is wrong: only one of the two pages, a
-// negative ChangeTTL or RevertTTL, a page that isn't an absolute http or
-// https URL, or a ChangeLimit whose Max or Window isn't above zero.
+// negative ChangeTTL or RevertTTL, a page a link may not point to
+// (checkLinkURL), or a ChangeLimit whose Max or Window isn't above zero.
 // Options.Validate calls it when the flow is on, with the defaults set.
 func (o Options) validateChange(op string) error {
 	if o.ChangeLinkURL == "" || o.RevertLinkURL == "" {
@@ -306,10 +306,10 @@ func (o Options) validateChange(op string) error {
 		return errs.NewConfigurationError(op,
 			fmt.Sprintf("Options.ChangeTTL (%s) and Options.RevertTTL (%s) can't be negative", o.ChangeTTL, o.RevertTTL), nil)
 	}
-	if _, err := parseLinkURL(op, "ChangeLinkURL", o.ChangeLinkURL); err != nil {
+	if err := o.checkLinkURL(op, "ChangeLinkURL", o.ChangeLinkURL); err != nil {
 		return err
 	}
-	if _, err := parseLinkURL(op, "RevertLinkURL", o.RevertLinkURL); err != nil {
+	if err := o.checkLinkURL(op, "RevertLinkURL", o.RevertLinkURL); err != nil {
 		return err
 	}
 	if l := o.ChangeLimit; l.Max <= 0 || l.Window <= 0 {

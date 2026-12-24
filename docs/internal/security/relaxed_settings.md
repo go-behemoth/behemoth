@@ -1,8 +1,8 @@
 # Relaxed settings
 
-Behemoth has no development mode. When development needs a protection relaxed, the application turns on a setting named for what it relaxes. `Boot` then logs a Warn line about it at every start. This document lists those settings, their warnings, the combinations `Boot` refuses, and the relaxations that have no warning yet. It is current as of 2026-12-17.
+Behemoth has no development mode. When development needs a protection relaxed, the application turns on a setting named for what it relaxes. `Boot` then logs a Warn line about it at every start, and a plugin does so for a setting of its own. This document lists those settings, their warnings, the combinations `Boot` refuses, and the relaxation that has no warning yet. It is current as of 2026-12-24.
 
-`Boot` writes the warnings to the application's logger, with the component `boot`. When the application set no logger, it writes them to standard error. [`../telemetry/logging.md`](../telemetry/logging.md) gives the text of each line and its fields.
+`Boot` writes the warnings to the application's logger, with the component `boot`. When the application set no logger, it writes them to standard error. A plugin's warning goes to the same logger, with the plugin's name as the component, and is dropped without a logger. [`../telemetry/logging.md`](../telemetry/logging.md) gives the text of each line and its fields.
 
 ## The settings
 
@@ -19,20 +19,23 @@ Each setting is off by default, so a configuration that leaves them all out keep
 | `PrepareConfig.SkipSecretVersions` | `Boot` records no version of the master secret, and a start without a version that values still depend on goes unnoticed. Meant for a deployment that never retires a version. See ADR-0016. | `PrepareConfig.SkipSecretVersions is set` | at every start | nothing |
 | `BootConfig.AllowMissingSecretVersions` | `Boot` starts without the versions it lists, although `secret_versions` records them and they aren't retired. Meant for a version whose secret is lost, until `Instance.RetireVersion` retires it. See ADR-0016. | `BootConfig.AllowMissingSecretVersions is set`, with the fields `versions` and `missing` | at every start while the list isn't empty and the table is on | a version under 1 |
 | An `http` origin in `RouterConfig.TrustedOrigins` | The origin check accepts requests from a page served over plain HTTP, which anyone on the network path can change. Meant for an internal host without TLS. | `RouterConfig.TrustedOrigins has plain-HTTP origins` | at a start that serves routes under a cookie delivery, with an `https` base URL. `localhost` and the loopback addresses get no warning. | nothing |
+| `AllowInsecureURL` in `magiclink.Options`, `emailverification.Options`, `emailpassword.ResetOptions`, and `oauth.Options` | The page that a link or a provider sends the browser to may be plain HTTP on any host. Anyone on the network path can read the token of a link and use it before the user does. An OAuth code alone finishes no sign-in, which also takes the binding value, but the callback page itself can be changed on the way. Meant for development on several devices and for a network without TLS. | `Options.AllowInsecureURL is set`, or `Options.Reset.AllowInsecureURL is set` | at every start, in the plugin's `Init`. For `emailpassword`, only with password reset on. | Without the setting, `Options.Validate` refuses an `http` page, except on `localhost` and the loopback addresses. |
 
 ## Relaxed without a setting
 
-Plain HTTP to `localhost` and the loopback addresses (127.0.0.0/8 and `::1`) needs no setting and gets no warning. Such a request stays on the machine that sends it. Two checks make this exception:
+Plain HTTP to `localhost` and the loopback addresses (127.0.0.0/8 and `::1`) needs no setting and gets no warning. Such a request stays on the machine that sends it. These checks make the exception:
 
 - `outbound.CheckURL` refuses plain HTTP on every other host, for the URLs Behemoth fetches keys from or sends credentials to: a JWK set (`keysource.NewJWKSet`), the receiver of a signed webhook (`webhook.NewPoster`), and the issuer and endpoints of an OpenID Connect provider.
+- `weburl.ParsePage` (`internal/weburl`) accepts plain HTTP on these hosts, for the pages the plugins send users to.
 - The warning about plain-HTTP trusted origins leaves out the origins on these hosts.
+
+All of them use `weburl.IsLoopback`.
 
 ## Relaxed without a warning yet
 
-Two settings relax a protection and get no warning. `docs/ongoing.md` has an entry for each, under the quoted title:
+One setting relaxes a protection and gets no warning. `docs/ongoing.md` has an entry for it, under the quoted title.
 
-- `crypto.Params` accepts password hash parameters down to Argon2id's own floor, 8 KiB of memory per lane and one iteration. The defaults are 64 MiB, 3 iterations, and 4 lanes. "Weak password hash parameters start without a warning".
-- The link URLs of the magic link, password reset, and email verification plugins, and the OAuth plugin's callback URL, may be `http` on any host. The token in a link, or the authorization code at the callback, then travels in clear text. "A link or callback URL can be plain HTTP on any host".
+`crypto.Params` accepts password hash parameters down to Argon2id's own floor, 8 KiB of memory per lane and one iteration. The defaults are 64 MiB, 3 iterations, and 4 lanes. "Weak password hash parameters start without a warning".
 
 ## Not in this list
 
@@ -48,7 +51,7 @@ A new setting that relaxes a protection follows the settings above:
 
 - Its zero value keeps the protection, so a configuration that leaves it out is safe.
 - Its name says what it relaxes, as `CookieInsecure` and `AllowUnenforcedForeignKeys` do.
-- `logBootSummary` logs a Warn line at every start while it is on. The line says what can then happen, as the `CookieInsecure` line says that anyone on the network path can read the session cookie.
+- `logBootSummary` logs a Warn line at every start while it is on. A plugin logs the line for its own option in `Init`. The line says what can then happen, as the `CookieInsecure` line says that anyone on the network path can read the session cookie.
 - `Boot` fails on a combination that can't be safe, as it does for `CookieInsecure` with an `https` base URL.
 - A test in `tests/engine/boot_warnings_test.go` checks the warning, and this document gets a row for the setting.
 
@@ -67,3 +70,17 @@ A new setting that relaxes a protection follows the settings above:
 **Decision:** Remove it. The check of the first option misses a development configuration copied to production, and with the second option, that copy turns several protections off at once. The key manager now gives an empty secret its own error in every deployment. The planned standalone service can offer a development preset in its configuration file: a set of these settings, each still logged at every start.
 
 **Revisit if:** an operator needs `Boot` to fail on every relaxed setting. A setting that turns these warnings into errors would do that, and relaxes nothing itself.
+
+### A plain-HTTP page needs a setting of the plugin
+
+**Context:** The pages of the link plugins and of the OAuth plugin could be `http` on any host. A wrong scheme in a production configuration then sent every link's token over the network in clear text, and nothing said so. A redirect to `https` at that address does not help, because the first request already carries the token.
+
+**Options considered:**
+
+- *Log a warning at every start.* No configuration breaks. The start succeeds, and the links go out until someone reads the log.
+- *Refuse it, with a setting that allows it.* The check is in `Options.Validate`, so a file is refused without a database. Four plugins get one more option.
+- *Allow it when `RouterConfig.BaseURL` is `http`.* It needs no new option. The base URL can be empty, the page can be on another origin than Behemoth, and `Options.Validate` sees neither.
+
+**Decision:** Refuse it, with the setting. It is the rule `outbound.CheckURL` has for the URLs Behemoth calls. Those have no setting, but a page has users on other devices: a developer who opens it from a phone, or an internal host without TLS.
+
+**Revisit if:** more plugins get such a page. One setting of `RouterConfig` could then replace the option in each.

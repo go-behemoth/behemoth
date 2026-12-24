@@ -14,6 +14,10 @@ import (
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/plugins/emailpassword"
+	"github.com/go-behemoth/behemoth/plugins/emailverification"
+	"github.com/go-behemoth/behemoth/plugins/magiclink"
+	"github.com/go-behemoth/behemoth/plugins/oauth"
 	"github.com/go-behemoth/behemoth/schema"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -167,6 +171,72 @@ func TestBootWarnsAboutPlainHTTPTrustedOrigins(t *testing.T) {
 			assert.Equal(t, [][]string{tc.want}, got)
 		})
 	}
+}
+
+// A plugin whose AllowInsecureURL is set warns at every start, in a process
+// that serves no route too, since a worker can send links. Without the
+// setting, a plain-HTTP page stops the start, except on localhost.
+func TestPluginsWarnAboutInsecureURLs(t *testing.T) {
+	const (
+		plain = "http://192.168.1.20:3000/page"
+		local = "http://localhost:3000/page"
+	)
+	sender := core.MailSenderFunc(func(context.Context, core.MailMessage) error { return nil })
+	provider := oauth.ProviderConfig{Kind: oauth.KindOIDC, ID: "corp", ClientID: "client", Issuer: "https://login.example.com"}
+	for name, tc := range map[string]struct {
+		plugin func(page string, allow bool) core.Plugin
+		option string // as the plugin's warning and error name it
+	}{
+		"magiclink": {func(page string, allow bool) core.Plugin {
+			return magiclink.New(magiclink.Options{LinkURL: page, AllowInsecureURL: allow})
+		}, "Options."},
+		"emailverification": {func(page string, allow bool) core.Plugin {
+			return emailverification.New(emailverification.Options{LinkURL: page, AllowInsecureURL: allow})
+		}, "Options."},
+		"emailpassword": {func(page string, allow bool) core.Plugin {
+			return emailpassword.New(emailpassword.Options{Reset: emailpassword.ResetOptions{LinkURL: page, AllowInsecureURL: allow}})
+		}, "Options.Reset."},
+		"oauth": {func(page string, allow bool) core.Plugin {
+			return oauth.New(oauth.Options{CallbackURL: page, AllowInsecureURL: allow, Providers: []oauth.ProviderConfig{provider}})
+		}, "Options."},
+	} {
+		t.Run(name, func(t *testing.T) {
+			warnings := func(page string, allow bool) ([]string, error) {
+				tel, rec := telemetrytest.New()
+				_, err := boot(t, t.Context(), engine.BootConfig{Telemetry: tel, Mail: core.MailConfig{Sender: sender}}, tc.plugin(page, allow))
+				var messages []string
+				for _, e := range rec.Logger.At(slog.LevelWarn) {
+					if e.Fields[telemetry.FieldComponent] == name {
+						messages = append(messages, e.Message)
+					}
+				}
+				return messages, err
+			}
+
+			got, err := warnings(plain, true)
+			require.NoError(t, err)
+			require.Len(t, got, 1)
+			assert.Contains(t, got[0], tc.option+"AllowInsecureURL is set; ")
+
+			got, err = warnings(local, false)
+			require.NoError(t, err)
+			assert.Empty(t, got)
+
+			_, err = warnings(plain, false)
+			assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration), "%v", err)
+			assert.ErrorContains(t, err, `"`+plain+`" is plain http`)
+		})
+	}
+
+	t.Run("password reset off", func(t *testing.T) {
+		tel, rec := telemetrytest.New()
+		_, err := boot(t, t.Context(), engine.BootConfig{Telemetry: tel},
+			emailpassword.New(emailpassword.Options{Reset: emailpassword.ResetOptions{AllowInsecureURL: true}}))
+		require.NoError(t, err)
+		for _, e := range rec.Logger.At(slog.LevelWarn) {
+			assert.NotContains(t, e.Message, "AllowInsecureURL", "no link is sent")
+		}
+	})
 }
 
 // Without a logger, Boot writes its Warn lines to standard error as text,

@@ -17,6 +17,7 @@ func TestOptionsKeys(t *testing.T) {
 	keys, err := config.Keys(oauth.Options{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
+		"allow_insecure_url",
 		"callback_url",
 		"link_by_verified_email[]",
 		"providers[].client_id",

@@ -227,6 +227,7 @@ Tags are never moved or deleted after they are pushed.
 - `auth.NewAuthenticator` takes an `*auth.ServiceKeys`, the keys of the services that may call Behemoth, as its second parameter. If you call it yourself and have no such service, pass `nil`. `Boot` calls it for you.
 - A `secretsource.Dir` or a `crypto.PollingWatcher` without a telemetry logs a failed read through the telemetry of `engine.Boot`, or of the key manager that you build over it. It used to log nothing. A `Dir` that `secretsource.Decode` returns has no telemetry. A source of your own can do the same by implementing `crypto.LoggingSecretSource`.
 - An `identity.Caller` can no longer be compared with `==`. Compare its `Principal()` instead.
+- The page that a link or an OAuth provider sends users to has to be `https`, except on `localhost` and the loopback addresses. `Boot` and the plugin's `Options.Validate` return a configuration error for a plain `http` page. This applies to `LinkURL` of the magic link plugin, `Reset.LinkURL` of the email and password plugin, `LinkURL`, `ChangeLinkURL`, and `RevertLinkURL` of the email verification plugin, and `CallbackURL` of the OAuth plugin. Over plain HTTP, anyone on the network path could read the token in a link and use it before the user. Use `https`. For development on several devices, or a network without TLS, set the plugin's new option `AllowInsecureURL` (`Reset.AllowInsecureURL` for password reset), which is `allow_insecure_url` in a configuration file. The plugin then logs a warning at each start.
 
 ### Removed
 

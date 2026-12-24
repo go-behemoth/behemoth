@@ -2,8 +2,9 @@ package outbound
 
 import (
 	"fmt"
-	"net"
 	"net/url"
+
+	"github.com/go-behemoth/behemoth/internal/weburl"
 )
 
 // CheckURL returns an error for a URL that behemoth should not send a
@@ -21,16 +22,8 @@ func CheckURL(raw string) error {
 		return fmt.Errorf("%q is not an absolute URL without credentials or a fragment", raw)
 	case u.Scheme == "https":
 		return nil
-	case u.Scheme == "http" && isLoopback(u.Hostname()):
+	case u.Scheme == "http" && weburl.IsLoopback(u.Hostname()):
 		return nil
 	}
 	return fmt.Errorf("%q is not https", raw)
-}
-
-func isLoopback(host string) bool {
-	if host == "localhost" {
-		return true
-	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
 }
