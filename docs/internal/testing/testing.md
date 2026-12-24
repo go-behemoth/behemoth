@@ -55,6 +55,12 @@ A test passes the image of each container through `testutils.PulledImage`. It pu
 | `coverage` | merges the profiles and checks the targets | after `test-modules` and `test-integration` |
 | `test-suite` | succeeds when every job above did | the check a branch ruleset requires |
 
+`test-image` also pulls images that no Go test asks for, so `PulledImage` doesn't cover them. Each program that pulls gets `mirror.gcr.io` in its own way:
+
+- Docker pulls the images of BuildKit and of the kind node. The step after the checkout makes `mirror.gcr.io` its registry mirror. Docker still uses Docker Hub when the mirror fails.
+- BuildKit pulls the base images of the Dockerfiles and doesn't read Docker's settings. The Buildx step passes it the same mirror.
+- The kind cluster has no mirror. `scripts/kubernetes_example.sh` pulls the image of PostgreSQL with Docker and loads it into the cluster.
+
 `test-integration` and `test-image` set `TESTCONTAINERS_RYUK_DISABLED`. Ryuk is the container with which testcontainers removes the others after a test run, and the packages of one `go test` share it. It stops after ten seconds without a container, for example during a long pull. testcontainers v0.45.0 fails a test that asks for Ryuk while Docker removes it, with `unexpected container status "removing"`. A runner is discarded after its job, so the jobs don't need Ryuk. Local runs keep it. Remove the setting once `tests/go.mod` has a testcontainers release that starts a new Ryuk instead.
 
 ### Two pairings of releases
