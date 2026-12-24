@@ -267,6 +267,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("CredentialHashes", func(t *testing.T) { credentialHashesContract(t, st, db) })
 			t.Run("KeyVersionRows", func(t *testing.T) { keyVersionRowsContract(t, st) })
 			t.Run("WebhookOutbox", func(t *testing.T) { webhookOutboxContract(t, db) })
+			t.Run("WebhookOutboxClaims", func(t *testing.T) { webhookOutboxClaimsContract(t, db) })
 		})
 	}
 }

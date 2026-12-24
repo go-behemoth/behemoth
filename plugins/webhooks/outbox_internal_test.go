@@ -1,6 +1,7 @@
 package webhooks
 
 import (
+	"context"
 	"errors"
 	"maps"
 	"slices"
@@ -11,7 +12,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/go-behemoth/behemoth"
+	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/schema"
 	"github.com/go-behemoth/behemoth/webhook"
 )
@@ -76,4 +79,71 @@ func TestDeclareAddsTheOutbox(t *testing.T) {
 		assert.LessOrEqual(t, len(webhook.NewID()), tables[0].Columns[0].Length)
 	}
 	assert.ErrorIs(t, New(Options{}).Declare(&core.PluginInitContext{Schemas: refusing{}}), errRefused)
+}
+
+// brokenDB is a database whose reads and updates fail with err, the first
+// failing times.
+type brokenDB struct {
+	behemoth.Database
+	err            error
+	failing, calls int
+}
+
+func (db *brokenDB) fail() error {
+	if db.calls++; db.calls <= db.failing {
+		return db.err
+	}
+	return nil
+}
+
+func (db *brokenDB) FindMany(context.Context, behemoth.Model, clause.Expression, *behemoth.QueryOptions) ([]behemoth.Model, error) {
+	if err := db.fail(); err != nil {
+		return nil, err
+	}
+	return []behemoth.Model{&outboxRow{}}, nil
+}
+
+func (db *brokenDB) UpdateOne(context.Context, behemoth.Model, clause.Expression, behemoth.M) error {
+	return db.fail()
+}
+
+// A statement that lost a deadlock runs again, and any other failure is
+// returned at once. A row that couldn't be written stays as it was read. The
+// contract test in tests/store covers what the statements do.
+func TestOutboxStatementsThatFail(t *testing.T) {
+	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	read := outboxRow{ID: "msg_1", Target: "crm", Attempts: 2, NextAttemptAt: &at}
+	deadlock, broken := errs.NewDeadlock("test", errors.New("deadlock found")), errors.New("connection refused")
+	later := at.Add(time.Hour)
+	for name, run := range map[string]func(*outboxRow, behemoth.Database) (bool, error){
+		"Due": func(r *outboxRow, db behemoth.Database) (bool, error) {
+			rows, err := r.Due(t.Context(), db, at, 8)
+			return len(rows) > 0, err
+		},
+		"Claim": func(r *outboxRow, db behemoth.Database) (bool, error) { return r.Claim(t.Context(), db, later) },
+		"Reschedule": func(r *outboxRow, db behemoth.Database) (bool, error) {
+			return r.Reschedule(t.Context(), db, &later)
+		},
+	} {
+		for _, tc := range []struct {
+			err            error
+			failing, calls int
+			want           error
+		}{
+			{deadlock, deadlockTries - 1, deadlockTries, nil},
+			{deadlock, deadlockTries, deadlockTries, deadlock},
+			{broken, 1, 1, broken},
+		} {
+			row, db := read, &brokenDB{err: tc.err, failing: tc.failing}
+			ok, err := run(&row, db)
+			assert.Equal(t, tc.calls, db.calls, name)
+			assert.Equal(t, tc.want == nil, ok, name)
+			if tc.want != nil {
+				assert.ErrorIs(t, err, tc.want, name)
+				assert.Equal(t, read, row, name)
+			} else {
+				assert.NoError(t, err, name)
+			}
+		}
+	}
 }
