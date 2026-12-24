@@ -317,6 +317,9 @@ func StartMSSQL(t testing.TB, ctx context.Context) (dsn string, stop func()) {
 		testcontainers.WithEnv(map[string]string{
 			"ACCEPT_EULA": "Y",
 			"SA_PASSWORD": password,
+			// Without a limit, the server takes most of the machine's memory
+			// as its cache.
+			"MSSQL_MEMORY_LIMIT_MB": "1024",
 		}),
 		testcontainers.WithExposedPorts("1433/tcp"),
 		// SQL Server opens its port before it accepts logins, so the
