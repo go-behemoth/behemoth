@@ -21,7 +21,7 @@
 # The image runs the program as user 65532, and serve is its default command.
 # It reads the file at /etc/behemoth/config.yaml unless -config names another.
 
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
 WORKDIR /src
 
 # The build copies the folder and compiles in one step: a layer that only
