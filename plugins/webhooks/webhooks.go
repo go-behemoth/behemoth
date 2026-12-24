@@ -13,7 +13,8 @@
 // application adds its own keys with Options.RedactKeys.
 //
 // Experimental: the options and the request bodies can still change. Not
-// built: events, which post the after and failed points.
+// built: events, which post the after and failed points. The table they need,
+// OutboxTable, is declared already.
 package webhooks
 
 import (
@@ -221,12 +222,15 @@ func (p *Plugin) Meta() core.PluginMeta { return core.PluginMeta{Name: PluginNam
 // Version implements [core.Plugin].
 func (p *Plugin) Version() string { return pluginVersion }
 
-// Declare implements [core.Plugin]. The plugin declares nothing. It keeps the
-// catalog of hook points, which Register looks the callouts' points up in once
-// every plugin has declared its own.
+// Declare implements [core.Plugin]. The plugin declares one table,
+// [OutboxTable], whatever its options are: a table that came and went with
+// them would need a migration for each change of the options.
+//
+// Declare also keeps the catalog of hook points, which Register looks the
+// callouts' points up in once every plugin has declared its own.
 func (p *Plugin) Declare(ic *core.PluginInitContext) error {
 	p.catalog = ic.Hooks
-	return nil
+	return ic.Schemas.Declare(&outboxRow{}, outboxTable())
 }
 
 // Register implements [core.Plugin]. It attaches a handler to each point with

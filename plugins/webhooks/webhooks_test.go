@@ -25,6 +25,7 @@ import (
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/identity"
 	"github.com/go-behemoth/behemoth/plugins/webhooks"
+	"github.com/go-behemoth/behemoth/schema"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/go-behemoth/behemoth/webhook"
@@ -89,6 +90,11 @@ func (c catalog) Lookup(point core.HookPoint) (core.HookPointDef, bool) {
 	return core.HookPointDef{Point: point, Phase: phase}, ok
 }
 
+// declaring returns what Prepare gives Declare, with c as the catalog.
+func declaring(c core.HookCatalog) *core.PluginInitContext {
+	return &core.PluginInitContext{Hooks: c, Schemas: schema.NewRegistry()}
+}
+
 var points = catalog{
 	hooks.HookSignUpBefore: core.BeforeHookPhase, hooks.HookSignInBefore: core.BeforeHookPhase,
 	hooks.HookSignInCredentialsVerified: core.BeforeHookPhase, hooks.HookSignUpAfter: core.AfterHookPhase,
@@ -120,7 +126,7 @@ func boot(t *testing.T, opts webhooks.Options) *booted {
 	t.Helper()
 	p := webhooks.New(opts)
 	reg := &registry{handlers: map[core.HookPoint]core.BeforeHookFunc{}}
-	require.NoError(t, p.Declare(&core.PluginInitContext{Hooks: points}))
+	require.NoError(t, p.Declare(declaring(points)))
 	require.NoError(t, p.Register(reg))
 	tel, rec := telemetrytest.New()
 	require.NoError(t, p.Init(&core.AuthContext{Telemetry: tel}))
@@ -513,7 +519,7 @@ func TestRegisterChecksThePoint(t *testing.T) {
 		c := valid()
 		c.Point = point
 		p := webhooks.New(webhooks.Options{Callouts: []webhooks.Callout{valid(), c}})
-		require.NoError(t, p.Declare(&core.PluginInitContext{Hooks: points}))
+		require.NoError(t, p.Declare(declaring(points)))
 		err := p.Register(&registry{handlers: map[core.HookPoint]core.BeforeHookFunc{}})
 		assert.ErrorContains(t, err, want)
 		assert.ErrorContains(t, err, "Options.Callouts[1].Point")
@@ -521,7 +527,7 @@ func TestRegisterChecksThePoint(t *testing.T) {
 	}
 
 	p := webhooks.New(webhooks.Options{Callouts: []webhooks.Callout{valid()}})
-	require.NoError(t, p.Declare(&core.PluginInitContext{Hooks: points}))
+	require.NoError(t, p.Declare(declaring(points)))
 	reg := &registry{handlers: map[core.HookPoint]core.BeforeHookFunc{}}
 	require.NoError(t, p.Register(reg))
 	assert.Equal(t, core.PriorityLow, reg.opts.Priority)
@@ -598,7 +604,7 @@ func TestCalloutUsesTheApplicationsClient(t *testing.T) {
 	c.URL = r.url
 	p := webhooks.New(webhooks.Options{Callouts: []webhooks.Callout{c}})
 	reg := &registry{handlers: map[core.HookPoint]core.BeforeHookFunc{}}
-	require.NoError(t, p.Declare(&core.PluginInitContext{Hooks: points}))
+	require.NoError(t, p.Declare(declaring(points)))
 	require.NoError(t, p.Register(reg))
 	require.NoError(t, p.Init(&core.AuthContext{HTTPClient: client}))
 	_, err := reg.handlers[hooks.HookSignUpBefore](&core.HookContext{Ctx: t.Context(), Point: hooks.HookSignUpBefore}, signUp())

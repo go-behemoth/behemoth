@@ -22,6 +22,7 @@ import (
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/migration"
 	"github.com/go-behemoth/behemoth/models"
+	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/schema"
 	bunAdapter "github.com/go-behemoth/behemoth/storage/adapters/bun"
 	gormAdapter "github.com/go-behemoth/behemoth/storage/adapters/gorm"
@@ -56,9 +57,9 @@ var handle = schema.Field[string]{Table: models.UserTable, Name: "handle"}
 
 // coreSchema is what Prepare would freeze: core's tables, plus three plugin
 // contributions to users (plan stored under another physical name, and
-// handle, unique, under another physical name too). The
-// tables come without their foreign keys: the contract writes sessions and
-// accounts for users that don't exist.
+// handle, unique, under another physical name too) and the table of the
+// webhooks plugin. The tables come without their foreign keys: the contract
+// writes sessions and accounts for users that don't exist.
 func coreSchema(t *testing.T) ([]schema.Table, behemoth.SchemaResolver) {
 	t.Helper()
 	tables, resolver := coreSchemaWithForeignKeys(t)
@@ -92,12 +93,13 @@ func coreSchemaWithForeignKeys(t *testing.T) ([]schema.Table, behemoth.SchemaRes
 		PhysicalName: "user_handle", ConflictCode: "handle_in_use"})
 	h.Owner = "profiles"
 	require.NoError(t, reg.ExtendColumn(h))
+	require.NoError(t, webhooks.New(webhooks.Options{}).Declare(&core.PluginInitContext{Schemas: reg}))
 	require.NoError(t, reg.Freeze())
 
 	resolver := migration.NewSchemaResolver()
 	resolver.Freeze(migration.BuildSchemaResolverTable(reg, migration.NewMigrationConfig(migration.MigrationConfig{})))
 	var tables []schema.Table
-	for _, name := range []string{models.UserTable, models.SessionTable, models.TokenTable, models.AccountTable, models.RateLimitTable, models.AuditLogTable, models.VerificationCodeTable, models.ReservedValueTable, models.SecretVersionTable} {
+	for _, name := range []string{models.UserTable, models.SessionTable, models.TokenTable, models.AccountTable, models.RateLimitTable, models.AuditLogTable, models.VerificationCodeTable, models.ReservedValueTable, models.SecretVersionTable, webhooks.OutboxTable} {
 		t, _ := reg.Lookup(name)
 		tables = append(tables, t)
 	}
@@ -264,6 +266,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("Reseal", func(t *testing.T) { resealContract(t, db, resolver) })
 			t.Run("CredentialHashes", func(t *testing.T) { credentialHashesContract(t, st, db) })
 			t.Run("KeyVersionRows", func(t *testing.T) { keyVersionRowsContract(t, st) })
+			t.Run("WebhookOutbox", func(t *testing.T) { webhookOutboxContract(t, db) })
 		})
 	}
 }
