@@ -52,6 +52,8 @@
 // the sender is handed a "your password was changed" notice.
 //
 // APP_URL is the address the links point to (default http://localhost:8080).
+// On a host other than localhost it has to be https: the plugins refuse a
+// plain-HTTP page there unless their AllowInsecureURL option is set.
 //
 // # Sign-in with a provider
 //

@@ -181,6 +181,8 @@ Two Warn lines come earlier, from the database checks, when the adapter implemen
 - An index that a table declares to speed up reads is missing (`IndexChecker`, the MongoDB adapter). The line's `index` field names it. A missing index that enforces uniqueness fails `Boot` instead.
 - The database does not enforce foreign keys and `BootConfig.AllowUnenforcedForeignKeys` is set (`behemoth.ForeignKeyChecker`, the SQLite adapter). Without the setting, `Boot` fails. The line's `reason` field is the check's error.
 
+A plugin logs a Warn line for its own setting in `Init`, with its name as the component: `Options.AllowInsecureURL` of the magic link, email verification, and OAuth plugins, and `Options.Reset.AllowInsecureURL` of the email and password plugin. Without a logger, these lines are dropped.
+
 New checks go in `logBootSummary`. A configuration that cannot work is an error from `Boot`, not a warning. [`../security/relaxed_settings.md`](../security/relaxed_settings.md) lists the settings that relax a protection, each with its warning.
 
 ### Without a logger

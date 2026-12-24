@@ -41,11 +41,12 @@ The plugin's name is `emailverification` (`emailverification.PluginName`). It de
 
 | Field | File key | Default | Meaning |
 | --- | --- | --- | --- |
-| `LinkURL` | `link_url` | required | The page of your application the link points to. Absolute, `http` or `https`. The plugin adds the token as the `token` query parameter. |
+| `LinkURL` | `link_url` | required | The page of your application the link points to. Absolute, and `https`. Plain `http` works on `localhost` and the loopback addresses, and on any other host only with `AllowInsecureURL`. The plugin adds the token as the `token` query parameter. |
 | `TTL` | `ttl` | 24 hours | How long a link works. `TokenConfig.TTLOverrides[core.TokenKindEmailVerification]` takes precedence. |
 | `SendLimit` | `send_limit` | 5 per 15 minutes | Links sent per email. See [Rate limits](#rate-limits). |
 | `RequireVerified` | `require_verified` | false | Refuse the sign-in of a user whose email is not verified. See [Require a verified email](#require-a-verified-email). |
-| `ChangeLinkURL`, `RevertLinkURL` | `change_link_url`, `revert_link_url` | none | The two pages of the email change flow. Setting both turns the flow on. See [Change an email address](#change-an-email-address). |
+| `ChangeLinkURL`, `RevertLinkURL` | `change_link_url`, `revert_link_url` | none | The two pages of the email change flow. Setting both turns the flow on. They follow the rules of `LinkURL`. See [Change an email address](#change-an-email-address). |
+| `AllowInsecureURL` | `allow_insecure_url` | false | Accepts a `LinkURL`, a `ChangeLinkURL`, and a `RevertLinkURL` that are plain `http` on any host. Anyone on the network path can then read the token in a link and verify an address, or confirm or undo a change of address. It is meant for development, such as a page you open from a phone, and for a network without TLS. The plugin logs a warning at each start while it is set. |
 | `ChangeTTL` | `change_ttl` | 1 hour | How long the new address has to confirm a change. |
 | `RevertTTL` | `revert_ttl` | 72 hours | How long the old address can undo a change. |
 | `ChangeLimit` | `change_limit` | 3 an hour | Change requests per user. |
@@ -54,9 +55,10 @@ In a configuration file, the plugin's section is `emailverification`, and `email
 
 `Options.Validate` returns a configuration error, without a database, for:
 
-- a `LinkURL` that is not an absolute URL, or a negative `TTL`
+- a `LinkURL` that is not an absolute URL, or that is plain `http` where `AllowInsecureURL` is needed
+- a negative `TTL`
 - a `SendLimit` that sets only one of `Max` and `Window`, or sets either below zero
-- one of `ChangeLinkURL` and `RevertLinkURL` without the other, or one that is not an absolute URL
+- one of `ChangeLinkURL` and `RevertLinkURL` without the other, or one that breaks the rules of `LinkURL`
 - with `ChangeLinkURL` or `RevertLinkURL` set, a negative `ChangeTTL` or `RevertTTL`
 - with `ChangeLinkURL` or `RevertLinkURL` set, a `ChangeLimit` that sets only one of `Max` and `Window`, or sets either below zero
 

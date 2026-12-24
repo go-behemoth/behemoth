@@ -18,6 +18,7 @@ func TestOptionsValidate(t *testing.T) {
 		link   = "https://app.example.com/verify"
 		change = "https://app.example.com/change"
 		revert = "https://app.example.com/revert"
+		plain  = "http://app.example.com/page"
 	)
 	for name, opts := range map[string]emailverification.Options{
 		"zero options with a link": {LinkURL: link},
@@ -25,6 +26,8 @@ func TestOptionsValidate(t *testing.T) {
 		"email change TTLs given":  {LinkURL: link, ChangeLinkURL: change, RevertLinkURL: revert, ChangeTTL: time.Hour, RevertTTL: 24 * time.Hour},
 		"limits are given": {LinkURL: link, SendLimit: core.Limit{Max: 5, Window: time.Hour},
 			ChangeLinkURL: change, RevertLinkURL: revert, ChangeLimit: core.Limit{Max: 3, Window: time.Hour}},
+		"plain http on localhost": {LinkURL: "http://localhost/v", ChangeLinkURL: "http://127.0.0.1/c", RevertLinkURL: "http://[::1]/r"},
+		"plain http, allowed":     {LinkURL: plain, ChangeLinkURL: plain, RevertLinkURL: plain, AllowInsecureURL: true},
 		// Without the change pages, the change flow is off and its TTLs and
 		// limit aren't read.
 		"email change off": {LinkURL: link, ChangeTTL: -time.Hour, ChangeLimit: core.Limit{Max: 3}},
@@ -42,6 +45,12 @@ func TestOptionsValidate(t *testing.T) {
 			`Options.LinkURL "" is not an absolute http or https URL`},
 		"relative link": {emailverification.Options{LinkURL: "/verify"},
 			`Options.LinkURL "/verify" is not`},
+		"plain http link": {emailverification.Options{LinkURL: plain, ChangeLinkURL: change, RevertLinkURL: revert},
+			`Options.LinkURL "http://app.example.com/page" is plain http`},
+		"plain http change page": {emailverification.Options{LinkURL: link, ChangeLinkURL: plain, RevertLinkURL: revert},
+			`Options.ChangeLinkURL "http://app.example.com/page" is plain http`},
+		"plain http revert page": {emailverification.Options{LinkURL: link, ChangeLinkURL: change, RevertLinkURL: plain},
+			`Options.RevertLinkURL "http://app.example.com/page" is plain http`},
 		"only the change page": {emailverification.Options{LinkURL: link, ChangeLinkURL: change},
 			"Options.ChangeLinkURL and Options.RevertLinkURL go together"},
 		"only the revert page": {emailverification.Options{LinkURL: link, RevertLinkURL: revert},

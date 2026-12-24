@@ -50,16 +50,17 @@ The plugin's name is `magiclink` (`magiclink.PluginName`). It works next to the 
 | Field | File key | Default | Meaning |
 | --- | --- | --- | --- |
 | `WaitForSend` | `wait_for_send` | false | Whether the request waits for the mail sender. See [Send the link](#send-the-link). |
-| `LinkURL` | `link_url` | required | The page of your application the link points to. Absolute, `http` or `https`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
+| `LinkURL` | `link_url` | required | The page of your application the link points to. Absolute, and `https`. Plain `http` works on `localhost` and the loopback addresses, and on any other host only with `AllowInsecureURL`. The plugin adds the token as the `token` query parameter and keeps any query the URL already has. |
 | `TTL` | `ttl` | 15 minutes | How long a link works. `TokenConfig.TTLOverrides[core.TokenKindMagicLink]` takes precedence. |
 | `RequestLimit` | `request_limit` | 5 per 15 minutes | Link requests allowed per email. See [Rate limits](#rate-limits). |
+| `AllowInsecureURL` | `allow_insecure_url` | false | Accepts a `LinkURL` that is plain `http` on any host. Anyone on the network path can then read the token in a link and sign in as the user. It is meant for development, such as a page you open from a phone, and for a network without TLS. The plugin logs a warning at each start while it is set. |
 | `LeaveEmailUnverified` | `leave_email_unverified` | false | Set it to stop a verified link from marking the email as verified. See [What a link does](#what-a-link-does). |
 
 In a configuration file, the plugin's section is `magiclink`, and `magiclink.Factory` builds the plugin from it. See [Configuration files](configuration-files.md).
 
 `Options.Validate` returns a configuration error, without a database, for:
 
-- a `LinkURL` that is not an absolute URL
+- a `LinkURL` that is not an absolute URL, or that is plain `http` where `AllowInsecureURL` is needed
 - a negative `TTL`
 - a `RequestLimit` that sets only one of `Max` and `Window`, or sets either below zero
 

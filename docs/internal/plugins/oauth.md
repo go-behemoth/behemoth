@@ -76,6 +76,7 @@ Each failure is a configuration error from `Boot`.
 | --- | --- |
 | `StateTTL` is not negative | a token that expired before it was issued |
 | `CallbackURL` is an absolute `http` or `https` URL without credentials, a query, or a fragment | the provider's id is appended as a path segment, and a provider refuses a redirect URI with a fragment |
+| `CallbackURL` is `https`, or on `localhost` or a loopback address, unless `AllowInsecureURL` is set (`weburl.ParsePage`) | the address the browser opens there holds the code and the state. See [`../security/relaxed_settings.md`](../security/relaxed_settings.md). |
 | at least one provider, and none is nil | the plugin does nothing without one |
 | an id is 1 to 64 characters of `a-z`, `0-9`, `-`, and `_`, and starts with a letter or a digit | it is a path segment and a `provider_id`, a column of 64 characters |
 | an id is not `credential` | `models.ProviderCredential` is the `provider_id` of the account that holds a password |

@@ -17,7 +17,7 @@ import (
 // relative to the repository's root, and one that ends in "/*" also names
 // every directory below it. The most specific pattern of a directory wins.
 var layoutRows = [][]string{
-	{"clause", "utils", "identity", "config", "internal/secretcmd", "internal/pathparam"},
+	{"clause", "utils", "identity", "config", "internal/secretcmd", "internal/pathparam", "internal/weburl"},
 	{"."}, // the root package, behemoth
 	{"errs"},
 	{"telemetry"},

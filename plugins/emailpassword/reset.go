@@ -14,6 +14,7 @@ import (
 	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/internal/weburl"
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -112,10 +113,19 @@ type ResetOptions struct {
 
 	// LinkURL is the application page users are sent to when resetting
 	// their password, such as "https://app.example.com/auth/reset".
-	// Setting it enables password reset. Must be an absolute HTTP or HTTPS
-	// URL. The plugin appends the token as a "token" query parameter.
+	// Setting it enables password reset. Must be an absolute HTTPS URL; see
+	// AllowInsecureURL for plain HTTP. The plugin appends the token as a
+	// "token" query parameter.
 	// The page collects the new password and submits it to the confirm route.
 	LinkURL string `config:"link_url"`
+
+	// AllowInsecureURL accepts a LinkURL that is plain http on any host.
+	// The token in such a link crosses the network in clear text, and anyone
+	// on the path can set a new password with it. It is meant for
+	// development, such as a page opened from a phone, and for a network
+	// without TLS. Init logs a warning while it is set and reset is enabled.
+	// localhost and the loopback addresses (127.0.0.0/8, ::1) don't need it.
+	AllowInsecureURL bool `config:"allow_insecure_url"`
 
 	// TTL is how long a reset link remains valid. Zero uses DefaultResetTTL.
 	// TokenConfig.TTLOverrides for core.TokenKindPasswordReset takes precedence.
@@ -150,16 +160,14 @@ func (o ResetOptions) enabled() bool { return o.LinkURL != "" }
 
 // validate returns a configuration error, with the operation op, for the
 // first option of an enabled reset that is wrong: a negative TTL, a LinkURL
-// that isn't an absolute http or https URL, or a RequestLimit whose Max or
+// a link may not point to (weburl.ParsePage), or a RequestLimit whose Max or
 // Window isn't above zero. Options.Validate calls it with the defaults set.
 func (o ResetOptions) validate(op string) error {
 	if o.TTL < 0 {
 		return errs.NewConfigurationError(op, fmt.Sprintf("Options.Reset.TTL is negative: %s", o.TTL), nil)
 	}
-	linkURL, err := url.Parse(o.LinkURL)
-	if err != nil || (linkURL.Scheme != "http" && linkURL.Scheme != "https") || linkURL.Host == "" {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.Reset.LinkURL %q is not an absolute http or https URL", o.LinkURL), err)
+	if _, err := weburl.ParsePage(o.LinkURL, o.AllowInsecureURL); err != nil {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.Reset.LinkURL %v", err), nil)
 	}
 	if l := o.RequestLimit; l.Max <= 0 || l.Window <= 0 {
 		return errs.NewConfigurationError(op,
@@ -316,7 +324,8 @@ func (p *Plugin) declareReset(ic *core.PluginInitContext) error {
 
 // initReset checks that the AuthContext has what an enabled reset needs, a
 // mail sender and a token manager, and wraps the two flows with their
-// points. Init calls it when reset is enabled, after Options.Validate.
+// points. Init calls it when reset is enabled, after Options.Validate and
+// once p.log is set.
 func (p *Plugin) initReset(ac *core.AuthContext) error {
 	const op = "emailpassword.Init"
 	if ac.Mailer == nil || !ac.Mailer.Configured() {
@@ -326,6 +335,9 @@ func (p *Plugin) initReset(ac *core.AuthContext) error {
 		return errs.NewConfigurationError(op, "password reset is enabled and AuthContext has no token manager", nil)
 	}
 	p.resetURL, _ = url.Parse(p.opts.Reset.LinkURL) // Options.Validate has checked it
+	if p.opts.Reset.AllowInsecureURL {
+		p.log.Warn(context.Background(), "Options.Reset.AllowInsecureURL is set; a reset link over plain HTTP carries its token in clear text, and anyone on the network path can read it and set a new password", nil)
+	}
 	p.resetRequest = core.WithLifecycle(ac.Dispatcher, HookResetRequestBefore, HookResetRequestAfter, HookResetRequestFailed, p.resetRequestBody)
 	p.reset = core.WithLifecycle(ac.Dispatcher, HookResetBefore, HookResetAfter, HookResetFailed, p.resetBody)
 	return nil

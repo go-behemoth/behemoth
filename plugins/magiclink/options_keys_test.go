@@ -17,6 +17,7 @@ func TestOptionsKeys(t *testing.T) {
 	keys, err := config.Keys(magiclink.Options{})
 	require.NoError(t, err)
 	assert.Equal(t, []string{
+		"allow_insecure_url",
 		"leave_email_unverified",
 		"link_url",
 		"request_limit.max",

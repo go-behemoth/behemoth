@@ -23,6 +23,7 @@ import (
 	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/httpapi"
+	"github.com/go-behemoth/behemoth/internal/weburl"
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
@@ -245,11 +246,20 @@ type Options struct {
 	WaitForSend bool `config:"wait_for_send"`
 
 	// LinkURL is the page of the application the link points to, such as
-	// "https://app.example.com/auth/magic". Required, absolute, http or
-	// https. The plugin adds the token as the "token" query parameter. The
-	// page posts that token to the verify route; a link that verified on a
-	// GET would be used up by mail scanners that open links.
+	// "https://app.example.com/auth/magic". Required, absolute, and https;
+	// see AllowInsecureURL for plain http. The plugin adds the token as the
+	// "token" query parameter. The page posts that token to the verify
+	// route; a link that verified on a GET would be used up by mail scanners
+	// that open links.
 	LinkURL string `config:"link_url"`
+
+	// AllowInsecureURL accepts a LinkURL that is plain http on any host.
+	// The token in such a link crosses the network in clear text, and anyone
+	// on the path can sign in with it. It is meant for development, such as
+	// a page opened from a phone, and for a network without TLS. Init logs a
+	// warning while it is set. localhost and the loopback addresses
+	// (127.0.0.0/8, ::1) don't need it.
+	AllowInsecureURL bool `config:"allow_insecure_url"`
 
 	// TTL is how long a link works. Zero means DefaultTTL.
 	// TokenConfig.TTLOverrides for core.TokenKindMagicLink takes precedence.
@@ -306,6 +316,8 @@ func (o Options) withDefaults() Options {
 //
 //   - a negative TTL
 //   - a LinkURL that is missing or isn't an absolute http or https URL
+//   - a LinkURL that is plain http, except on localhost and the loopback
+//     addresses, without AllowInsecureURL
 //   - a RequestLimit whose Max or Window isn't above zero
 //
 // It reads an option left at zero as its default, as New does, so a
@@ -319,10 +331,8 @@ func (o Options) Validate() error {
 	if o.TTL < 0 {
 		return errs.NewConfigurationError(op, fmt.Sprintf("Options.TTL is negative: %s", o.TTL), nil)
 	}
-	linkURL, err := url.Parse(o.LinkURL)
-	if err != nil || (linkURL.Scheme != "http" && linkURL.Scheme != "https") || linkURL.Host == "" {
-		return errs.NewConfigurationError(op,
-			fmt.Sprintf("Options.LinkURL %q is not an absolute http or https URL", o.LinkURL), err)
+	if _, err := weburl.ParsePage(o.LinkURL, o.AllowInsecureURL); err != nil {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.LinkURL %v", err), nil)
 	}
 	if l := o.RequestLimit; l.Max <= 0 || l.Window <= 0 {
 		return errs.NewConfigurationError(op,
@@ -411,6 +421,9 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 	p.log = telemetry.NoOpLogger{}
 	if ac.Telemetry != nil {
 		p.log = telemetry.Named(ac.Telemetry.Logger, PluginName)
+	}
+	if p.opts.AllowInsecureURL {
+		p.log.Warn(context.Background(), "Options.AllowInsecureURL is set; a sign-in link over plain HTTP carries its token in clear text, and anyone on the network path can read it and sign in as the user", nil)
 	}
 	p.request = core.WithLifecycle(ac.Dispatcher, HookRequestBefore, HookRequestAfter, HookRequestFailed, p.requestBody)
 	p.verify = core.WithLifecycle(ac.Dispatcher, hooks.HookSignInBefore, hooks.HookSignInAfter, hooks.HookSignInFailed, p.verifyBody)

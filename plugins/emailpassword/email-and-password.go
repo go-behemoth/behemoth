@@ -192,6 +192,8 @@ func (o Options) withDefaults() Options {
 //   - with password reset on, a negative Reset.TTL, a Reset.LinkURL that
 //     isn't an absolute http or https URL, or a Reset.RequestLimit whose
 //     Max or Window isn't above zero
+//   - with password reset on, a Reset.LinkURL that is plain http, except on
+//     localhost and the loopback addresses, without Reset.AllowInsecureURL
 //
 // It reads an option left at zero as its default, as New does, so a
 // Reset.RequestLimit with neither field set takes the default limit. It
