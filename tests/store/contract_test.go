@@ -220,11 +220,20 @@ func TestDeleteUserRemovesSessionsAndAccounts(t *testing.T) {
 			return sqliteAdapter.NewSQLiteAdapter(db, resolver)
 		},
 		// SQLite's default: foreign keys are declared and not enforced.
-		"sqlite, foreign keys off": func(t *testing.T) behemoth.Database { return backends["sql/sqlite"](t, tables, resolver) },
-		"postgres":                 func(t *testing.T) behemoth.Database { return backends["sql/postgres"](t, tables, resolver) },
-		"mysql":                    func(t *testing.T) behemoth.Database { return backends["sql/mysql"](t, tables, resolver) },
-		"sqlserver":                func(t *testing.T) behemoth.Database { return backends["sql/sqlserver"](t, tables, resolver) },
-		"mongo":                    func(t *testing.T) behemoth.Database { return backends["mongo"](t, tables, resolver) },
+		"sqlite, foreign keys off": func(t *testing.T) behemoth.Database {
+			db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "delete-user.db")+"?_busy_timeout=10000")
+			require.NoError(t, err)
+			t.Cleanup(func() { db.Close() })
+			createTables(t, sqliteAdapter.NewSQLiteDriver(db, resolver), tables)
+			var enforced bool
+			require.NoError(t, db.QueryRow("PRAGMA foreign_keys").Scan(&enforced))
+			require.False(t, enforced)
+			return sqliteAdapter.NewSQLiteAdapter(db, resolver)
+		},
+		"postgres":  func(t *testing.T) behemoth.Database { return backends["sql/postgres"](t, tables, resolver) },
+		"mysql":     func(t *testing.T) behemoth.Database { return backends["sql/mysql"](t, tables, resolver) },
+		"sqlserver": func(t *testing.T) behemoth.Database { return backends["sql/sqlserver"](t, tables, resolver) },
+		"mongo":     func(t *testing.T) behemoth.Database { return backends["mongo"](t, tables, resolver) },
 	}
 	for name, openDB := range open {
 		t.Run(name, func(t *testing.T) {
