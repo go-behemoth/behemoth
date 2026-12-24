@@ -152,10 +152,10 @@ func signUpBody(email string) string {
 	return `{"email": "` + email + `", "password": "correct horse battery staple"}`
 }
 
-// calloutsAndEvents runs two replicas. A receiver refuses a sign-up and changes
-// another one, each event arrives once, the event of a user who was rolled back
-// never does, and the events for a receiver that is down arrive once it is
-// back.
+// calloutsAndEvents runs two replicas and a receiver, which refuses one sign-up
+// and changes another. Each event arrives once. The event of a user who was
+// rolled back never arrives, and events for a receiver that is down arrive when
+// it is back.
 func calloutsAndEvents(t *testing.T, dsn string) {
 	db := openDatabase(t, "postgres", dsn)
 	receiver := newHookReceiver(t)
@@ -219,7 +219,7 @@ func calloutsAndEvents(t *testing.T, dsn string) {
 	assert.Zero(t, users("bob@example.com"), "rolled back")
 	assert.Zero(t, waiting(t, db), "and its event with it")
 
-	// The receiver is down. The sign-up doesn't wait for it, and its events do.
+	// While the receiver is down, a sign-up succeeds and its events wait.
 	crm.refuse()
 	require.Equal(t, http.StatusCreated, a.post("/sign-up/email", "", signUpBody("carol@example.com")).StatusCode)
 	const notDelivered = "webhook event not delivered"

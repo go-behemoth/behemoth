@@ -1,6 +1,6 @@
 # Service example
 
-This example runs `behemothd`, Behemoth's standalone service, from its image: with PostgreSQL and Redis under Docker Compose, and on Kubernetes. It has no Go code: a configuration file sets the service up, the secrets are files, and two hook handlers are a small service in JavaScript. [The service](../../docs/api/service.md) describes the file and the commands.
+This example runs `behemothd`, Behemoth's standalone service, from its image: with PostgreSQL and Redis under Docker Compose, and on Kubernetes. It has no Go code: a configuration file sets the service up, the secrets are files, and a small service in JavaScript has two hook handlers. [The service](../../docs/api/service.md) describes the file and the commands.
 
 ## What is in the example
 
@@ -8,7 +8,7 @@ This example runs `behemothd`, Behemoth's standalone service, from its image: wi
 | --- | --- |
 | `config.yaml` | The configuration file: email and password sign-in on PostgreSQL, with Redis, a service `orders` that may ask about a user's session, and the hook points that go to the receiver. |
 | `compose.yaml` | PostgreSQL, Redis, the migration, the service, and the receiver. The service's image is built from `service/Dockerfile`. |
-| `receiver/receiver.mjs` | The receiver: a handler that refuses sign-ups from one email domain, and one that hears of each new user. It runs on Node.js without packages. |
+| `receiver/receiver.mjs` | The receiver: a handler that refuses sign-ups from one email domain, and one that prints each new user. It runs on Node.js without packages. |
 | `kubernetes/` | The manifests for Kubernetes, for `kubectl apply -k`. |
 
 ## Run it with Docker Compose
@@ -73,7 +73,7 @@ You need Docker with Compose. You don't need Go.
 
    The sign-in sets the session cookie, which curl keeps in `cookies.txt`. `curl localhost:8080/readyz` answers `{"status":"ok"}` while the service can read its database and Redis.
 
-5. See what the receiver did. It was told of the new user:
+5. Check that the receiver got the new user:
 
    ```bash
    docker compose logs receiver   # new user: ada@example.com (...)
@@ -87,7 +87,7 @@ You need Docker with Compose. You don't need Go.
    # {"code":"blocked_domain","error":"Use an address outside example.net."}
    ```
 
-   Stop the receiver, and a sign-up is refused with the code `hook_unavailable`. With `on_failure: continue` under the callout in `config.yaml`, it succeeds without the check. An event then waits in the database, and arrives after the receiver is back. [Webhooks](../../docs/api/webhooks.md) describes the requests and the answers.
+   While the receiver is stopped, the service refuses every sign-up with the code `hook_unavailable`. With `on_failure: continue` under the callout in `config.yaml`, sign-ups succeed without the check, and their events wait in the database until the receiver is back. [Webhooks](../../docs/api/webhooks.md) describes the requests and the answers.
 
 6. Ask about the session as the service `orders`, with its key:
 

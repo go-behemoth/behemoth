@@ -72,7 +72,7 @@ async function handle(request, response) {
 }
 
 const server = createServer((request, response) => {
-  // Such as a connection that breaks in the middle of a body.
+  // It fails when a connection breaks in the middle of a body, for example.
   handle(request, response).catch((error) => {
     console.error(error.message);
     if (!response.headersSent) response.writeHead(500);

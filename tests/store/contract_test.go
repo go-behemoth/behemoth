@@ -134,10 +134,9 @@ func createTables(t *testing.T, driver migration.SchemaDriver, tables []schema.T
 // contractBackends open a database with core's tables and return an adapter
 // over it. The raw adapters are the control: the contract holds for them.
 func contractBackends() map[string]func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-	// Without a sync of the disk at each commit, a writer holds SQLite's one
-	// write lock for a short time. The lock has no queue. With the sync, and as
-	// many writers at once as the concurrent contracts have, one of them can miss
-	// the lock for the whole busy_timeout.
+	// SQLite has one write lock and no queue for it. If every commit synced the
+	// disk, the many writers of the concurrent contracts would keep the lock so
+	// busy that one of them could miss it for the whole busy_timeout.
 	openSQLite := func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) *sql.DB {
 		db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "contract.db")+"?_foreign_keys=on&_busy_timeout=10000&_synchronous=OFF")
 		require.NoError(t, err)
