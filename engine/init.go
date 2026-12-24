@@ -354,10 +354,11 @@ type BootConfig struct {
 	// CheckOnly makes Boot run every check of a start without its effects,
 	// for a command that tells whether an application can start with its
 	// settings, its secrets, and its database. Boot then writes nothing to
-	// the database, and starts no watch and no purges. It checks the
-	// versions of the master secret against the secret_versions table and
-	// doesn't record them: once recorded, a version that was only tried
-	// would have to stay in the secret source.
+	// the database, and starts no watch, no purges, and no background work
+	// of a plugin (core.BackgroundPlugin). It checks the versions of the
+	// master secret against the secret_versions table and doesn't record
+	// them: once recorded, a version that was only tried would have to stay
+	// in the secret source.
 	//
 	// Boot still calls each plugin's Init. The plugins that come with
 	// Behemoth write nothing there.
@@ -694,12 +695,12 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 
 	watchable := cryptoSuite.Watchable()
-	logBootSummary(ctx, bootLog, order, len(router.Routes()), watchable, services, cfg, app.SkipSecretVersions, allowedMissing)
+	logBootSummary(ctx, bootLog, order, backgroundPlugins(booted), len(router.Routes()), watchable, services, cfg, app.SkipSecretVersions, allowedMissing)
 	if cfg.CheckOnly {
 		return inst, nil
 	}
-	// The watches and the purges start last, so that a Boot that fails has
-	// started none.
+	// The watches, the purges and the plugins' work start last, so that a
+	// Boot that fails has started none.
 	// A source that can't report new secrets doesn't get a new goroutine and
 	// its Watch would return immediately.
 	// The key manager logs a watch that stops, so its error is not needed here.
@@ -727,6 +728,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 			runPurges(runCtx, ac.Store, cfg.Purge, tel.Named("purge").Logger)
 		}()
 	}
+	inst.pluginWork = startPluginWork(runCtx, booted, tel.Named("background").Logger)
 	return inst, nil
 }
 
@@ -801,23 +803,26 @@ func bootLogger(tel *telemetry.Telemetry, w io.Writer) telemetry.Logger {
 // logBootSummary writes one Info line describing what Boot built, and one
 // Warn line per configuration that is valid but probably a mistake, or that
 // weakens a protection. It runs last, so a line means Boot succeeded.
-// skipSecretVersions is PrepareConfig.SkipSecretVersions, and allowedMissing
-// the versions of the master secret that cfg.AllowMissingSecretVersions let
-// this start go on without (logSecretVersionWarnings).
-func logBootSummary(ctx context.Context, log telemetry.Logger, order []string, routes int, secretWatch bool, services *callingServices, cfg BootConfig, skipSecretVersions bool, allowedMissing []int) {
+// order holds the names of the plugins, and background those of the ones with
+// background work. skipSecretVersions is PrepareConfig.SkipSecretVersions, and
+// allowedMissing the versions of the master secret that
+// cfg.AllowMissingSecretVersions let this start go on without
+// (logSecretVersionWarnings).
+func logBootSummary(ctx context.Context, log telemetry.Logger, order, background []string, routes int, secretWatch bool, services *callingServices, cfg BootConfig, skipSecretVersions bool, allowedMissing []int) {
 	message := "behemoth booted"
 	if cfg.CheckOnly {
 		message = "behemoth can boot; BootConfig.CheckOnly is set, so nothing was recorded or started"
 	}
 	log.Info(ctx, message, behemoth.M{
-		"plugins":          order,
-		"routes":           routes,
-		"routes_mounted":   cfg.HTTP != nil,             // false: built and checked, not served (a worker, a CLI)
-		"kv":               cfg.KV != nil,               // false: sessions and rate-limit counters use the database only
-		"secret_watch":     secretWatch,                 // false: the secret source reports no new secrets; a rotation needs a restart
-		"services":         services.names,              // those that may call with a key
-		"services_watched": services.watchedNames(),     // of those, the ones whose keys can change without a restart
-		"purge_interval":   cfg.Purge.Interval.String(), // 0s: the instance purges nothing by itself
+		"plugins":            order,
+		"background_plugins": background, // of those, the ones with background work (core.BackgroundPlugin)
+		"routes":             routes,
+		"routes_mounted":     cfg.HTTP != nil,             // false: built and checked, not served (a worker, a CLI)
+		"kv":                 cfg.KV != nil,               // false: sessions and rate-limit counters use the database only
+		"secret_watch":       secretWatch,                 // false: the secret source reports no new secrets; a rotation needs a restart
+		"services":           services.names,              // those that may call with a key
+		"services_watched":   services.watchedNames(),     // of those, the ones whose keys can change without a restart
+		"purge_interval":     cfg.Purge.Interval.String(), // 0s: the instance purges nothing by itself
 	})
 	if cfg.Router.ClientIPHeader != "" && len(cfg.Router.TrustedProxies) == 0 {
 		log.Warn(ctx, "RouterConfig.ClientIPHeader is set but TrustedProxies is empty; the header is ignored and every request is attributed to its direct peer",

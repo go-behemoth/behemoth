@@ -85,7 +85,7 @@ Setup takes two calls, so that tools can read an application's tables without a 
 1. `engine.Prepare` orders the plugins by their dependencies. Core and each plugin (`Declare`) declare tables, hook points, token kinds, permissions, and rate-limit rules, and the application adds its own tables. `Prepare` then freezes the catalogs and the schema.
 2. `engine.Boot` checks the database and collects each plugin's hook handlers (`Register`). It builds the services and passes them to each plugin in the `AuthContext` (`Init`). Last, it mounts the routes and returns an `Instance`.
 
-`Instance.Close` stops what `Boot` started: the watch for new secrets, the watches of the services' keys, the purges of old rows, and the mail and SMS queues.
+`Instance.Close` stops what `Boot` started: the watch for new secrets, the watches of the services' keys, the purges of old rows, the background work of plugins (`core.BackgroundPlugin`), and the mail and SMS queues.
 
 The `behemoth` command line calls the application's `Prepare` to generate and apply migrations. `behemothd`, the standalone service, builds the arguments of `Prepare` and `Boot` from a configuration file.
 

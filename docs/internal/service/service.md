@@ -544,7 +544,7 @@ The service reads its file at the start, and Compose recreates a container only 
 - *A normal `Boot`, closed at once.* A secret that was only validated would be recorded, and the service in production would refuse to start without it.
 - *An option of `Boot` that leaves out its effects.* One more field in `BootConfig`.
 
-**Decision:** the option, `BootConfig.CheckOnly`. It also starts neither the secret watch nor the purges. A plugin's `Init` still runs. The first-party plugins write nothing there, and a plugin of a custom build has to keep to that for the check to change nothing.
+**Decision:** the option, `BootConfig.CheckOnly`. It also starts no secret watch, no purges, and no background work of a plugin. A plugin's `Init` still runs. The first-party plugins write nothing there, and a plugin of a custom build has to keep to that for the check to change nothing.
 
 ### The file can list questions to leave
 

@@ -287,7 +287,7 @@ Behemoth records each version a process holds in the core table `secret_versions
 
 At every start, `Boot` compares the table with the source. It refuses to start while a version that the table records, and that isn't retired, is missing from the source, and its error names every such version (see [Errors](#errors)). The refused start writes nothing. Put the version back, and retire it before you remove it.
 
-To run this check without starting the application, set `engine.BootConfig.CheckOnly`. `Boot` then makes every check, records no version, and starts neither the secret watch nor the purges. Close the instance afterwards. A version that you only tried stays out of the table, so you can remove it again.
+To run this check without starting the application, set `engine.BootConfig.CheckOnly`. `Boot` then makes every check, records no version, and starts no secret watch, no purges, and no background work of a plugin. Close the instance afterwards. A version that you only tried stays out of the table, so you can remove it again.
 
 Removing a version's file or entry changes nothing in a running process. The version is gone at the next start.
 

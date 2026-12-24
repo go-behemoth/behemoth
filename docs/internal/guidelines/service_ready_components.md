@@ -8,6 +8,7 @@ The code it refers to lives in:
 
 - `engine/init.go`: `Prepare`, `Boot`, `BootConfig`, `PrepareConfig`
 - `engine/instance.go`: `Instance`, which stops what `Boot` started
+- `engine/background.go`: starts the background work of plugins (`core.BackgroundPlugin`)
 - `engine/build_plugins.go`: `BuildPlugins`, which builds plugins from the sections of a configuration file
 - `config/`: `Decode`, which fills an options struct from one section, and `Keys`, which lists the struct's keys
 - `core/auth-options.go`, `core/token.go`, `core/ratelimit.go`, `core/plugins.go`, `httpapi/router.go`, `httpapi/token_carrier.go`, `crypto/`, `outbound/`: the settings structs of `BootConfig`, whose fields have `config` tags
@@ -122,16 +123,18 @@ A component that needs periodic work offers it this way: a method that runs once
 
 A goroutine a component does start ends with a context or has a `Close`. `PollingWatcher.Watch` starts none: it blocks until its context is done, so its caller runs it in a goroutine and can wait for it. `DefaultMailer` and `DefaultSMS` start their workers with the first background send, and their `Close` waits for the queued messages.
 
-`Boot` owns the work it starts and returns it as an `engine.Instance`, whose `Close` stops all of it: the secret watch, the purges, and the mail and SMS queues. That work follows these rules:
+`Boot` owns the work it starts and returns it as an `engine.Instance`, whose `Close` stops all of it: the secret watch, the purges, the plugins' background work, and the mail and SMS queues. That work follows these rules:
 
 - It runs on a context of its own. The context given to `Boot` bounds `Boot` alone, so a deadline meant for the start does not stop the watch an hour later.
 - Only the instance stops it. Every plugin gets the `AuthContext`, so it has no `Close`, and neither have `core.Mailer` and `core.SMS`. One plugin could otherwise stop a queue that all of them send through.
 - Nothing starts that has nothing to do. `Boot` starts the secret watch only when the source can report new secrets (`crypto.Services.Watchable`), and the purges only when `BootConfig.Purge` has an interval.
 - A `Boot` that fails stops what it started before it returns.
 
-New background work that `Boot` starts joins the instance, so that one `Close` still stops everything. No plugin starts background work. A plugin that needs to is a design question: it would need a `Close` of its own, which the instance calls.
+New background work that `Boot` starts joins the instance, so that one `Close` still stops everything.
 
-`Close` waits until the work has stopped, or until its context ends. Its error names each part that did not finish, such as `mail queue: context deadline exceeded`, and nothing that had already stopped or had nothing to do, even when the context has already ended. An error from `Close` then means something was still running when it stopped waiting. For this, each part keeps a sign of being done that `Close` can check without blocking: the queue's count of pending messages, and the `watchDone` and `purgeDone` channels of the watch and the purges. A `select` alone is not enough. Given a context that has ended and a goroutine that has not run yet, it almost always picks the context.
+A plugin starts no goroutine that outlives a call. One with work of its own implements `core.BackgroundPlugin`: `RunBackground` runs until its context ends, and `Boot` starts it last, next to the watch and the purges (`engine/background.go`). The plugin has no `Close`, and doesn't start the work in `Init`, which also runs under `BootConfig.CheckOnly`. [ADR-0021](../decisions/0021-calling-hook-handlers-over-http.md) has the reasons. Use it for work that has to go on for as long as the process does. Work that only has to run now and then, such as deleting old rows, is still a method first. [`plugin-background-work.md`](../../api/plugin-background-work.md) is the guide for plugin authors.
+
+`Close` waits until the work has stopped, or until its context ends. Its error names each part that did not finish, such as `mail queue: context deadline exceeded`, and nothing that had already stopped or had nothing to do, even when the context has already ended. An error from `Close` then means something was still running when it stopped waiting. For this, each part keeps a sign of being done that `Close` can check without blocking: the queue's count of pending messages, the `watchDone` and `purgeDone` channels of the watch and the purges, and a channel for the work of each plugin. A `select` alone is not enough. Given a context that has ended and a goroutine that has not run yet, it almost always picks the context.
 
 `Instance.Ready` reports whether the instance can serve: whether the database answers, and the key-value storage when there is one. It reads through `behemoth.Database` and `KeyValueStorage`, so an adapter needs no method of its own for it. It fails from the start of `Close`, so a load balancer stops sending requests while the work drains. Core gets no health route: the application, or the service, wires `Ready` to one ([Check readiness](../../api/routers.md#check-readiness)).
 
