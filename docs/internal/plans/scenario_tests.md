@@ -122,7 +122,7 @@ A new database, router, storage, or gateway is one entry in a table of the lab. 
 | Time | nothing | days and weeks pass |
 | Migrations | the four SQL databases | killed partway, two runs at once |
 
-The webhooks row waits for the plugin, which is on the branch `webhooks`.
+The webhooks plugin runs in the lab with a callout on each sign-up and one target for events. The faults of its receiver come with step 7.
 
 ## How faults are injected
 
@@ -155,7 +155,7 @@ An experiment on 2026-12-24 showed that the proxy alone is not enough. It cut th
 - No driver returned a short list without an error. H5 comes from adapters that didn't check for that error.
 - On SQL Server, a cut never ends a short list partway, because the driver reads a whole packet before it returns the first row. A user's list of second factors is short, so a proxy would not find H5 there. The driver wrapper returns the error after a set number of rows, on every SQL database.
 
-`testutils.OpenBrokenReads`, on the branch `webhooks`, does this for SQLite. The lab's wrapper takes any driver. It has to pass on the optional interfaces of the connection it wraps, such as `driver.QueryerContext`, `driver.ExecerContext`, `driver.NamedValueChecker`, and `driver.SessionResetter`. Without them, `database/sql` takes another path through the driver than it does in production. The store contract runs once through the wrapper with no fault set, to check that it changes nothing.
+`testutils.OpenBrokenReads` does this for SQLite. The lab's wrapper takes any driver. It has to pass on the optional interfaces of the connection it wraps, such as `driver.QueryerContext`, `driver.ExecerContext`, `driver.NamedValueChecker`, and `driver.SessionResetter`. Without them, `database/sql` takes another path through the driver than it does in production. The store contract runs once through the wrapper with no fault set, to check that it changes nothing.
 
 ### MongoDB
 
@@ -259,10 +259,11 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | A session that was revoked is refused | The token of every sign-out that was done, on every replica |
 | A one-time code or link works once | At most one done answer for each code and link |
 | A done change is there | Users whose sign-up was done can sign in, and only with their newest password |
+| The event of a created or deleted user is sent | The receiver of the webhooks plugin gets `data.user.created` or `data.user.deleted` for the user, at least once |
 | An outage is not reported as the user's mistake | No 4xx for a request that was right when it was sent, except after an unknown answer to the same step |
 | The system recovers | Within a set time, `Instance.Ready` and a sign-up on every replica |
 | A replica stops cleanly | Exit code 0 after `SIGTERM` within its limit, and no panic and no race in its log |
-| Secrets stay out of the logs | No password, token, or code of the record appears in a replica's log |
+| Secrets stay out of the logs and the webhooks | No password, token, or code of the record appears in a replica's log, or in a request of the webhooks plugin |
 
 A scenario can add checks of its own.
 
@@ -444,7 +445,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | Step | Content | Status |
 | --- | --- | --- |
 | 1 | The combinations of adapter and database move from `contractBackends` to `testutils.Databases`, each split into starting the server and opening it by its connection string, so that another process can open it. `CreateTables` creates the tables on every database, and `MigrateApp`, its form for SQLite, takes a `testing.TB`. The store contract uses them. | Done |
-| 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Done |
+| 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, webhooks, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Done |
 | 3 | `lab.Bubble`, and scenarios 2 and 3. | Not started |
 | 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Not started |
 | 5 | Several replicas and `l.Load`. Scenarios 8 to 11. | Not started |
@@ -454,9 +455,9 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
 
 - Step 1 changes tests only, and the store contract is its check.
-- Step 2 runs every plugin on the 12 combinations that `tests/plugins` leaves out. On 2026-12-24, scenario 1 passed on all 13 without Redis (81 seconds) and with it (86 seconds), on the oldest supported releases. It found no bug.
+- Step 2 runs every plugin on the 12 combinations that `tests/plugins` leaves out. On 2026-12-24, scenario 1 passed on all 13 without Redis (81 seconds) and with it (86 seconds), on the oldest supported releases. It found no bug. The webhooks plugin was added to the lab later that day. On SQLite, 13 of 20 runs then failed with "database is locked", which is M12. The lab now opens SQLite with `_txlock=immediate`, as `docs/api/username.md` asks, and scenario 1 passes on all 13 again.
 - Step 3 comes early because it needs no Docker and runs in every pull request.
-- Step 4 needs the fix of the ended reads (43251b3) from the branch `webhooks`. Without it, scenario 6 fails as H5 describes.
+- Step 4 relies on the fix of the ended reads (37143e1). Without it, scenario 6 fails.
 - The load target of the performance plan can follow step 6.
 
 ## Open questions

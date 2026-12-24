@@ -6,6 +6,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/tests/lab"
 )
 
@@ -28,6 +29,7 @@ func TestFlows(t *testing.T) {
 		l.Part("OAuth links", oauthLinkFlows)
 		l.Part("sessions", sessionFlows)
 		l.Part("deletion", deletionFlows)
+		l.Part("webhooks", webhookFlows)
 	})
 }
 
@@ -314,4 +316,19 @@ func deletionFlows(l *lab.Lab) {
 	c.SendPhoneCode(number).MustBeDone()
 	c.ConfirmPhone(again, c.MessageTo(number, lab.SMSVerification)).MustBeDone()
 	c.LinkAt(lab.Acme, who).MustBeDone()
+}
+
+func webhookFlows(l *lab.Lab) {
+	// The receiver of the callout decides who may sign up.
+	blocked := l.NewUser()
+	blocked.Email = blocked.Email[:10] + "@" + lab.BlockedDomain
+	l.Client().SignUp(blocked).MustBeRefused(lab.BlockedCode)
+
+	u := l.SignUp()
+	created := l.Event(hooks.HookUserCreated, u)
+	assert.Equal(l, u.Email, created.Data["user"].(map[string]any)["email"])
+	l.Client().SignInWith(u, lab.NewPassword()).MustBeRefused("invalid_credentials")
+	l.Event(hooks.HookSignInFailed, u)
+	require.NoError(l, l.DeleteUser(u))
+	l.Event(hooks.HookUserDeleted, u)
 }
