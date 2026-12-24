@@ -205,6 +205,9 @@ func (sqlt *SQLiteAdapter) FindMany(
 		}
 		results = append(results, result)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, adapters.WrapWithCaller(err, m.SchemaName(), sqlt.mapErrors)
+	}
 
 	return results, nil
 }
@@ -417,17 +420,9 @@ func (sqlt *SQLiteAdapter) Count(ctx context.Context, m behemoth.Model, expr cla
 		query += " WHERE " + whereClause
 	}
 
-	row, err := sqlt.q().QueryContext(ctx, query, args...)
-	if err != nil {
-		return 0, adapters.WrapWithCaller(err, m.SchemaName(), sqlt.mapErrors)
-	}
-
-	defer row.Close()
 	var count int64
-	if row.Next() {
-		if err := row.Scan(&count); err != nil {
-			return 0, adapters.WrapWithCaller(err, m.SchemaName(), sqlt.mapErrors)
-		}
+	if err := sqlt.q().QueryRowContext(ctx, query, args...).Scan(&count); err != nil {
+		return 0, adapters.WrapWithCaller(err, m.SchemaName(), sqlt.mapErrors)
 	}
 
 	return count, nil

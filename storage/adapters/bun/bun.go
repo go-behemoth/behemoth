@@ -231,7 +231,10 @@ func (ba *BunAdapter) scan(m behemoth.Model, rows *sql.Rows, columns []string) (
 		}
 		out = append(out, model)
 	}
-	return out, ba.err(m, rows.Err())
+	if err := rows.Err(); err != nil {
+		return nil, ba.err(m, err)
+	}
+	return out, nil
 }
 
 func (ba *BunAdapter) err(m behemoth.Model, err error) error {

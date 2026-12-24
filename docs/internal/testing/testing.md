@@ -12,6 +12,7 @@ The code lives in:
 - `tests/testutils/test_setup.go`: the database containers and their images
 - `tests/testutils/pull.go`: `PulledImage`, which pulls the image of a container before a test starts it
 - `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
+- `tests/testutils/broken_reads.go`: `OpenBrokenReads`, a SQLite database whose reads can fail partway, after the query has succeeded
 - `internal/routertest`: the contract suite of the router adapters
 - `crypto/library_contract_test.go`, `storage/adapters/redis/library_contract_test.go`, `service/library_contract_test.go`: the contract tests of golang-jwt, go-redis, and the YAML library
 - `tests/plugins/faults_test.go`, `tests/plugins/plugin_contract_test.go`: the failure injection tests
