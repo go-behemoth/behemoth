@@ -1,5 +1,5 @@
 // Package service_test runs the program of the standalone service against
-// PostgreSQL, MySQL, and Redis containers. The tests in the service module use
+// PostgreSQL, MySQL, and Redis containers, and with a receiver of webhooks. The tests in the service module use
 // no server.
 package service_test
 
