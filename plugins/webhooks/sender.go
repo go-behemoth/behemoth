@@ -129,9 +129,7 @@ func newSender(p *Plugin, name string, opts EventTarget) *sender {
 
 // wake makes the sender look for due rows now and not at its next poll. It
 // never blocks. The handler that writes a row calls it once the row has
-// committed.
-//
-// Not built: the events, whose handlers call it.
+// committed (events.go).
 func (s *sender) wake() {
 	select {
 	case s.woken <- struct{}{}:

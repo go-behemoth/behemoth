@@ -53,7 +53,8 @@ func TestOptionsValidate(t *testing.T) {
 		})
 	}
 
-	target := webhooks.EventTarget{URL: "https://crm.example.com/behemoth", Secret: secret(1)}
+	target := webhooks.EventTarget{URL: "https://crm.example.com/behemoth", Secret: secret(1),
+		Points: []core.HookPoint{hooks.HookUserCreated, hooks.HookSignInFailed}}
 	for _, name := range []string{"crm", "crm-eu_2", "2", strings.Repeat("a", 64)} {
 		assert.NoError(t, webhooks.Options{Events: map[string]webhooks.EventTarget{name: target}}.Validate(), name)
 	}
@@ -66,6 +67,16 @@ func TestOptionsValidate(t *testing.T) {
 		`Options.Events["crm"].URL is empty`:                     {Secret: target.Secret},
 		`Options.Events["crm"].URL is not an absolute https URL`: {URL: "http://crm.example.com/?key=in-query", Secret: target.Secret},
 		`Options.Events["crm"].Secret is nil`:                    {URL: target.URL},
+		`Options.Events["crm"].Points is empty`:                  {URL: target.URL, Secret: target.Secret},
+		`Options.Events["crm"].Points[1] is empty`:               {URL: target.URL, Secret: target.Secret, Points: []core.HookPoint{"auth.signIn.after", ""}},
+		`Options.Events["crm"].Points[2] is "auth.signIn.after", which is in the list already`: {URL: target.URL, Secret: target.Secret,
+			Points: []core.HookPoint{"auth.signIn.after", "auth.signIn.failed", "auth.signIn.after"}},
+		`Points[0] is "data.user.afterCreate", which fires before the change has committed: use data.user.created`: {
+			URL: target.URL, Secret: target.Secret, Points: []core.HookPoint{"data.user.afterCreate"}},
+		`Points[0] is "data.user.afterUpdate", which fires before the change has committed: use data.user.updated`: {
+			URL: target.URL, Secret: target.Secret, Points: []core.HookPoint{"data.user.afterUpdate"}},
+		`Points[0] is "data.user.afterDelete", which fires before the change has committed: use data.user.deleted`: {
+			URL: target.URL, Secret: target.Secret, Points: []core.HookPoint{"data.user.afterDelete"}},
 	} {
 		err := webhooks.Options{Events: map[string]webhooks.EventTarget{"billing": target, "crm": broken}}.Validate()
 		assert.ErrorContains(t, err, want)
@@ -115,7 +126,8 @@ func TestFactory(t *testing.T) {
 	_, err = factory.Build(input(callout(map[string]any{"on_failure": "ignore"})))
 	assert.ErrorContains(t, err, `OnFailure is "ignore"`)
 
-	target := map[string]any{"url": "https://crm.example.com/behemoth", "secret": map[string]any{"file": "/run/secrets/crm"}}
+	target := map[string]any{"url": "https://crm.example.com/behemoth", "secret": map[string]any{"file": "/run/secrets/crm"},
+		"points": []any{"data.user.created", "auth.signIn.failed"}}
 	_, err = factory.Build(input(map[string]any{"events": map[string]any{"crm": target}}))
 	assert.NoError(t, err)
 	_, err = factory.Build(input(map[string]any{"events": map[string]any{"CRM": target}}))

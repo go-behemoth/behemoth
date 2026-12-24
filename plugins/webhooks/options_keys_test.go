@@ -23,6 +23,7 @@ func TestOptionsKeys(t *testing.T) {
 		"callouts[].secret",
 		"callouts[].timeout",
 		"callouts[].url",
+		"events.*.points[]",
 		"events.*.secret",
 		"events.*.url",
 		"redact_keys[]",

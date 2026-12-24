@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -98,6 +99,7 @@ func declaring(c core.HookCatalog) *core.PluginInitContext {
 var points = catalog{
 	hooks.HookSignUpBefore: core.BeforeHookPhase, hooks.HookSignInBefore: core.BeforeHookPhase,
 	hooks.HookSignInCredentialsVerified: core.BeforeHookPhase, hooks.HookSignUpAfter: core.AfterHookPhase,
+	hooks.HookSignInFailed: core.FailedHookPhase, hooks.HookUserCreated: core.AfterHookPhase, hooks.HookUserAfterCreate: core.AfterHookPhase, hooks.HookUserBeforeUpdate: core.BeforeHookPhase,
 }
 
 // registry is a core.HookRegistry that keeps the handlers of before points.
@@ -113,6 +115,11 @@ func (r *registry) OnBefore(point core.HookPoint, fn core.BeforeHookFunc, opts *
 		return errors.New("a second handler on one point")
 	}
 	r.handlers[point], r.opts = fn, opts
+	return r.err
+}
+
+func (r *registry) OnAfter(core.HookPoint, core.AfterHookFunc, *core.HookOptions) error { return r.err }
+func (r *registry) OnFailed(core.HookPoint, core.FailedHookFunc, *core.HookOptions) error {
 	return r.err
 }
 
@@ -508,8 +515,8 @@ func TestCalloutsOnOnePoint(t *testing.T) {
 	assert.Empty(t, other.requests())
 }
 
-// Register refuses a point that a callout can't be on, and says which plugin
-// declares one that is missing.
+// Register refuses a point that a callout or an event can't be on, and says
+// which plugin declares one that is missing.
 func TestRegisterChecksThePoint(t *testing.T) {
 	for point, want := range map[core.HookPoint]string{
 		"auth.signup.before":           "no hook point has this name",
@@ -525,6 +532,32 @@ func TestRegisterChecksThePoint(t *testing.T) {
 		assert.ErrorContains(t, err, "Options.Callouts[1].Point")
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
 	}
+
+	registerEvents := func(names ...core.HookPoint) error {
+		target := webhooks.EventTarget{URL: "https://crm.example.com", Secret: secret(1), Points: names}
+		p := webhooks.New(webhooks.Options{Events: map[string]webhooks.EventTarget{"crm": target}})
+		require.NoError(t, p.Declare(declaring(points)))
+		return p.Register(&registry{handlers: map[core.HookPoint]core.BeforeHookFunc{}})
+	}
+	assert.NoError(t, registerEvents(hooks.HookUserCreated, hooks.HookSignUpAfter, hooks.HookSignInFailed))
+	for point, want := range map[core.HookPoint]string{
+		"auth.signup.after":           "no hook point has this name",
+		"auth.magicLink.afterRequest": "the plugin magiclink declares it",
+		hooks.HookSignUpBefore:        "a before point: an event is about something that has happened",
+		hooks.HookUserBeforeUpdate:    "a before point: an event is about something that has happened",
+		hooks.HookUserAfterCreate:     "which fires before the change has committed: use data.user.created",
+	} {
+		err := registerEvents(hooks.HookUserCreated, point)
+		assert.ErrorContains(t, err, want)
+		assert.ErrorContains(t, err, fmt.Sprintf(`Options.Events["crm"].Points[1] is %q`, point))
+		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	}
+
+	target := webhooks.EventTarget{URL: "https://crm.example.com", Secret: secret(1), Points: []core.HookPoint{hooks.HookSignUpAfter}}
+	events := webhooks.New(webhooks.Options{Events: map[string]webhooks.EventTarget{"crm": target}})
+	require.NoError(t, events.Declare(declaring(points)))
+	noEvents := errors.New("the registry refuses")
+	assert.ErrorIs(t, events.Register(&registry{err: noEvents}), noEvents)
 
 	p := webhooks.New(webhooks.Options{Callouts: []webhooks.Callout{valid()}})
 	require.NoError(t, p.Declare(declaring(points)))

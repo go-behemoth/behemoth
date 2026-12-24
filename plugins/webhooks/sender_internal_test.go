@@ -77,6 +77,9 @@ func (db *memoryOutbox) FindMany(ctx context.Context, _ behemoth.Model, expr cla
 			}
 		}
 		slices.SortFunc(rows, func(a, b outboxRow) int {
+			if o.OrderBy.Field == colCreatedAt {
+				return cmp.Or(a.CreatedAt.Compare(b.CreatedAt), cmp.Compare(a.ID, b.ID))
+			}
 			return cmp.Or(a.NextAttemptAt.Compare(*b.NextAttemptAt), cmp.Compare(a.ID, b.ID))
 		})
 		for _, row := range rows[:min(len(rows), o.Limit)] {
@@ -113,9 +116,10 @@ func (db *memoryOutbox) Delete(ctx context.Context, m behemoth.Model) error {
 	})
 }
 
-func (db *memoryOutbox) DeleteMany(ctx context.Context, _ behemoth.Model, expr clause.Expression) error {
-	return db.statement(ctx, "clean up", func() error {
-		maps.DeleteFunc(db.rows, func(_ string, row outboxRow) bool { return matching(row, expr) })
+func (db *memoryOutbox) Create(ctx context.Context, m behemoth.Model) error {
+	return db.statement(ctx, "create", func() error {
+		row := *m.(*outboxRow)
+		db.rows[row.ID] = row
 		return nil
 	})
 }
@@ -234,7 +238,7 @@ func newSending(t *testing.T, answer func(ctx context.Context, host string, n in
 	t.Helper()
 	opts := Options{Events: map[string]EventTarget{}}
 	for _, name := range names {
-		opts.Events[name] = EventTarget{URL: "https://" + name + "/hook", Secret: secret}
+		opts.Events[name] = EventTarget{URL: "https://" + name + "/hook", Secret: secret, Points: []core.HookPoint{"data.user.created"}}
 	}
 	s := &sending{Plugin: New(opts), db: &memoryOutbox{rows: map[string]outboxRow{}}, to: &targets{start: time.Now(), answer: answer}, done: make(chan struct{})}
 	tel, rec := telemetrytest.New()
@@ -269,6 +273,35 @@ func (s *sending) results(target string) [3]int64 {
 		n[i] = s.rec.Metrics.Count("behemoth.webhook.deliveries", behemoth.M{"target": target, "result": result})
 	}
 	return n
+}
+
+// Init reads the outbox when there is a target. It says to migrate when the
+// table doesn't exist, and passes on any other failure.
+func TestInitReadsTheOutbox(t *testing.T) {
+	initialize := func(targets map[string]EventTarget, failure error) (reads int, err error) {
+		db := &memoryOutbox{fail: func(context.Context, string) error {
+			reads++
+			return failure
+		}}
+		err = New(Options{Events: targets}).Init(&core.AuthContext{Store: store.New(db)})
+		return reads, err
+	}
+	targets := map[string]EventTarget{"crm": {URL: "https://crm", Secret: secretSource(fixedSecret), Points: []core.HookPoint{"data.user.created"}}}
+	undefined, broken := errs.NewUndefinedTable("test", OutboxTable, errors.New("no such table")), errors.New("connection refused")
+
+	reads, err := initialize(targets, nil)
+	assert.NoError(t, err)
+	assert.Equal(t, 1, reads)
+	_, err = initialize(targets, undefined)
+	assert.ErrorContains(t, err, "the table webhook_outbox doesn't exist: generate and apply the migration")
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	assert.ErrorIs(t, err, undefined)
+	_, err = initialize(targets, broken)
+	assert.ErrorIs(t, err, broken)
+	assert.False(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	reads, err = initialize(nil, undefined)
+	assert.NoError(t, err, "callouts don't use the table")
+	assert.Zero(t, reads)
 }
 
 // A due event is posted as it was stored, signed at that moment, and its row

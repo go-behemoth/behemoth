@@ -13,12 +13,17 @@
 // application adds its own keys with Options.RedactKeys.
 //
 // An event is a request about something that has happened, so no operation
-// waits for its answer. Plugin.RunBackground sends the events in OutboxTable,
-// each with up to 10 attempts over about three days.
+// waits for its answer. When an after or a failed point fires, the plugin
+// stores an event in OutboxTable for each target that names the point.
+// Plugin.RunBackground sends the stored events, each with up to 10 attempts
+// over about three days.
 //
-// Experimental: the options and the request bodies can still change. Not
-// built: what writes the events, which are the after and failed points. Until
-// then a target in Options.Events gets nothing.
+// The event of a created, updated, or deleted user is stored in the
+// transaction of that change, so there is one exactly when the change has
+// committed. The event of any other point is stored after the operation, and a
+// crash in between loses it.
+//
+// Experimental: the options and the request bodies can still change.
 package webhooks
 
 import (
@@ -32,9 +37,11 @@ import (
 	"time"
 
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/outbound"
+	"github.com/go-behemoth/behemoth/schema"
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/webhook"
@@ -89,9 +96,6 @@ type Options struct {
 	// new name doesn't get the events that wait for the old one. A name has up
 	// to 64 lowercase letters, digits, hyphens, and underscores, and starts
 	// with a letter or a digit.
-	//
-	// Not built: the list of points that a target gets. A target gets nothing
-	// until then.
 	Events map[string]EventTarget `config:"events"`
 
 	// RedactKeys adds keys to the ones whose values are left out of a
@@ -142,6 +146,13 @@ type EventTarget struct {
 	// request, so an event that waited is signed with the versions there are
 	// by then. Required.
 	Secret crypto.SecretSource `config:"secret"`
+
+	// Points are the after and failed points whose events the target gets,
+	// such as "data.user.created" and "auth.signIn.failed". For a user that is
+	// created, updated, or deleted, name the point that fires once the change
+	// has committed, and not one inside its transaction, such as
+	// "data.user.afterCreate". Required.
+	Points []core.HookPoint `config:"points"`
 }
 
 // withDefaults returns o with each zero option of a callout replaced by its
@@ -205,8 +216,40 @@ func (o Options) Validate() error {
 		if problem := receiverProblem(o.Events[name].URL, o.Events[name].Secret); problem != "" {
 			return fail("Options.Events[%q].%s", name, problem)
 		}
+		if problem := pointsProblem(o.Events[name].Points); problem != "" {
+			return fail("Options.Events[%q].%s", name, problem)
+		}
 	}
 	return nil
+}
+
+// committedPoints maps each after point inside the transaction of a user write
+// to the point that fires once that transaction has committed.
+var committedPoints = map[core.HookPoint]core.HookPoint{
+	hooks.HookUserAfterCreate: hooks.HookUserCreated,
+	hooks.HookUserAfterUpdate: hooks.HookUserUpdated,
+	hooks.HookUserAfterDelete: hooks.HookUserDeleted,
+}
+
+// pointsProblem returns what is wrong with the points of an event target,
+// starting with the option's name, or "". Register checks what needs the
+// catalog.
+func pointsProblem(points []core.HookPoint) string {
+	if len(points) == 0 {
+		return "Points is empty: name the points whose events the target gets, such as data.user.created"
+	}
+	for i, point := range points {
+		if point == "" {
+			return fmt.Sprintf("Points[%d] is empty", i)
+		}
+		if committed, ok := committedPoints[point]; ok {
+			return fmt.Sprintf("Points[%d] is %q, %s", i, point, useCommitted(committed))
+		}
+		if slices.Contains(points[:i], point) {
+			return fmt.Sprintf("Points[%d] is %q, which is in the list already: the target would get each event twice", i, point)
+		}
+	}
+	return ""
 }
 
 // targetName is the form of a name in Options.Events. It fits the target
@@ -237,9 +280,10 @@ type Plugin struct {
 	catalog core.HookCatalog      // set by Declare
 	points  []pointCallouts       // set by New, and completed by Init
 	senders []*sender             // one for each event target; set and completed like points
-	tel     *telemetry.Telemetry  // set by Init, like log and store
+	tel     *telemetry.Telemetry  // set by Init, like the fields below
 	log     telemetry.Logger
 	store   *store.Store
+	public  schema.PublicView // what an event says about a user
 }
 
 // pointCallouts are the callouts on one point, in the order of the options.
@@ -292,19 +336,33 @@ func (p *Plugin) Version() string { return pluginVersion }
 // them would need a migration for each change of the options.
 //
 // Declare also keeps the catalog of hook points, which Register looks the
-// callouts' points up in once every plugin has declared its own.
+// points of the options up in once every plugin has declared its own.
 func (p *Plugin) Declare(ic *core.PluginInitContext) error {
 	p.catalog = ic.Hooks
 	return ic.Schemas.Declare(&outboxRow{}, outboxTable())
 }
 
 // Register implements [core.Plugin]. It attaches a handler to each point with
-// a callout, and fails for a point that is not declared or not a before point.
-// The handlers have a low priority, so that a handler in the process that
-// refuses the operation saves the call.
+// a callout or an event. The handlers of callouts have a low priority, so that
+// a handler in the process that refuses the operation saves the call. Register
+// fails for a point that is not declared, for a callout on a point that is not
+// a before point, and for an event on one that is.
 func (p *Plugin) Register(reg core.HookRegistry) error {
+	for _, s := range p.senders {
+		for i, point := range s.opts.Points {
+			if err := p.checkPoint(fmt.Sprintf("Options.Events[%q].Points[%d]", s.name, i), point, false); err != nil {
+				return err
+			}
+		}
+	}
+	for _, e := range p.eventPoints() {
+		def, _ := p.catalog.Lookup(e.point)
+		if err := e.register(reg, def.Phase); err != nil {
+			return err
+		}
+	}
 	for _, at := range p.points {
-		if err := p.checkPoint(at); err != nil {
+		if err := p.checkPoint(fmt.Sprintf("Options.Callouts[%d].Point", at.callouts[0].index), at.point, true); err != nil {
 			return err
 		}
 		if err := reg.OnBefore(at.point, handler(at.callouts), &core.HookOptions{Priority: core.PriorityLow}); err != nil {
@@ -314,24 +372,33 @@ func (p *Plugin) Register(reg core.HookRegistry) error {
 	return nil
 }
 
-// checkPoint returns a configuration error when no callout can be on the
-// point of at.
-func (p *Plugin) checkPoint(at pointCallouts) error {
+// checkPoint returns a configuration error when point can't have what option
+// asks for: a callout, which needs a before point, or an event, which needs an
+// after or a failed one. option is the name of the option that holds point.
+func (p *Plugin) checkPoint(option string, point core.HookPoint, callout bool) error {
 	fail := func(problem string) error {
-		return errs.NewConfigurationError("webhooks.Register",
-			fmt.Sprintf("Options.Callouts[%d].Point is %q, %s", at.callouts[0].index, at.point, problem), nil)
+		return errs.NewConfigurationError("webhooks.Register", fmt.Sprintf("%s is %q, %s", option, point, problem), nil)
 	}
-	def, ok := p.catalog.Lookup(at.point)
+	def, ok := p.catalog.Lookup(point)
 	switch {
 	case !ok:
-		if plugin := declaredBy(at.point); plugin != "" {
+		if plugin := declaredBy(point); plugin != "" {
 			return fail(fmt.Sprintf("which is not declared: the plugin %s declares it, once it is in use and has the options that the point's flow needs", plugin))
 		}
 		return fail("which is not declared: no hook point has this name")
-	case def.Phase != core.BeforeHookPhase:
+	case callout && def.Phase != core.BeforeHookPhase:
 		return fail(fmt.Sprintf("a point of the phase %q: a callout is on a before point", def.Phase))
+	case !callout && def.Phase == core.BeforeHookPhase:
+		return fail("a before point: an event is about something that has happened, so it is on an after or a failed point")
+	case !callout && committedPoints[point] != "":
+		// Validate says so too, but Init calls it, and Register comes first.
+		return fail(useCommitted(committedPoints[point]))
 	}
 	return nil
+}
+
+func useCommitted(point core.HookPoint) string {
+	return fmt.Sprintf("which fires before the change has committed: use %s", point)
 }
 
 // pointOwners maps the start of a point's name to the Behemoth plugin that
@@ -363,13 +430,17 @@ func declaredBy(point core.HookPoint) string {
 // [Options.Validate], and loads the secret of each callout and event target
 // once, so that a missing or mistyped one fails the start. It calls no
 // receiver: one that is down fails its callouts, and not the start.
+//
+// With an event target it also reads [OutboxTable], and fails when the table
+// doesn't exist. A created user is stored together with its events, so without
+// the table every sign-up would fail.
 func (p *Plugin) Init(ac *core.AuthContext) error {
 	if err := p.opts.Validate(); err != nil {
 		return err
 	}
 	p.tel = telemetry.OrDefault(ac.Telemetry)
 	p.log = telemetry.Named(p.tel.Logger, PluginName)
-	p.store = ac.Store
+	p.store, p.public = ac.Store, ac.Public
 	httpClient := client(ac)
 	for _, at := range p.points {
 		for _, c := range at.callouts {
@@ -386,6 +457,26 @@ func (p *Plugin) Init(ac *core.AuthContext) error {
 			return err
 		}
 		s.poster = poster
+	}
+	if len(p.senders) > 0 {
+		return p.checkOutbox()
+	}
+	return nil
+}
+
+// checkOutbox returns an error when the outbox can't be read. When its table
+// doesn't exist, the error is a configuration error that says to migrate.
+func (p *Plugin) checkOutbox() error {
+	const op = "webhooks.Init"
+	ctx, cancel := statement(context.Background())
+	defer cancel()
+	_, err := (&outboxRow{}).Due(ctx, p.store.DB(), p.store.Now(), 1)
+	if errs.IsUndefinedTable(err) {
+		return errs.NewConfigurationError(op, fmt.Sprintf("Options.Events is set and the table %s doesn't exist: "+
+			"generate and apply the migration that creates it", OutboxTable), err)
+	}
+	if err != nil {
+		return fmt.Errorf("%s: read the table %s: %w", op, OutboxTable, err)
 	}
 	return nil
 }
