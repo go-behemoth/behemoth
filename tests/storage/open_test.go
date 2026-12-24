@@ -163,8 +163,8 @@ func TestMySQLOpener(t *testing.T) {
 // with a special character between them, or "hunter2" where another part of
 // the DSN is missing. The test needs no server.
 func TestOpenersShowNoPieceOfThePassword(t *testing.T) {
-	// The PostgreSQL drivers take a missing host and port from here. Port 1
-	// refuses, and a server on this machine isn't asked.
+	// The PostgreSQL drivers take a missing host and port from these
+	// variables. Without them, they would try a server on this machine.
 	t.Setenv("PGHOST", "127.0.0.1")
 	t.Setenv("PGPORT", "1")
 

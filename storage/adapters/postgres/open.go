@@ -76,9 +76,9 @@ func open(ctx context.Context, sqlDriver string, in database.OpenInput) (*databa
 	}, nil
 }
 
-// openError returns the opener's error for err, the driver's error for dsn:
-// err itself, or a configuration error without its text when dsn isn't well
-// formed (see wellFormed).
+// openError returns the opener's error when the connection to dsn failed with
+// err. It returns err itself or, when dsn isn't well formed (see wellFormed),
+// a configuration error without the driver's text.
 func openError(dsn string, err error) error {
 	if wellFormed(dsn) {
 		return err

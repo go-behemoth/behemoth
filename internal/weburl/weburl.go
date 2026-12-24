@@ -1,6 +1,6 @@
-// Package weburl checks the URLs an application configures. The plugins use
-// it for the pages they send users to, and outbound and engine for their own
-// exception for a service on the same machine.
+// Package weburl checks the URLs an application configures. The plugins
+// check the pages they send users to with ParsePage. outbound and engine use
+// IsLoopback, for the URLs they check themselves.
 package weburl
 
 import (

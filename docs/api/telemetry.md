@@ -106,7 +106,7 @@ When `Boot` succeeds it writes one Info line, `behemoth booted`, with the plugin
 
 It also writes a warning at every start for each configuration that works but is probably not what you meant. One is `RouterConfig.ClientIPHeader` set without `TrustedProxies`, in which case the header is ignored. A setting that weakens a protection gets a warning too, such as `RouterConfig.Carrier.CookieInsecure`. A plugin logs the warning for its own setting, such as `AllowInsecureURL` in [`magiclink.Options`](magiclink.md).
 
-Without a logger, `Boot` writes its own warnings to standard error, one text line each. It drops the Info line and the warnings of plugins:
+Without a logger, `Boot` drops the Info line and the warnings of plugins. It writes its own warnings to standard error, one text line each:
 
 ```
 time=2026-12-11T10:00:00.000Z level=WARN msg="RateLimitConfig.Timeout is not set; a rate-limit count waits up to the default before the rule's failure mode applies, so set a timeout measured against the counter storage" component=boot default=500ms

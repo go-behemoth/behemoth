@@ -31,9 +31,9 @@ import (
 // (Parallelism), the least Argon2id allows. These floors apply to the
 // hasher's own params: a stored hash made with other params still verifies.
 //
-// Boot warns at each start while Memory is under what OWASP recommends at
-// least for Iterations passes: 46 MiB for 1, 19 MiB for 2, 12 MiB for 3, 9
-// MiB for 4, and 7 MiB for 5 or more. OWASP counts these as equally strong.
+// Boot warns at each start while Memory is under OWASP's minimum for the
+// number of Iterations: 46 MiB for 1, 19 MiB for 2, 12 MiB for 3, 9 MiB for
+// 4, and 7 MiB for 5 or more. OWASP counts these as equally strong.
 type Params struct {
 	// Memory is what one hash holds while it runs, in KiB. Its key in a
 	// configuration file names the unit, since a value meant as MiB would

@@ -182,7 +182,7 @@ plugins:
 `BuildPlugins` returns one error that holds every problem it finds in the file, one per line. Each problem is a configuration error (`errs.CategoryConfiguration`). A file can have these problems:
 
 - A key that the plugin doesn't have, or a value of the wrong kind. The error names the key, such as `magiclink.ttl`. For an unknown key, it lists the keys that the section takes.
-- An option that can't work, such as a `link_url` that isn't an absolute URL, or that is plain `http` on another host than `localhost`. The plugin's `Options.Validate` finds it, and names the option's Go field, such as `Options.LinkURL`. The options table on the plugin's page gives the field's key. `Boot` runs the same check on a plugin built with `New`.
+- An option that can't work, such as a `link_url` that isn't an absolute URL, or that is plain `http` on a host other than `localhost` and the loopback addresses. The plugin's `Options.Validate` finds it, and names the option's Go field, such as `Options.LinkURL`. The options table on the plugin's page gives the field's key. `Boot` runs the same check on a plugin built with `New`.
 - A section that no factory builds. The error lists the plugins that your program has factories for.
 - A plugin that needs a plugin the file has no section for, such as `username` without `emailpassword`.
 

@@ -49,7 +49,7 @@ The opener pings within the context `Open` gets, and returns the error. A databa
 
 ### No error shows the DSN or the password
 
-lib/pq quotes a URL it can't parse whole, password included: `parse "postgres://app:PASSWORD@db:x/app": invalid port`. `Open` removes the DSN and the password for every opener, a third party's included:
+lib/pq quotes the whole of a URL that it can't parse, password included: `parse "postgres://app:PASSWORD@db:x/app": invalid port`. `Open` removes the DSN and the password for every opener, a third party's included:
 
 - `passwordsIn` finds the password in a URL (as written and percent-decoded), in key-value pairs (`password=`, `pwd=`, quoted or not, also in a URL's query), and in MySQL's `user:PASSWORD@tcp(...)/db`.
 - `Redact` replaces the DSN and each password, the longest first, so that one password inside another doesn't leave a piece of the longer one.
@@ -59,7 +59,7 @@ L86 in `docs/ongoing.md` records that a password of one or two characters also r
 
 ### A malformed DSN gets an error of the opener's own
 
-**Context:** `Redact` removes a whole password that it finds in the DSN. It can't recognize a piece of one, and it finds no password in a DSN without its host. The drivers quote both. With the password `hun?ter2`, where `?` stands for a special character:
+**Context:** `Redact` removes a whole password that it finds in the DSN. It can't recognize a piece of one, and it finds no password in a DSN without its host. The drivers quote both. The password in these examples is `hun` and `ter2` with a special character between them, or `hunter2`:
 
 | DSN | Driver | Its error has |
 | --- | --- | --- |
@@ -68,7 +68,7 @@ L86 in `docs/ongoing.md` records that a password of one or two characters also r
 | a URL with a `"` or a `\` | lib/pq | the whole URL, escaped, which `Redact` doesn't match |
 | a URL without its host, `postgres://app:hunter2/app` | lib/pq | `invalid port ":hunter2" after host` |
 | a URL with an unescaped `@` in the password | pgx | `lookup ter2@db: no such host` |
-| `password=hun ter2`, with no quotes | both | `missing "=" after "ter2"` |
+| `password=hun ter2`, with no quotes | lib/pq and pgx | `missing "=" after "ter2"` |
 | `app:hunter2/app`, or `app:hun/ter2@tcp(db)` | MySQL | `default addr for network 'app:hunter2' unknown` |
 
 Seen on 2026-12-24 with lib/pq 1.12.3, pgx 5.13.0, and go-sql-driver/mysql 1.11.0.
@@ -81,7 +81,7 @@ Seen on 2026-12-24 with lib/pq 1.12.3, pgx 5.13.0, and go-sql-driver/mysql 1.11.
 
 **Decision:** The third. `wellFormed` in each module's `dsn.go` accepts the documented form and nothing else, and `openError` returns a configuration error with a fixed text for any other DSN. The check is in the opener, since each database has its own syntax: a MySQL password may hold any character unescaped.
 
-A connection that fails for another reason, such as a database that is down, also gets the fixed text when the DSN isn't well formed. The text says that the driver's error is left out. The next failure with a corrected DSN shows it.
+With a malformed DSN, a failure that has another cause, such as a database that is down, gets the fixed text too. The text says that the driver's error is left out. Once the DSN is corrected, a failure shows the driver's error again.
 
 `[Limit]` A DSN with two mistakes can be well formed. `postgres://app:X@Y/app` may be the password `X@Y` with the host forgotten, and it reads as the password `X` and the host `Y`, so the error names `Y`. The same goes for `app:X@Ytcp(db)/app` in MySQL's form.
 

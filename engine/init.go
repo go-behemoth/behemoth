@@ -860,9 +860,9 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order, background
 	if weakened := weakenedRateLimits(cfg.RateLimit); len(weakened) > 0 {
 		log.Warn(ctx, "rate limits are off or fail open; a request bound by a rule is not counted while the rule is off, and goes through when its count fails or times out", weakened)
 	}
-	// Valid, and weaker than the least OWASP recommends, such as settings
-	// copied from a test that keeps hashing fast. A stolen hash can't be
-	// guessed without the pepper, which comes from the master secret.
+	// The parameters are valid, but under OWASP's minimum, as when they were
+	// copied from a test that keeps hashing fast. Guessing a password from a
+	// stolen hash also takes the pepper, which comes from the master secret.
 	password := cfg.Crypto.Password.WithDefaults()
 	if least := leastHashMemory(password.Iterations); password.Memory < least {
 		log.Warn(ctx, "crypto.Config.Password is weaker than the least OWASP recommends for Argon2id; if the password hashes and the master secret leak, the passwords are faster to guess, so raise Memory to least_memory_kib",
@@ -903,13 +903,13 @@ func plainHTTPOrigins(trusted []string) []string {
 	return plain
 }
 
-// leastHashMemory returns the least memory, in KiB, that OWASP recommends for
-// an Argon2id password hash with this many iterations. Its Password Storage
-// Cheat Sheet lists five settings that it counts as equally strong, each
-// with less memory and one more pass than the one before. It lists none with
-// less than 7 MiB, so more passes don't make up for less memory than that.
-// All five have one lane. The number of lanes splits the memory and does not
-// change how much of it there is, so it plays no part here.
+// leastHashMemory returns OWASP's minimum memory, in KiB, for an Argon2id
+// password hash with this many iterations. The Password Storage Cheat Sheet
+// lists five settings that it counts as equally strong, each with less
+// memory and one more pass than the one before. It lists none with less than
+// 7 MiB, so more passes don't make up for less memory than that. All five
+// have one lane. More lanes split the same memory, so their number plays no
+// part here.
 //
 // https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html#argon2id,
 // read on 2026-12-24.
