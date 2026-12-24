@@ -12,8 +12,6 @@ import (
 
 // OutboxTable is the table that the plugin declares. It holds the events to
 // deliver, one row for each event and target. Plugin.RunBackground sends them.
-//
-// Not built: the events, which write the rows. The table is empty until then.
 const OutboxTable = "webhook_outbox"
 
 // Columns of OutboxTable.
@@ -140,21 +138,50 @@ func (r *outboxRow) Reschedule(ctx context.Context, db behemoth.Database, next *
 // guard: whoever holds the row by now, the receiver has the event. A row that
 // is gone already is not an error.
 func (r *outboxRow) Delivered(ctx context.Context, db behemoth.Database) error {
-	err := retryDeadlock(func() error { return db.Delete(ctx, r) })
+	return deleteRow(ctx, db, r)
+}
+
+// deleteBatch is how many rows DeleteOlder reads at a time.
+const deleteBatch = 500
+
+// DeleteOlder deletes every row created before cutoff, whichever target it is
+// for and whether or not it has attempts left.
+//
+// It deletes the rows one by one, by their keys. One statement for all of them
+// could make a user write fail on MySQL: such a DELETE locks every gap between
+// the rows that it passes, and then waits for a row that the write has added
+// and not committed. When the write adds a row in one of those gaps, the two
+// deadlock, and MySQL may end the write.
+func (r *outboxRow) DeleteOlder(ctx context.Context, db behemoth.Database, cutoff time.Time) error {
+	for {
+		var rows []behemoth.Model
+		err := retryDeadlock(func() (err error) {
+			rows, err = db.FindMany(ctx, &outboxRow{}, clause.Expression{Conditions: []clause.Condition{
+				{Field: colCreatedAt, Operator: clause.OpLessThan, Value: cutoff},
+			}}, &behemoth.QueryOptions{Limit: deleteBatch, OrderBy: behemoth.Order{Field: colCreatedAt, Direction: behemoth.Asc}})
+			return err
+		})
+		if err != nil {
+			return err
+		}
+		for _, row := range rows {
+			if err := deleteRow(ctx, db, row); err != nil {
+				return err
+			}
+		}
+		if len(rows) < deleteBatch {
+			return nil
+		}
+	}
+}
+
+// deleteRow deletes row. It is not an error when the row is gone already.
+func deleteRow(ctx context.Context, db behemoth.Database, row behemoth.Model) error {
+	err := retryDeadlock(func() error { return db.Delete(ctx, row) })
 	if errs.IsNotFound(err) {
 		return nil
 	}
 	return err
-}
-
-// DeleteOlder deletes every row created before cutoff, whichever target it is
-// for and whether or not it has attempts left.
-func (r *outboxRow) DeleteOlder(ctx context.Context, db behemoth.Database, cutoff time.Time) error {
-	return retryDeadlock(func() error {
-		return db.DeleteMany(ctx, &outboxRow{}, clause.Expression{Conditions: []clause.Condition{
-			{Field: colCreatedAt, Operator: clause.OpLessThan, Value: cutoff},
-		}})
-	})
 }
 
 // update writes changes to the row of r, while its number of attempts is

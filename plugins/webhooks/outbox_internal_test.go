@@ -82,14 +82,18 @@ func TestDeclareAddsTheOutbox(t *testing.T) {
 }
 
 // brokenDB is a database whose statements fail with err, the first failing
-// times.
+// times. works names a statement that doesn't, and isn't counted.
 type brokenDB struct {
 	behemoth.Database
+	works          string
 	err            error
 	failing, calls int
 }
 
-func (db *brokenDB) fail() error {
+func (db *brokenDB) fail(statement string) error {
+	if statement == db.works {
+		return nil
+	}
 	if db.calls++; db.calls <= db.failing {
 		return db.err
 	}
@@ -97,21 +101,17 @@ func (db *brokenDB) fail() error {
 }
 
 func (db *brokenDB) FindMany(context.Context, behemoth.Model, clause.Expression, *behemoth.QueryOptions) ([]behemoth.Model, error) {
-	if err := db.fail(); err != nil {
+	if err := db.fail("find"); err != nil {
 		return nil, err
 	}
 	return []behemoth.Model{&outboxRow{}}, nil
 }
 
 func (db *brokenDB) UpdateOne(context.Context, behemoth.Model, clause.Expression, behemoth.M) error {
-	return db.fail()
+	return db.fail("update")
 }
 
-func (db *brokenDB) Delete(context.Context, behemoth.Model) error { return db.fail() }
-
-func (db *brokenDB) DeleteMany(context.Context, behemoth.Model, clause.Expression) error {
-	return db.fail()
-}
+func (db *brokenDB) Delete(context.Context, behemoth.Model) error { return db.fail("delete") }
 
 // A statement that lost a deadlock runs again, and any other failure is
 // returned at once. A row that couldn't be written stays as it was read. The
@@ -134,7 +134,13 @@ func TestOutboxStatementsThatFail(t *testing.T) {
 			err := r.Delivered(t.Context(), db)
 			return err == nil, err
 		},
-		"DeleteOlder": func(r *outboxRow, db behemoth.Database) (bool, error) {
+		"DeleteOlder, the read": func(r *outboxRow, db behemoth.Database) (bool, error) {
+			db.(*brokenDB).works = "delete"
+			err := r.DeleteOlder(t.Context(), db, at)
+			return err == nil, err
+		},
+		"DeleteOlder, the delete": func(r *outboxRow, db behemoth.Database) (bool, error) {
+			db.(*brokenDB).works = "find"
 			err := r.DeleteOlder(t.Context(), db, at)
 			return err == nil, err
 		},
@@ -160,4 +166,25 @@ func TestOutboxStatementsThatFail(t *testing.T) {
 			}
 		}
 	}
+}
+
+// The clean-up goes on until no old row is left, however many there are.
+func TestDeleteOlderReadsInBatches(t *testing.T) {
+	db, reads := &memoryOutbox{rows: map[string]outboxRow{}}, 0
+	db.fail = func(_ context.Context, statement string) error {
+		if statement == "find" {
+			reads++
+		}
+		return nil
+	}
+	cutoff := time.Now().Add(-time.Hour)
+	for range 2*deleteBatch + 1 {
+		db.add("crm", 0, func(r *outboxRow) { r.CreatedAt = cutoff.Add(-time.Second) })
+	}
+	young := db.add("crm", 0)
+	require.NoError(t, (&outboxRow{}).DeleteOlder(t.Context(), db, cutoff))
+	assert.Equal(t, 1, db.len())
+	_, ok := db.row(young)
+	assert.True(t, ok)
+	assert.Equal(t, 3, reads)
 }

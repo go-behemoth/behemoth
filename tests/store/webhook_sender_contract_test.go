@@ -14,6 +14,7 @@ import (
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/core/hooks"
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/store"
@@ -65,7 +66,8 @@ func webhookSendersContract(t *testing.T, db behemoth.Database) {
 
 	opts := webhooks.Options{Events: map[string]webhooks.EventTarget{}}
 	for name, path := range map[string]string{"crm-sent": "/crm", "billing-sent": "/billing"} {
-		opts.Events[name] = webhooks.EventTarget{URL: target.URL + path, Secret: crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1}}
+		opts.Events[name] = webhooks.EventTarget{URL: target.URL + path, Points: []core.HookPoint{hooks.HookUserCreated},
+			Secret: crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1}}
 	}
 	tel, rec := telemetrytest.New()
 	var running sync.WaitGroup

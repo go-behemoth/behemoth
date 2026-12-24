@@ -210,13 +210,14 @@ func (c *callout) merge(point core.HookPoint, payload, changes behemoth.M, parti
 	return next, nil
 }
 
-// envelope is the body of every request. A receiver's code depends on the
-// keys of envelope, calloutData and callerData: add to them, and never rename
-// or remove one. See ADR-0017 and ADR-0021.
+// envelope is the body of every request. Data is a calloutData, or an event's
+// data (resultData, failureData). A receiver's code depends on the keys of
+// envelope, calloutData and callerData: add to them, and never rename or
+// remove one. See ADR-0017 and ADR-0021.
 type envelope struct {
-	Type      string      `json:"type"`
-	Timestamp time.Time   `json:"timestamp"`
-	Data      calloutData `json:"data"`
+	Type      string    `json:"type"`
+	Timestamp time.Time `json:"timestamp"`
+	Data      any       `json:"data"`
 }
 
 type calloutData struct {

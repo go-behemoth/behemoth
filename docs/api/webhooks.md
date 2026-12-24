@@ -4,7 +4,10 @@ The `webhooks` plugin sends hook points to your own services over HTTP, so you c
 
 Experimental: the options and the request bodies can still change.
 
-A **callout** is a handler on a before point. Behemoth posts the point's payload to your URL and waits for the answer. Your service, the **receiver**, lets the operation go on, changes its payload, or rejects it.
+The plugin sends two kinds of request to a service of yours, the **receiver**:
+
+- A **callout** is a handler on a before point. Behemoth posts the point's payload and waits for the answer. The receiver lets the operation go on, changes its payload, or rejects it.
+- An **event** says that something has happened: an after or a failed point fired. No operation waits for it. Behemoth stores the event and sends it again until the receiver has it, for about three days.
 
 [Hooks](hooks.md) explains the points, and what each one carries.
 
@@ -35,14 +38,42 @@ webhooks.New(webhooks.Options{
 })
 ```
 
-The plugin adds one table, `webhook_outbox`. Generate and apply a migration after you add the plugin. On MongoDB, run `EnsureIndexes`. The table holds events, which are the after and failed points sent to a service of yours. Events aren't built yet: nothing writes a row, and a target in the `events` option gets nothing. Callouts don't use the table.
+## Send events
+
+Name each service that gets events, and the points it wants:
+
+```yaml
+plugins:
+  webhooks:
+    events:
+      crm:
+        url: https://crm.example.com/behemoth
+        secret: { file: /run/secrets/crm }
+        points: [data.user.created, data.user.deleted, auth.signIn.failed]
+```
+
+In code:
+
+```go
+webhooks.New(webhooks.Options{
+	Events: map[string]webhooks.EventTarget{"crm": {
+		URL:    "https://crm.example.com/behemoth",
+		Secret: secretsource.File{Path: "/run/secrets/crm"},
+		Points: []core.HookPoint{hooks.HookUserCreated, hooks.HookUserDeleted, hooks.HookSignInFailed},
+	}},
+})
+```
+
+The events wait in the table `webhook_outbox`. Generate and apply a migration after you add the plugin. On MongoDB, run `EnsureIndexes`. Callouts don't use the table.
+
+## Options
 
 `behemoth secret generate -webhook` prints a secret to sign with. The receiver holds the same secret. Don't use the master secret for it.
 
 | Option | File key | Default | Meaning |
 | --- | --- | --- | --- |
 | `Callouts` | `callouts` | none | the callouts, in the order they run |
-| `Events` | `events` | none | the targets of events, by name, each with a `url` and a `secret`. Nothing is sent to them yet |
+| `Events` | `events` | none | the targets of events, by name, each with a `URL`, a `Secret`, and its `Points` |
 | `RedactKeys` | `redact_keys` | none | more keys whose values are [left out of a request](#what-is-left-out) |
 
 Each callout has these options:
@@ -55,11 +86,26 @@ Each callout has these options:
 | `Timeout` | `timeout` | `5s` | how long the callout may take, with all its attempts |
 | `OnFailure` | `on_failure` | `refuse` | [what happens when the callout fails](#when-a-callout-fails): `refuse` or `continue` |
 
-`Boot` fails when a point isn't declared or isn't a before point, and when a secret can't be loaded. It doesn't call the receiver.
+Each target of events has a name of up to 64 lowercase letters, digits, hyphens, and underscores. Events that wait are stored under the name, so a target that you rename doesn't get the ones stored before. A target has these options:
+
+| Option | File key | Default | Meaning |
+| --- | --- | --- | --- |
+| `URL` | `url` | required | where to post, under the same rules as a callout's |
+| `Secret` | `secret` | required | the source of the signing secret, as for a callout |
+| `Points` | `points` | required | the after and failed points whose events the target gets |
+
+`Boot` doesn't call a receiver. It fails in these cases:
+
+- A point isn't declared.
+- A callout isn't on a before point, or an event is on one.
+- A secret can't be loaded.
+- There is a target for events, and the table `webhook_outbox` doesn't exist.
 
 A callout can't be on a point that starts with `data.`. Those points run inside a database transaction, which would stay open while Behemoth waits. Use the before point of the flow, such as `auth.signUp.before`.
 
-## The request
+For events of users, use `data.user.created`, `data.user.updated`, and `data.user.deleted`. An event can't be on `data.user.afterCreate`, `data.user.afterUpdate`, or `data.user.afterDelete`, which fire before the change has committed.
+
+## The request of a callout
 
 Behemoth sends a `POST` with a JSON body:
 
@@ -88,7 +134,7 @@ Behemoth leaves credentials out of a request, and recognizes them by their keys.
 
 A credential under another name, such as `pin`, does reach the receiver. Add such names to `RedactKeys`. A CAPTCHA answer sent as `captcha_token` is left out too. If the receiver checks it, send it under another name, such as `captcha`.
 
-## The answer
+## The answer to a callout
 
 Answer with status `200` and one of these bodies.
 
@@ -140,3 +186,56 @@ With `refuse`, a receiver that is down stops the operation for everyone. On `aut
 After a connection error, a `429`, or a `503`, Behemoth sends the request again, up to three times in all and within the timeout. Every attempt has the same `webhook-id`, so a receiver that isn't safe to repeat can recognize one it has handled.
 
 Behemoth logs each failed callout as a warning, with the point, the URL without its query, and the number of attempts. The metric `behemoth.webhook.callouts` counts callouts by `point` and `result`: `continue`, `reject`, or `error`.
+
+## The request of an event
+
+Behemoth sends a `POST` with a JSON body, signed like a callout:
+
+```json
+{
+  "type": "data.user.updated",
+  "timestamp": "2026-12-24T10:15:00.123456Z",
+  "data": {
+    "user": { "id": "5b0c...", "email": "ada@example.com", "firstname": "Ada" },
+    "changed": ["firstname"]
+  }
+}
+```
+
+The example shows a few of the user's columns. `type` is the hook point, and `timestamp` is when it fired. The keys of `data` depend on what the point is about:
+
+| The point is about | Keys of `data` |
+| --- | --- |
+| a user, such as `data.user.created`, `auth.signUp.after`, and `auth.passwordReset.after` | `user`: the public columns of the user. `data.user.updated` adds `changed`, the names of the changed columns |
+| a session, such as `auth.session.afterRevoke` | `session`: its `id`, `user_id`, `state`, `expires_at`, and `revoked_reason` |
+| a token, such as `token.afterIssue` | `token`: its `id`, `kind`, `subject`, and `expires_at`, never the token itself |
+| a sign-in, such as `auth.signIn.after` | `user`, `session`, and `method`, the name of the plugin that signed the user in |
+| a failure, such as `auth.signIn.failed` | `code`, `cause_code`, `subject`, and `metadata` |
+| anything else, such as `auth.signOut.after` | `subject`: the `type` and `id` of what the operation was about, usually `users` and the user's ID. It is `null` when nothing is known |
+
+`changed` also names private columns, such as one that your application added. Their values are never sent.
+
+`auth.signIn.after` also fires when the user still has to give a second factor. The session's `state` is then `pending`, and not `active`. `auth.twoFactor.afterVerify` fires once the user has given it.
+
+For a failure, `code` says why the operation failed, and `cause_code` is the code of the error behind it, such as the one a callout rejected with. `metadata` says what was tried when there is no user to name, such as the email address or the phone number of a sign-in.
+
+An event holds no credential. Behemoth leaves a credential out of `metadata` [by its key](#what-is-left-out), as it does for a callout. An event doesn't have the caller's address or user agent either, because it is stored.
+
+## How events are delivered
+
+Answer with any `2xx` status once you have the event. The body of the answer doesn't matter. Answer within 15 seconds: store the event first, and work on it later.
+
+After any other answer, or none, Behemoth sends the event again. It makes up to 10 attempts over about three days, and the time between them grows from 5 seconds to a day. After the last one it logs an error, and the target doesn't get the event. A target that is down doesn't delay the others.
+
+A receiver can get the same event twice, for example when its answer is lost. Both requests have the same `webhook-id`. Keep the IDs of the events you have handled for a week, and skip an event whose ID you know.
+
+Events can arrive out of order, because one that is sent again comes after newer ones. Compare the `timestamp` in the body before you overwrite newer data. The header `webhook-timestamp` has the time of the attempt instead.
+
+A crash of Behemoth can lose some events:
+
+- The event of a created, updated, or deleted user is stored in the same transaction as the change, so it isn't lost.
+- Any other event is stored after its operation. A crash between the two loses it. It is also lost when the database fails at that moment, which Behemoth logs as an error.
+
+Stored events are deleted after 7 days, whether or not they were delivered.
+
+Every replica sends events, and each event is sent by one of them. The metric `behemoth.webhook.deliveries` counts the attempts by `target` and `result`: `delivered`, `retry`, or `failed`.

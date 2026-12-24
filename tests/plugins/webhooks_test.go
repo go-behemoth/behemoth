@@ -88,6 +88,11 @@ func (r *hookReceiver) on(point core.HookPoint) webhooks.Callout {
 	return webhooks.Callout{Point: point, URL: r.URL, Secret: hookSource()}
 }
 
+// eventTarget returns a target at url for events of points.
+func eventTarget(url string, points ...core.HookPoint) webhooks.EventTarget {
+	return webhooks.EventTarget{URL: url, Secret: hookSource(), Points: points}
+}
+
 // webhooksApp is a twoFactorApp with the webhooks plugin and its routes.
 type webhooksApp struct {
 	*twoFactorApp
@@ -102,8 +107,9 @@ func bootWebhooks(t *testing.T, callouts ...webhooks.Callout) (*webhooksApp, err
 }
 
 // bootWebhooksWith is bootWebhooks with opts. It calls before, when given,
-// once the tables exist and before Boot.
-func bootWebhooksWith(t *testing.T, opts webhooks.Options, before func(behemoth.Database)) (*webhooksApp, error) {
+// once the tables exist and before Boot, with the database that Boot gets and
+// the one under it.
+func bootWebhooksWith(t *testing.T, opts webhooks.Options, before func(behemoth.Database, *sql.DB)) (*webhooksApp, error) {
 	t.Helper()
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "webhooks.db")+"?_foreign_keys=on&_busy_timeout=10000&_txlock=immediate")
 	require.NoError(t, err)
@@ -119,7 +125,7 @@ func bootWebhooksWith(t *testing.T, opts webhooks.Options, before func(behemoth.
 	app.rec = rec
 	adapter := sqliteAdapter.NewSQLiteAdapter(db, prepared.Resolver)
 	if before != nil {
-		before(adapter)
+		before(adapter, db)
 	}
 	inst, err := testutils.Boot(t, context.Background(), prepared, adapter, engine.BootConfig{
 		Crypto:    crypto.Config{Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("5d", 32)}, Current: 1}},
@@ -304,8 +310,8 @@ func TestWebhooksSendEventsUntilClose(t *testing.T) {
 	}
 	var cut behemoth.Model
 	app, err := bootWebhooksWith(t, webhooks.Options{Events: map[string]webhooks.EventTarget{
-		"crm": {URL: r.URL, Secret: hookSource()}, "hangs": {URL: hangs.URL, Secret: hookSource()},
-	}}, func(db behemoth.Database) {
+		"crm": eventTarget(r.URL, hooks.HookUserDeleted), "hangs": eventTarget(hangs.URL, hooks.HookUserDeleted),
+	}}, func(db behemoth.Database, _ *sql.DB) {
 		require.NoError(t, db.Create(context.Background(), rowOf("crm", `{"n":1}`)))
 		cut = rowOf("hangs", `{"n":2}`)
 		require.NoError(t, db.Create(context.Background(), cut))
@@ -336,16 +342,36 @@ func TestWebhooksSendEventsUntilClose(t *testing.T) {
 // Boot refuses an event target that can't work, and names it.
 func TestWebhooksBootChecksTheTargets(t *testing.T) {
 	r := newHookReceiver(t, "")
+	good := eventTarget(r.URL, hooks.HookUserCreated, hooks.HookSignInAfter, hooks.HookSignInFailed)
+	noSecret := good
+	noSecret.Secret = crypto.StaticSecretSource{Current: 1}
 	for want, broken := range map[string]webhooks.EventTarget{
-		`Options.Events["crm"].Secret: `: {URL: r.URL, Secret: crypto.StaticSecretSource{Current: 1}},
-		`Options.Events["crm"].URL`:      {URL: "http://crm.example.com", Secret: hookSource()},
+		`Options.Events["crm"].Secret: `:                      noSecret,
+		`Options.Events["crm"].URL`:                           eventTarget("http://crm.example.com", hooks.HookUserCreated),
+		"use data.user.created":                               eventTarget(r.URL, hooks.HookUserAfterCreate),
+		`"auth.signIn.before", a before point`:                eventTarget(r.URL, hooks.HookSignInBefore),
+		"the plugin magiclink declares it":                    eventTarget(r.URL, "auth.magicLink.afterRequest"),
+		`"auth.signedIn.after", which is not declared: no ho`: eventTarget(r.URL, "auth.signedIn.after"),
 	} {
-		_, err := bootWebhooksWith(t, webhooks.Options{Events: map[string]webhooks.EventTarget{
-			"billing": {URL: r.URL, Secret: hookSource()}, "crm": broken,
-		}}, nil)
+		_, err := bootWebhooksWith(t, webhooks.Options{Events: map[string]webhooks.EventTarget{"billing": good, "crm": broken}}, nil)
 		assert.ErrorContains(t, err, want)
 		assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
 	}
+}
+
+// Without the outbox, Boot fails when there is an event target: every sign-up
+// would fail later. Callouts don't need the table.
+func TestWebhooksBootNeedsTheOutboxForEvents(t *testing.T) {
+	r := newHookReceiver(t, `{"action":"continue"}`)
+	drop := func(_ behemoth.Database, db *sql.DB) {
+		_, err := db.Exec("DROP TABLE " + webhooks.OutboxTable)
+		require.NoError(t, err)
+	}
+	_, err := bootWebhooksWith(t, webhooks.Options{Events: map[string]webhooks.EventTarget{"crm": eventTarget(r.URL, hooks.HookUserCreated)}}, drop)
+	assert.ErrorContains(t, err, "the table webhook_outbox doesn't exist: generate and apply the migration that creates it")
+	assert.True(t, errs.IsCategory(err, errs.CategoryConfiguration))
+	_, err = bootWebhooksWith(t, webhooks.Options{Callouts: []webhooks.Callout{r.on(hooks.HookSignUpBefore)}}, drop)
+	assert.NoError(t, err)
 }
 
 // declaredPoints is a core.HookCatalog that keeps what is declared.
