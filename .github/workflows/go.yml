@@ -17,9 +17,10 @@
 #                     suites run on runners of their own.
 #   test-image        builds the image of behemothd from service/Dockerfile,
 #                     and runs tests/image, which starts it next to
-#                     PostgreSQL and MySQL as a platform would. It also
-#                     checks the Compose file of examples/service, and runs
-#                     its Kubernetes example in a kind cluster. Last, it
+#                     PostgreSQL and MySQL as a platform would, and the
+#                     receiver of examples/service on its own. It also
+#                     checks that example's Compose file, and runs its
+#                     Kubernetes example in a kind cluster. Last, it
 #                     builds the image of examples/custom-service and checks
 #                     the example's file with it.
 #   coverage          merges the coverage profiles of the test jobs that ran

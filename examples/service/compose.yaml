@@ -1,4 +1,5 @@
-# Runs behemothd, the image of service/Dockerfile, with PostgreSQL and Redis.
+# Runs behemothd, the image of service/Dockerfile, with PostgreSQL, Redis, and
+# a receiver for two hook points.
 # README.md in this directory has the steps: the secrets come first.
 #
 #   docker compose up -d   # the storages, the migration, then the service on :8080
@@ -76,6 +77,28 @@ services:
         condition: service_completed_successfully
       redis:
         condition: service_healthy
+
+  # Two hook handlers in JavaScript. The receiver shares the network of serve,
+  # so that serve reaches it at 127.0.0.1: Behemoth posts to any other address
+  # over https only. On Kubernetes, a second container in the pod does the same.
+  receiver:
+    image: node:24-alpine
+    command: ["node", "/receiver.mjs"]
+    init: true # passes SIGTERM on, so that a stop doesn't take 10 seconds
+    network_mode: service:serve
+    user: "${HOST_UID:?write .env as README.md says}:${HOST_GID:?write .env as README.md says}"
+    environment:
+      SECRET_FILE: /run/secrets/hooks
+    volumes:
+      - ./receiver/receiver.mjs:/receiver.mjs:ro
+      # Its own secret, and none of the others. Without the last line, Docker
+      # makes a directory of a file that is missing.
+      - type: bind
+        source: ./secrets/hooks
+        target: /run/secrets/hooks
+        read_only: true
+        bind: { create_host_path: false }
+    depends_on: [serve]
 
 volumes:
   pgdata:

@@ -126,7 +126,7 @@ Behemoth sends a `POST` with a JSON body:
 - `redacted`: the names of what was left out of the payload.
 - `caller`: who the operation runs for. `type` is `anonymous`, `user`, `service`, or `system`. The request has the address and the user agent even when `AuditConfig.OmitIPAndAgent` keeps them out of the audit log. They are empty when the operation didn't come from a request.
 
-The request is signed in the Standard Webhooks format. Check the signature before you read the body. [Write the receiver](message-posting.md#write-the-receiver) shows how, in JavaScript and in Go.
+The request is signed in the Standard Webhooks format. Check the signature before you read the body. [Write the receiver](message-posting.md#write-the-receiver) shows how, in JavaScript and in Go. The receiver in [`examples/service`](../../examples/service/receiver/receiver.mjs) answers a callout and takes an event, in JavaScript without packages.
 
 ### What is left out
 
