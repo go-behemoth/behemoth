@@ -492,6 +492,7 @@ tel := telemetry.New(logger, nil, metrics, telemetry.WithTracer(tracer))
 | `behemoth.ratelimit.check` | `rule`, `result` | one rate-limit rule |
 | `behemoth.migration.apply` | `id`, `baseline` | one applied migration |
 | `behemoth.outbound.request` | `method`, `host`, `status` | one call to another service, until its answer is read; see [Outbound calls](outbound.md) |
+| `behemoth.webhook.deliver` | `target`, `point`, `webhook_id`, `attempt`, `result` | one attempt of the [`webhooks`](webhooks.md#watch-the-events) plugin to deliver an event |
 
 A span of an operation that returned an error also has `error_code`, and `error_category` when the error is one of Behemoth's.
 
@@ -500,6 +501,7 @@ Spans follow these rules:
 - Behemoth joins your trace. It does not read `traceparent` or any other header. Your HTTP framework's tracing middleware starts the server span, and `behemoth.request` becomes its child. Without such middleware, each request to a Behemoth route is a trace of its own.
 - Only real failures mark a span as failed. A database error or a panic does. A wrong password, an expired session, a lookup that finds nothing, a hook handler that refuses an operation, or a password hasher too busy to take a hash does not. The span carries the `error_code` and stays unfailed.
 - Hook points without handlers have no chain span.
+- The checks of the `webhooks` plugin for new events have no span. They run every few seconds, and each would be a trace of its own.
 - `request_id` on the request span is the ID in the `X-Request-ID` response header and in the log lines.
 
 ### Trace your own code
@@ -516,6 +518,21 @@ func (p *Plugin) onUserCreated(hctx *core.HookContext, result any) error {
 ```
 
 `telemetry.FinishSpan` ends the span and describes the error on it, with the rule above for what counts as a failure. A hook handler already runs inside a `behemoth.hook.handler` span, so calls you make with `hctx.Ctx` are traced under it without any code of yours. The same goes for `rctx.Ctx` in a route handler.
+
+Work in the background has no request around it, so each database operation starts a trace of its own. For work that repeats, such as reading a table every few seconds, `telemetry.ContextWithoutSpans` returns a context on which Behemoth starts no span. The metrics still measure the operation:
+
+```go
+rows, err := p.due(telemetry.ContextWithoutSpans(ctx)) // no span
+if err != nil {
+	return err
+}
+for _, row := range rows {
+	workCtx, span := tel.StartSpan(ctx, "invites.send", nil) // one trace for each row
+	telemetry.FinishSpan(span, p.send(workCtx, row))
+}
+```
+
+It doesn't hold back the spans that your database driver's instrumentation starts by itself.
 
 ## OpenTelemetry
 

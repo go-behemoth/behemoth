@@ -49,11 +49,14 @@ var retryWaits = [...]time.Duration{
 }
 
 // The results of an attempt, as the result attribute of
-// telemetry.MetricWebhookDeliveries.
+// telemetry.MetricWebhookDeliveries and telemetry.SpanWebhookDeliver.
 const (
 	resultDelivered = "delivered"
 	resultRetry     = "retry"  // it failed, and the event will be sent again
 	resultFailed    = "failed" // it failed, and it was the last one
+	// resultSkipped is on spans only: another sender claimed the row first, so
+	// there was no attempt.
+	resultSkipped = "skipped"
 )
 
 // eventAttempts is how often an event is sent, the first time included.
@@ -91,7 +94,11 @@ func (p *Plugin) RunBackground(ctx context.Context) {
 // cleanUp deletes the rows older than keepEvents every cleanUpInterval, until
 // ctx is done. The first delete comes at a random point in the first interval,
 // so that replicas started together rarely delete at the same moment.
+//
+// It has no spans: DeleteOlder deletes one row at a time, and each delete would
+// be a trace of its own.
 func (p *Plugin) cleanUp(ctx context.Context) {
+	ctx = telemetry.ContextWithoutSpans(ctx)
 	timer := time.NewTimer(rand.N(cleanUpInterval))
 	defer timer.Stop()
 	for {
@@ -188,8 +195,11 @@ type batch struct {
 // called again at once: more rows may be due, and it claimed one of these.
 // Without a claim it returns false, so that rows it can never claim don't
 // keep it busy.
+//
+// The read has no span. It runs at every poll, and with one, each poll would be
+// a trace of its own, also when no row is due.
 func (s *sender) sendDue(ctx context.Context, b *batch) (more bool, err error) {
-	reading, cancel := context.WithTimeout(ctx, statementTimeout)
+	reading, cancel := context.WithTimeout(telemetry.ContextWithoutSpans(ctx), statementTimeout)
 	defer cancel()
 	rows, err := (&outboxRow{Target: s.name}).Due(reading, s.plugin.store.DB(), s.plugin.store.Now(), maxSends)
 	if err != nil {
@@ -208,6 +218,10 @@ func (s *sender) sendDue(ctx context.Context, b *batch) (more bool, err error) {
 
 // start waits for room, claims row, and sends it in a goroutine of its own.
 // It returns false when ctx is done or another sender has the row.
+//
+// The claim, the request, and the write of the result are in one span,
+// telemetry.SpanWebhookDeliver. It is started from b.sending, whose values are
+// those of ctx, because the request has to end with that context.
 func (s *sender) start(ctx context.Context, b *batch, row *outboxRow) (started bool, err error) {
 	select {
 	case <-ctx.Done():
@@ -215,35 +229,50 @@ func (s *sender) start(ctx context.Context, b *batch, row *outboxRow) (started b
 	case b.room <- struct{}{}:
 	}
 	defer func() {
-		if !started { // after a panic too
+		if !started {
 			<-b.room
 		}
 	}()
 	if ctx.Err() != nil { // both cases were ready
 		return false, nil
 	}
-	claiming, cancel := statement(ctx)
-	defer cancel()
-	if started, err = row.Claim(claiming, s.plugin.store.DB(), s.plugin.store.Now().Add(lease)); !started {
+	sending, span := s.plugin.tel.StartSpan(b.sending, telemetry.SpanWebhookDeliver,
+		behemoth.M{telemetry.AttrTarget: s.name, telemetry.AttrPoint: row.Point, "webhook_id": row.ID})
+	err = caught(func() (err error) {
+		claiming, cancel := statement(sending)
+		defer cancel()
+		started, err = row.Claim(claiming, s.plugin.store.DB(), s.plugin.store.Now().Add(lease))
+		return err
+	})
+	if !started {
+		if err == nil {
+			span.SetAttributes(behemoth.M{telemetry.AttrResult: resultSkipped})
+		}
+		telemetry.FinishSpan(span, err)
 		return false, err
 	}
+	span.SetAttributes(s.fields(row)) // the claim has counted the attempt
 	b.running.Go(func() {
 		defer func() { <-b.room }()
-		s.deliver(ctx, b.sending, row)
+		telemetry.FinishSpan(span, s.deliver(sending, row))
 	})
 	return true, nil
 }
 
 // deliver makes the attempt that row was claimed for, and stores its result.
 // When the result can't be stored, the row is due again after its lease.
-func (s *sender) deliver(ctx, sending context.Context, row *outboxRow) {
+//
+// The request ends with ctx, and the write of the result does not. deliver has
+// logged the error that it returns, which is there for the span: the attempt
+// failed, or its result couldn't be stored.
+func (s *sender) deliver(ctx context.Context, row *outboxRow) error {
 	// A row that was due with all its attempts used is one whose sender died in
 	// the last attempt. It ends here, without another request.
 	failure := errors.New("a process stopped during the last attempt")
 	if row.Attempts <= eventAttempts {
-		failure = caught(func() error { return s.send(sending, row) })
+		failure = caught(func() error { return s.send(ctx, row) })
 	}
-	stopped := failure != nil && sending.Err() != nil
+	stopped := failure != nil && ctx.Err() != nil
 	if stopped {
 		failure = errors.New("the process stopped before the receiver answered")
 	}
@@ -260,6 +289,7 @@ func (s *sender) deliver(ctx, sending context.Context, row *outboxRow) {
 		s.plugin.log.Warn(ctx, "the result of a webhook event's attempt couldn't be stored; the event may be sent again",
 			telemetry.ErrorFields(err, s.fields(row)))
 	}
+	return errors.Join(failure, err)
 }
 
 // send posts row's event once, signed with the secret as it is now. It returns
@@ -311,7 +341,9 @@ func (s *sender) reschedule(ctx context.Context, row *outboxRow, failure error, 
 	return err
 }
 
+// count counts an attempt, and puts its result on the span that ctx carries.
 func (s *sender) count(ctx context.Context, result string) {
+	telemetry.SpanFrom(ctx).SetAttributes(behemoth.M{telemetry.AttrResult: result})
 	s.plugin.tel.Count(ctx, telemetry.MetricWebhookDeliveries, behemoth.M{telemetry.AttrTarget: s.name, telemetry.AttrResult: result})
 }
 

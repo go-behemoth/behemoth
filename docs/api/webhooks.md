@@ -258,6 +258,8 @@ The metric `behemoth.webhook.deliveries` counts the attempts by `target` and `re
 - `webhook event not delivered`, a warning: an attempt failed. `next_attempt_at` is the time of the next one.
 - `webhook event given up after its last attempt`, an error: the target doesn't get this event.
 
+With [tracing](telemetry.md#tracing), each attempt is a trace. Its first span, `behemoth.webhook.deliver`, has the same four fields and the `result`, and the spans under it show how long the receiver and the database took. A `result` of `skipped` means that another replica had already taken the event, so there was no attempt. To find every attempt to deliver one event, search for its `webhook_id`, which is the `webhook-id` header that the receiver gets.
+
 A delivered event is deleted from `webhook_outbox` at once. Behemoth deletes the others when they are 7 days old. Until then, an event that was given up has no `next_attempt_at`, and you can list these events:
 
 ```sql

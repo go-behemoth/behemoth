@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/iotest"
 	"testing/synctest"
@@ -26,6 +27,7 @@ import (
 	"github.com/go-behemoth/behemoth/clause"
 	"github.com/go-behemoth/behemoth/core"
 	"github.com/go-behemoth/behemoth/errs"
+	"github.com/go-behemoth/behemoth/outbound"
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/go-behemoth/behemoth/webhook"
@@ -243,7 +245,8 @@ func newSending(t *testing.T, answer func(ctx context.Context, host string, n in
 	s := &sending{Plugin: New(opts), db: &memoryOutbox{rows: map[string]outboxRow{}}, to: &targets{start: time.Now(), answer: answer}, done: make(chan struct{})}
 	tel, rec := telemetrytest.New()
 	s.rec = rec
-	require.NoError(t, s.Init(&core.AuthContext{Telemetry: tel, Store: store.New(s.db), HTTPClient: &http.Client{Transport: s.to}}))
+	require.NoError(t, s.Init(&core.AuthContext{Telemetry: tel, Store: store.New(s.db, store.WithTelemetry(tel)),
+		HTTPClient: outbound.NewClient(outbound.Options{Transport: s.to}, tel)}))
 	return s
 }
 
@@ -666,6 +669,158 @@ func TestEndOfAnEventIsReportedOnce(t *testing.T) {
 			assert.Equal(t, [3]int64{0, 1, 0}, s.results("crm"))
 		})
 	}
+}
+
+// spanTree returns the names of the recorded spans, each child in the brackets
+// of its parent. It fails the test for a span that didn't end exactly once.
+func (s *sending) spanTree(t *testing.T) string {
+	t.Helper()
+	spans := s.rec.Tracer.Spans()
+	var under func(parent *telemetrytest.Span) string
+	under = func(parent *telemetrytest.Span) string {
+		var names []string
+		for _, span := range spans {
+			if span.Parent == parent {
+				name := strings.TrimPrefix(span.Name, "behemoth.")
+				if children := under(span); children != "" {
+					name += "(" + children + ")"
+				}
+				names = append(names, name)
+			}
+		}
+		return strings.Join(names, " ")
+	}
+	for _, span := range spans {
+		assert.Equal(t, 1, span.Ended(), span.Name)
+	}
+	return under(nil)
+}
+
+// An attempt is one trace, with its claim, its request, and the write of its
+// result. A failed attempt fails the span.
+func TestDeliveryIsOneTrace(t *testing.T) {
+	const (
+		complete = "webhook.deliver(store.update_one outbound.request store.delete)"
+		failed   = "webhook.deliver(store.update_one outbound.request store.update_one)"
+		claim    = "webhook.deliver(store.update_one)"
+	)
+	attempts := func(n int) func(*outboxRow) { return func(r *outboxRow) { r.Attempts = n } }
+	refused := errors.New("connection refused")
+	for name, tc := range map[string]struct {
+		status  int
+		change  func(*outboxRow)
+		fail    map[int]error // the errors of the statements after the first read, from 1
+		tree    string
+		attempt any
+		result  any
+		err     string
+	}{
+		"delivered":              {status: 200, tree: complete, attempt: 1, result: "delivered"},
+		"failed":                 {status: 500, tree: failed, attempt: 1, result: "retry", err: "the receiver answered 500, not a 2xx status"},
+		"the last attempt":       {status: 500, change: attempts(9), tree: failed, attempt: 10, result: "failed", err: "the receiver answered 500, not a 2xx status"},
+		"of a dead sender":       {status: 200, change: attempts(10), tree: "webhook.deliver(store.update_one store.update_one)", attempt: 10, result: "failed", err: "a process stopped during the last attempt"},
+		"another sender has it":  {status: 200, fail: map[int]error{1: errs.NewNotFound("test", OutboxTable, nil)}, tree: claim, result: "skipped"},
+		"the claim fails":        {status: 200, fail: map[int]error{1: refused}, tree: claim, err: "connection refused"},
+		"the result isn't kept":  {status: 200, fail: map[int]error{2: refused}, tree: complete, attempt: 1, result: "delivered", err: "connection refused"},
+		"the retry isn't stored": {status: 500, fail: map[int]error{2: refused}, tree: failed, attempt: 1, result: "retry", err: "the receiver answered 500, not a 2xx status\nconnection refused"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				s := newSending(t, always(tc.status), fixedSecret, "crm")
+				change := tc.change
+				if change == nil {
+					change = attempts(0)
+				}
+				id := s.db.add("crm", 0, change)
+				statements := 0
+				s.db.fail = func(_ context.Context, statement string) error {
+					if statement == "find" {
+						return nil
+					}
+					statements++
+					return tc.fail[statements]
+				}
+				s.begin(t)
+				s.end()
+
+				assert.Equal(t, "store.find_many "+tc.tree, s.spanTree(t), "the first span is the read of Init")
+				span := s.rec.Tracer.Named("behemoth.webhook.deliver")[0]
+				want := behemoth.M{"target": "crm", "point": "data.user.created", "webhook_id": id}
+				if tc.attempt != nil {
+					want["attempt"] = tc.attempt
+				}
+				if tc.result != nil {
+					want["result"] = tc.result
+				}
+				if tc.err != "" {
+					want["error_code"] = errs.CodeUnknown
+				}
+				assert.Equal(t, want, span.Attrs())
+				if tc.err == "" {
+					assert.NoError(t, span.Err())
+				} else {
+					assert.EqualError(t, span.Err(), tc.err)
+				}
+			})
+		})
+	}
+}
+
+// A claim that panics, such as in a driver, ends its span as failed. The event
+// is sent at the next poll.
+func TestClaimThatPanics(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s, panicked := newSending(t, always(200), fixedSecret, "crm"), false
+		s.db.add("crm", 0)
+		s.db.fail = func(_ context.Context, statement string) error {
+			if statement == "update" && !panicked {
+				panicked = true
+				panic("a driver's bug")
+			}
+			return nil
+		}
+		s.begin(t)
+		time.Sleep(pollInterval)
+		synctest.Wait()
+		s.end()
+		spans := s.rec.Tracer.Named("behemoth.webhook.deliver")
+		require.Len(t, spans, 2)
+		assert.Equal(t, 1, spans[0].Ended())
+		assert.ErrorContains(t, spans[0].Err(), "a driver's bug")
+		assert.NoError(t, spans[1].Err())
+		assert.Zero(t, s.db.len())
+	})
+}
+
+// The polls and the clean-up make no trace, whether or not they find a row and
+// also when they fail. Their duration is still measured.
+func TestPollsAreNotTraced(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newSending(t, always(200), fixedSecret, "crm", "billing")
+		for range 3 {
+			s.db.add("gone", 0, func(r *outboxRow) { r.CreatedAt = r.CreatedAt.Add(-8 * 24 * time.Hour) })
+		}
+		var polls atomic.Int64 // the loops run side by side
+		s.db.fail = func(_ context.Context, statement string) error {
+			if statement == "find" && polls.Add(1)%2 == 0 {
+				return errors.New("connection refused")
+			}
+			return nil
+		}
+		before := len(s.rec.Tracer.Spans()) // the read of Init
+		s.begin(t)
+		time.Sleep(3 * time.Hour)
+		synctest.Wait()
+		s.end()
+		assert.Zero(t, s.db.len(), "the clean-up ran")
+		assert.Greater(t, polls.Load(), int64(2*3*600))
+		assert.Len(t, s.rec.Tracer.Spans(), before)
+		measured := func(op string) int {
+			return len(s.rec.Metrics.Observations("behemoth.store.duration", behemoth.M{"op": op, "entity": OutboxTable}))
+		}
+		assert.EqualValues(t, int64(before)+polls.Load(), measured("find_many"))
+		assert.Equal(t, 3, measured("delete"))
+	})
 }
 
 // Each attempt is signed with the secret as it is then. A source that fails or
