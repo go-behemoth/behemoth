@@ -105,6 +105,19 @@ A callout can't be on a point that starts with `data.`. Those points run inside 
 
 For events of users, use `data.user.created`, `data.user.updated`, and `data.user.deleted`. An event can't be on `data.user.afterCreate`, `data.user.afterUpdate`, or `data.user.afterDelete`, which fire before the change has committed.
 
+### Reach a receiver in a container
+
+Plain `http` works only to a loopback address, such as `http://127.0.0.1:3000`. A receiver in a container of its own has another address, so it needs one of these:
+
+- `https`, with a certificate that the container running Behemoth trusts.
+- The network of the container that runs Behemoth, where it can listen on `127.0.0.1`. In Docker Compose, set `network_mode: service:SERVICE` on the receiver, where `SERVICE` is the name of the Compose service that runs Behemoth. On Kubernetes, run the receiver as a second container in the same pod.
+
+[`examples/service`](../../examples/service) does the second under Docker Compose.
+
+### Rotate the signing secret
+
+Behemoth loads the secret again for each request, and signs under every version that a directory (`dir`) holds. [Rotate the signing secret](message-posting.md#rotate-the-signing-secret) has the steps. An event that waited is signed with the secret as it is when the event is sent.
+
 ## The request of a callout
 
 Behemoth sends a `POST` with a JSON body:
@@ -165,7 +178,7 @@ A changed payload follows these rules:
 
 A rejection reaches the client as a `403` with your `message` and `code`. The code is in snake case, with up to 64 characters. The operation's failed point fires with the code `rejected_by_hook`, as for a handler in the process.
 
-Several callouts can be on one point. They run in the order of the list, each with the payload that the one before it left. The first rejection ends the chain. Handlers in the process with a normal priority run before the callouts.
+Several callouts can be on one point. They run in the order of the list, each with the payload that the one before it left. The first rejection ends the chain. The user waits for all of them, so their times add up. Handlers in the process with a normal priority run before the callouts.
 
 ## When a callout fails
 
@@ -236,6 +249,23 @@ A crash of Behemoth can lose some events:
 - The event of a created, updated, or deleted user is stored in the same transaction as the change, so it isn't lost.
 - Any other event is stored after its operation. A crash between the two loses it. It is also lost when the database fails at that moment, which Behemoth logs as an error.
 
-Stored events are deleted after 7 days, whether or not they were delivered.
+Every replica sends events, and each event is sent by one of them at a time. When Behemoth stops, a request in progress gets 5 more seconds. An event that wasn't delivered by then is sent by another replica, or after the next start.
 
-Every replica sends events, and each event is sent by one of them. The metric `behemoth.webhook.deliveries` counts the attempts by `target` and `result`: `delivered`, `retry`, or `failed`.
+## Watch the events
+
+The metric `behemoth.webhook.deliveries` counts the attempts by `target` and `result`: `delivered`, `retry`, or `failed`. The log has these lines, each with the `target`, the `point`, the `webhook_id`, and the number of the `attempt`:
+
+- `webhook event not delivered`, a warning: an attempt failed. `next_attempt_at` is the time of the next one.
+- `webhook event given up after its last attempt`, an error: the target doesn't get this event.
+
+A delivered event is deleted from `webhook_outbox` at once. Behemoth deletes the others when they are 7 days old. Until then, an event that was given up has no `next_attempt_at`, and you can list these events:
+
+```sql
+SELECT id, target, point, created_at, body FROM webhook_outbox WHERE next_attempt_at IS NULL;
+```
+
+These limits apply:
+
+- When you remove or rename a target, the events that wait for its old name aren't sent anymore. Behemoth deletes them when they are 7 days old. It doesn't log or count an event that it deletes this way.
+- The table holds personal data, such as email addresses. A stored event stays for up to 7 days, also after its user was deleted.
+- Each event is a row for each target that wants it. `auth.signIn.failed` fires for every wrong password that the [rate limits](hooks.md#rate-limits-on-hook-points) let through, so a password-guessing attack adds a row for each guess.

@@ -199,6 +199,8 @@ http.createServer(async (req, res) => {
 
 The Standard Webhooks project has libraries for other languages too, such as Python. Each takes the secret as Behemoth prints it.
 
+The [`webhooks`](webhooks.md) plugin signs its requests the same way, so one check covers both. Its bodies and the answers it expects are different.
+
 ### In Go
 
 `webhook.Verify` checks a request:

@@ -24,7 +24,7 @@ Behemoth comes with these plugins, and you add the ones you need:
 | [`emailverification`](./docs/api/emailverification.md) | Confirms a user's email address by link |
 | [`oauth`](./docs/api/oauth.md) | Sign-in through an OAuth 2.0 or OpenID Connect provider such as Google or GitHub, linking provider accounts to a user, and stored provider tokens |
 | [`twofactor`](./docs/api/twofactor.md) | A second factor at sign-in: an authenticator app, a code by email or text message, and recovery codes. Experimental. |
-| [`webhooks`](./docs/api/webhooks.md) | Calls your own service at a hook point, such as before a sign-up, to continue, change, or reject the operation. Experimental. |
+| [`webhooks`](./docs/api/webhooks.md) | Calls your own service at a hook point, such as before a sign-up, to continue, change, or reject the operation. Also sends it events, such as a new user, and tries again until it has them. Experimental. |
 
 Behemoth also provides the following:
 
@@ -294,7 +294,7 @@ The [guides](https://go-behemoth.dev/docs) and the [reference](https://go-behemo
 | [JWT verification](./docs/api/jwt-verification.md) | Checking a JWT signed with an asymmetric key, such as a session token in another Go service: the checks, the key set cache, and the errors |
 | [Outbound calls](./docs/api/outbound.md) | The client that Behemoth uses to call other services: its settings, the rules that every call follows, and how to use it in your code |
 | [Hooks](./docs/api/hooks.md) | Hook points, handlers, ordering, and failure behavior |
-| [Webhooks](./docs/api/webhooks.md) | Handling a hook point in a service of your own: the signed request, the answers, and what happens when the service is down |
+| [Webhooks](./docs/api/webhooks.md) | Handling a hook point in a service of your own: the signed requests, the answers, how events are delivered, and what happens when the service is down |
 | [Telemetry](./docs/api/telemetry.md) | Loggers, audit, metrics, tracing, and the OpenTelemetry adapter |
 | [Command line](./docs/api/cli.md) | `behemoth generate` and `behemoth migrate`: setup, the launcher, the questions it asks, and the draft file. Also `behemoth secret generate`, which prints a new master secret |
 | [Core tables](./docs/api/core-tables.md) | Writing Behemoth's tables from a plugin |

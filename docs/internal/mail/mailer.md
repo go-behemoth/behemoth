@@ -86,7 +86,7 @@ The queues are separate so that a slow mail provider does not delay a code that 
 | `PostOptions` | `messaging/post.go` | the URL, the secret's source, the timeout, as data. `Validate` makes no I/O |
 | `poster` | same | what the two senders share: the public view of the user, and the envelope |
 | `envelope`, `mailBody`, `smsBody` | same | the body, as structs with JSON tags, so a renamed Go field can't rename a key |
-| `Poster`, `Sign`, `Verify` | `webhook/` | the signature and the delivery. It knows nothing of messages, so other posts can use it |
+| `Poster`, `Sign`, `Verify` | `webhook/` | the signature and the delivery. It knows nothing of messages, and [the `webhooks` plugin](../plugins/webhooks.md) sends its requests with it too |
 
 Rules for a change:
 

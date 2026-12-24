@@ -40,6 +40,8 @@ A hook goes through four stages. The first three happen once, at startup. The fo
 
 Nothing is added or reordered after the freeze. A dispatch reads the catalog and the frozen chains and writes neither.
 
+A handler in another process has no form of its own here. The `webhooks` plugin registers ordinary handlers for the points in its options, and each of them posts to a URL or stores an event. [Its page](../plugins/webhooks.md) explains them.
+
 ### One sign-up, end to end
 
 The example follows `POST /sign-up/email` from the email/password plugin with one extra plugin, `profile`, that adds a row of its own for every new user and sends a welcome email.

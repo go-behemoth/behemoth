@@ -681,7 +681,9 @@ These limits apply:
 
 **Decision:** The in-memory queue, documented as best effort. It covers the common uses (emails, stats, cache updates). An application that needs guaranteed delivery writes its own outbox row from `data.user.afterCreate` through `HookContext.Tx`, which is atomic with the user row, and runs its own worker. The API docs describe that recipe.
 
-**Revisit if:** core features need guaranteed delivery themselves (for example an audit log that must not miss a write, or webhooks as a built-in feature). An outbox in core would then be justified.
+**Revisit if:** core features need guaranteed delivery themselves (for example an audit log that must not miss a write). An outbox in core would then be justified.
+
+**Since then:** the `webhooks` plugin was built with an outbox of its own (2026-12-24). It writes its rows from `data.user.afterCreate`, `afterUpdate`, and `afterDelete`, as in the recipe above, so core still has none. [Its page](../plugins/webhooks.md#the-outbox-belongs-to-the-plugin) has the reasons.
 
 ### After-commit callbacks stay in the caller's goroutine, and their panics are recovered
 

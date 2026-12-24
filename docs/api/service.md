@@ -91,7 +91,7 @@ Connection strings and secrets stay out of the file. A key such as `dsn` names a
 
 ### Make the secrets
 
-`behemothd secret generate` prints a new master secret, with `-webhook` a secret for the `mail` and `sms` sections, and with `-service` a key for the `services` section. It reads no configuration file. These commands fill a directory for `secrets.dir`, and write a file for `mail.secret.file`:
+`behemothd secret generate` prints a new master secret, with `-webhook` a secret for the `mail` and `sms` sections and for the `webhooks` plugin, and with `-service` a key for the `services` section. It reads no configuration file. These commands fill a directory for `secrets.dir`, and write a file for `mail.secret.file`:
 
 ```bash
 mkdir secrets
@@ -539,6 +539,21 @@ A question of `migrate` is the exception, since its answer can shorten, rename, 
 One question has no answer that keeps both versions running: a column that the new version no longer declares, which is `NOT NULL` without a default. Every insert of the new version fails while it stays, and the previous version needs it. Stop the previous version, then migrate and start the new one.
 
 A rollback follows the same rule: the previous image starts on the migrated database as long as no column it declares was dropped, renamed, or shortened.
+
+## Handle a hook point
+
+You can write a [hook](hooks.md) handler without building the service yourself: it runs in a service of its own, in any language. The `webhooks` plugin posts the hook points that you choose to it. The handler can refuse or change an operation, such as a sign-up, or learn that something has happened, such as a new user:
+
+```yaml
+plugins:
+  webhooks:
+    callouts:
+      - point: auth.signUp.before
+        url: https://hooks.example.com/sign-up
+        secret: { file: /run/secrets/hooks }
+```
+
+[Webhooks](webhooks.md) has the options, the requests, and the answers.
 
 ## Add a plugin or a database of your own
 
