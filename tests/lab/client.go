@@ -1,0 +1,232 @@
+package lab
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/cookiejar"
+	"net/url"
+	"time"
+)
+
+// answerLimit is how long a client waits for an answer, and for a message.
+const answerLimit = 30 * time.Second
+
+// sessionCookie is the cookie that carries the session token.
+const sessionCookie = "session_token"
+
+// Client is a browser: it keeps cookies, and sends the Origin of the
+// application's pages. Each has an address of its own, so the rate limits of
+// one client don't stop another.
+//
+// It has a method for each route of Behemoth, which returns the Answer. The
+// method also records what the answer means, such as that a session ended, and
+// the lab checks that at the end of the scenario. A client is for one
+// goroutine.
+type Client struct {
+	lab     *Lab
+	address string
+	http    *http.Client
+	jar     *cookiejar.Jar
+	bearer  string // the key of a service, for a client that is one
+
+	// only is the replica that takes the client's requests. Nil means that
+	// the replicas take turns.
+	only *Replica
+	user *User // who signed in here last
+}
+
+// Client returns a new client, with nobody signed in.
+func (l *Lab) Client() *Client {
+	n := l.clients.Add(1)
+	jar, _ := cookiejar.New(nil) // never fails
+	c := &Client{lab: l, address: fmt.Sprintf("10.%d.%d.%d", n>>16&0xff, n>>8&0xff, n&0xff), jar: jar}
+	c.http = &http.Client{Jar: jar, Timeout: answerLimit, Transport: &reroute{to: func(*http.Request) string {
+		if c.only != nil {
+			return c.only.address
+		}
+		return l.replicas[int(l.turn.Add(1))%len(l.replicas)].address
+	}}}
+	return c
+}
+
+// Service returns a client that is another service of the application's, with a
+// key that may ask about sessions.
+func (l *Lab) Service() *Client {
+	c := l.Client()
+	c.bearer = serviceKey
+	return c
+}
+
+// Answer is what a client got for a request.
+type Answer struct {
+	client  *Client
+	request string // the method and the path
+
+	Status int            // 0 when no answer arrived
+	Code   string         // the code of an error
+	Body   map[string]any // the answer's JSON object
+	err    error
+
+	token string // the session token that the answer set
+}
+
+// Done reports whether Behemoth said that it did what it was asked.
+func (a *Answer) Done() bool { return a.Status >= 200 && a.Status < 300 }
+
+// Refused reports whether Behemoth said that it did not.
+func (a *Answer) Refused() bool { return a.Status >= 400 && a.Status < 500 }
+
+// Unknown reports whether the change may or may not have happened: the
+// request failed, or the answer was a 5xx.
+func (a *Answer) Unknown() bool { return !a.Done() && !a.Refused() }
+
+func (a *Answer) String() string {
+	if a.err != nil {
+		return fmt.Sprintf("%s: %v", a.request, a.err)
+	}
+	if a.Refused() || a.Unknown() {
+		return fmt.Sprintf("%s: %d %s (%v)", a.request, a.Status, a.Code, a.Body["error"])
+	}
+	return fmt.Sprintf("%s: %d", a.request, a.Status)
+}
+
+// MustBeDone ends the test unless Behemoth did what it was asked.
+func (a *Answer) MustBeDone() *Answer {
+	a.client.lab.Helper()
+	if !a.Done() {
+		a.client.lab.Fatalf("%s, want it done", a)
+	}
+	return a
+}
+
+// MustBeRefused ends the test unless Behemoth refused with the error code.
+func (a *Answer) MustBeRefused(code string) *Answer {
+	a.client.lab.Helper()
+	if !a.Refused() || a.Code != code {
+		a.client.lab.Fatalf("%s, want it refused with %s", a, code)
+	}
+	return a
+}
+
+// Text returns a text field of the answer's body, or an empty text.
+func (a *Answer) Text(field string) string {
+	text, _ := a.Body[field].(string)
+	return text
+}
+
+// userID returns the id of the user in the answer's body.
+func (a *Answer) userID() string {
+	user, _ := a.Body["user"].(map[string]any)
+	id, _ := user["id"].(string)
+	return id
+}
+
+// fields is a request's body.
+type fields map[string]any
+
+// get and post send a request to a path below the base path.
+func (c *Client) get(path string) *Answer { return c.send(http.MethodGet, basePath+path, nil) }
+
+func (c *Client) post(path string, body fields) *Answer {
+	if body == nil {
+		body = fields{}
+	}
+	return c.send(http.MethodPost, basePath+path, body)
+}
+
+func (c *Client) send(method, path string, body fields) *Answer {
+	a := &Answer{client: c, request: method + " " + path}
+	defer func() {
+		if a.Unknown() {
+			c.lab.record.mu.Lock()
+			c.lab.record.unknown = append(c.lab.record.unknown, a.String())
+			c.lab.record.mu.Unlock()
+		}
+	}()
+	c.lab.record.keep(body)
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			a.err = err
+			return a
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	req, err := http.NewRequestWithContext(c.lab.Context(), method, authURL+path, reader)
+	if err != nil {
+		a.err = err
+		return a
+	}
+	req.Header.Set("X-Forwarded-For", c.address)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+c.bearer)
+	} else {
+		req.Header.Set("Origin", appURL)
+	}
+	res, err := c.http.Do(req)
+	if err != nil {
+		a.err = err
+		return a
+	}
+	defer res.Body.Close()
+	content, err := io.ReadAll(res.Body)
+	if err != nil {
+		a.err = err
+		return a
+	}
+	if err := json.Unmarshal(content, &a.Body); err != nil {
+		a.err = fmt.Errorf("status %d with a body that is no JSON object: %.200q", res.StatusCode, content)
+		return a
+	}
+	a.Status, a.Code = res.StatusCode, a.Text("code")
+	for _, cookie := range res.Cookies() {
+		if cookie.Value == "" {
+			continue
+		}
+		c.lab.record.secret(cookie.Value, "the cookie "+cookie.Name)
+		if cookie.Name == sessionCookie {
+			a.token = cookie.Value
+		}
+	}
+	if a.Done() {
+		c.lab.record.keep(a.Body)
+	}
+	return a
+}
+
+// token returns the session token that the client holds, or an empty text.
+func (c *Client) token() string {
+	u, _ := url.Parse(authURL) // a constant
+	for _, cookie := range c.jar.Cookies(u) {
+		if cookie.Name == sessionCookie {
+			return cookie.Value
+		}
+	}
+	return ""
+}
+
+// hold makes the client hold a session token, as a browser that has it.
+func (c *Client) hold(token string) {
+	u, _ := url.Parse(authURL)
+	c.jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: token, Path: "/", Secure: true}})
+}
+
+// message waits for a message of kind to an address or a number.
+func (c *Client) message(to, kind string) Message {
+	c.lab.Helper()
+	ctx, cancel := context.WithTimeout(c.lab.Context(), answerLimit)
+	defer cancel()
+	message, err := c.lab.outside.inbox.take(ctx, to, kind)
+	if err != nil {
+		c.lab.Fatal(err)
+	}
+	return message
+}
