@@ -13,6 +13,7 @@ func TestSessionConfigDefaults(t *testing.T) {
 	want := SessionConfig{
 		ExpiresIn: 7 * 24 * time.Hour, PendingExpiresIn: 10 * time.Minute, FreshAge: 15 * time.Minute,
 		UnversionedCacheTTL: time.Minute, VersionedCacheTTL: 5 * time.Minute, CacheFailureMode: FailClosed,
+		CacheTimeout: 500 * time.Millisecond,
 		// UpdateAge stays zero: rolling expiration is off unless asked for.
 	}
 	if got != want {
@@ -22,7 +23,7 @@ func TestSessionConfigDefaults(t *testing.T) {
 	set := SessionConfig{
 		ExpiresIn: time.Hour, PendingExpiresIn: time.Minute, UpdateAge: time.Second,
 		FreshAge: 2 * time.Minute, MaxConcurrent: 3, CaptureIPAndAgent: true, UnversionedCacheTTL: 5 * time.Second,
-		VersionedCacheTTL: 30 * time.Second, CacheFailureMode: FailOpen,
+		VersionedCacheTTL: 30 * time.Second, CacheFailureMode: FailOpen, CacheTimeout: time.Second,
 	}
 	if got := set.WithDefaults(); got != set {
 		t.Errorf("WithDefaults changed a config that was set: %+v", got)
@@ -49,6 +50,7 @@ func TestSessionConfigValidate(t *testing.T) {
 		"a negative fresh age":        {SessionConfig{FreshAge: -time.Hour}, "FreshAge"},
 		"a negative cache lifetime":   {SessionConfig{UnversionedCacheTTL: -time.Hour}, "UnversionedCacheTTL"},
 		"a negative versioned cap":    {SessionConfig{VersionedCacheTTL: -time.Hour}, "VersionedCacheTTL"},
+		"a negative cache timeout":    {SessionConfig{CacheTimeout: -time.Second}, "CacheTimeout"},
 		"an unknown failure mode":     {SessionConfig{CacheFailureMode: "fail_soft"}, `CacheFailureMode is "fail_soft"`},
 	} {
 		err := tc.cfg.Validate()

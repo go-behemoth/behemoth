@@ -443,7 +443,7 @@ password_limit:
 | Struct | Keys | What they mean |
 | --- | --- | --- |
 | `secretsource.Config` | `dir`, `interval`, `env.secrets`, `env.current` | [The master secret](#the-master-secret) |
-| `core.SessionConfig` | `expires_in`, `pending_expires_in`, `update_age`, `fresh_age`, `max_concurrent`, `evict_oldest_on_limit`, `unversioned_cache_ttl`, `versioned_cache_ttl`, `cache_failure_mode`, `capture_ip_and_agent` | [Sessions](sessions.md#configuration) |
+| `core.SessionConfig` | `expires_in`, `pending_expires_in`, `update_age`, `fresh_age`, `max_concurrent`, `evict_oldest_on_limit`, `unversioned_cache_ttl`, `versioned_cache_ttl`, `cache_failure_mode`, `cache_timeout`, `capture_ip_and_agent` | [Sessions](sessions.md#configuration) |
 | `core.TokenConfig` | `ttl_overrides`, a map from a token kind to a duration | [Token lifetimes](#token-lifetimes) |
 | `core.RateLimitConfig` | `failure_mode`, `timeout`, and `rules`, a map from a rule's name to `limit`, `disabled`, `failure_mode`, and `timeout` | [Change or turn off a rule](hooks.md#change-a-rule-by-its-name) |
 | `map[string]core.ServiceConfig` | for each service, under its name: `key` and `permissions` | [Services that call](#services-that-call) |

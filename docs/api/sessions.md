@@ -30,6 +30,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 | `UnversionedCacheTTL` | `unversioned_cache_ttl` | 1 minute | How long a session stays in the session cache when the key-value storage can't order the cache's writes. See [The session cache](#the-session-cache). |
 | `VersionedCacheTTL` | `versioned_cache_ttl` | 5 minutes | How long a session that is not revoked stays in the session cache when the key-value storage orders the cache's writes, as the Redis adapter does. See [The session cache](#the-session-cache). |
 | `CacheFailureMode` | `cache_failure_mode` | `core.FailClosed` | What a revoke does when it can't write the session cache. `core.FailClosed` returns an error, which a route answers with `503`. `core.FailOpen` succeeds, and `Boot` logs a warning at each start while it is set. See [When the session cache is down](#when-the-session-cache-is-down). |
+| `CacheTimeout` | `cache_timeout` | 500 ms | How long the session manager waits for the session cache to answer. See [When the session cache doesn't answer](#when-the-session-cache-doesnt-answer). |
 
 `BootConfig.Router.Carrier`, a `httpapi.TokenCarrierConfig`:
 
@@ -80,6 +81,23 @@ Under `core.FailClosed`, these routes answer `503` while the cache is down, alth
 - A route of your own that calls `Revoke` or `RevokeAllForUser`. See [Write a route that ends the session](#write-a-route-that-ends-the-session).
 
 Choose `core.FailOpen` when sign-out has to answer `200` during an outage, and a revoked session may stay valid for a few minutes. A lower `VersionedCacheTTL` shortens that time, and sends more requests to the database.
+
+### When the session cache doesn't answer
+
+A key-value storage can also stop answering while its connections stay open, for example when the Redis process hangs. The session manager waits for `CacheTimeout`, and then goes on without the cache:
+
+- A request's token is checked against the session row, and a warning is logged: `session cache read timed out`.
+- A write counts as failed, although it may still arrive. `CacheFailureMode` says what a revoke does then.
+
+Each method of the session manager waits at most once. `RevokeAllForUser` waits no longer than `Revoke`, however many sessions the user has. The sign-out route calls two methods, one to look up the session and one to end it, so it can wait twice.
+
+While the cache hangs, every request that has a session waits for `CacheTimeout`. To choose a value, measure how long your cache takes to answer, and stay above the slowest answers. An answer that comes later counts as a failure.
+
+```go
+Session: core.SessionConfig{
+	CacheTimeout: 200 * time.Millisecond, // a Redis in the same network
+},
+```
 
 ## Token delivery
 
