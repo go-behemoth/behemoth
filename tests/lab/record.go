@@ -1,6 +1,9 @@
 package lab
 
-import "sync"
+import (
+	"sync"
+	"time"
+)
 
 // record is what the clients of a run did and were told. The checks at the
 // end of the run read it.
@@ -8,7 +11,8 @@ type record struct {
 	mu       sync.Mutex
 	unknown  []string // the requests with an unknown outcome
 	users    []*User
-	sessions map[string]*session // by token
+	sessions map[string]*session  // by token
+	until    map[string]time.Time // when the cookie of a session token expires
 	links    []usedLink
 	secrets  map[string]string // what must stay out of the logs, and what it is
 }
@@ -17,14 +21,14 @@ type record struct {
 type session struct {
 	user    *User
 	pending bool   // it waits for a second factor
-	ended   string // the operation that ended it, or empty while it works
+	ended   string // what ended it, or empty while it works
 }
 
 // usedLink is a link of a message that did what it is for.
 type usedLink struct{ path, token string }
 
 func newRecord() *record {
-	return &record{sessions: map[string]*session{}, secrets: map[string]string{}}
+	return &record{sessions: map[string]*session{}, until: map[string]time.Time{}, secrets: map[string]string{}}
 }
 
 // secretFields are the fields of a request or an answer whose values must stay
@@ -66,6 +70,14 @@ func (r *record) began(token string, user *User, pending bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.sessions[token] = &session{user: user, pending: pending}
+}
+
+// lasts records the date of the cookie that carries a session token. It is the
+// date of the session, and moves with it.
+func (r *record) lasts(token string, until time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.until[token] = until
 }
 
 // end records that an operation ended the session of token.

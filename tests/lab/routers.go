@@ -16,6 +16,7 @@ import (
 	"github.com/go-behemoth/behemoth/httpapi"
 	"github.com/go-chi/chi/v5"
 	"github.com/gofiber/fiber/v3"
+	"github.com/gofiber/fiber/v3/middleware/adaptor"
 	"github.com/labstack/echo/v5"
 )
 
@@ -28,31 +29,37 @@ type router struct {
 }
 
 // server serves a router until Shutdown, which waits for the requests in
-// progress. *http.Server is one.
+// progress. As an http.Handler, it answers a request without a network.
 type server interface {
+	http.Handler
 	Serve(net.Listener) error
 	Shutdown(context.Context) error
 }
+
+// httpServer serves a router that is an http.Handler.
+type httpServer struct{ *http.Server }
+
+func (s httpServer) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.Handler.ServeHTTP(w, r) }
 
 // routers returns every router. A new adapter is an entry here.
 func routers() []router {
 	return []router{
 		{"nethttp", func() (httpapi.FrameworkDriver, server) {
 			mux := http.NewServeMux()
-			return nethttp.New(mux), serverOf(mux)
+			return nethttp.New(mux), httpServer{serverOf(mux)}
 		}},
 		{"chi", func() (httpapi.FrameworkDriver, server) {
 			mux := chi.NewRouter()
-			return chiadapter.New(mux), serverOf(mux)
+			return chiadapter.New(mux), httpServer{serverOf(mux)}
 		}},
 		{"gin", func() (httpapi.FrameworkDriver, server) {
 			gin.SetMode(gin.ReleaseMode) // the debug mode prints every route
 			engine := gin.New()
-			return ginadapter.New(engine), serverOf(engine)
+			return ginadapter.New(engine), httpServer{serverOf(engine)}
 		}},
 		{"echo", func() (httpapi.FrameworkDriver, server) {
 			e := echo.New()
-			return echoadapter.New(e), serverOf(e)
+			return echoadapter.New(e), httpServer{serverOf(e)}
 		}},
 		{"fiber", func() (httpapi.FrameworkDriver, server) {
 			app := fiber.New()
@@ -76,6 +83,8 @@ func serverOf(handler http.Handler) *http.Server {
 
 // fiberServer serves a Fiber app, which has a server of its own.
 type fiberServer struct{ app *fiber.App }
+
+func (s fiberServer) ServeHTTP(w http.ResponseWriter, r *http.Request) { adaptor.FiberApp(s.app)(w, r) }
 
 func (s fiberServer) Serve(listener net.Listener) error {
 	return s.app.Listener(listener, fiber.ListenConfig{DisableStartupMessage: true})
