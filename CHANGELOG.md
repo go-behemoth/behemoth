@@ -271,6 +271,7 @@ Tags are never moved or deleted after they are pushed.
 - `crypto.VerifyJWT` refuses a PS256, PS384, or PS512 signature whose salt isn't as long as the hash, which is the length that RFC 7518 sets, with `invalid_signature`. It accepted any length. Only the holder of the private key could make such a signature. If an issuer signs with another salt length, as old releases of jwt-go do, its tokens are refused until it signs with the length of the hash.
 - `crypto.ParseJWKSet` leaves out RSA keys with the ROCA weakness (CVE-2017-15361), whose private key can be computed from the public one, and Ed25519 keys of small order, under which anyone can sign. `crypto.MarshalJWKSet` refuses to write them. This also covers the keys that `keysource.JWKSet` fetches, and the keys of the OAuth plugin's OpenID Connect providers.
 - `crypto.ParseJWKSet` leaves out an Ed25519 key that is not a point on its curve, as it does for an EC key. It kept such a key, which verified no token.
+- `Store.DeleteUser` ends every session of the user on the databases with foreign keys. A sign-in or a second factor that completed during the delete could leave its token in the session cache, which accepted it after the user was gone. With the Redis adapter, that lasted until the session expired, seven days by default. On SQL Server, the delete can now lose a deadlock with such a sign-in. It then deletes nothing and returns an error for which `errs.IsDeadlock` is true, so call it again. See [Delete a user](docs/api/hooks.md#delete-a-user).
 
 ## [0.2.0] - 2026-10-28
 

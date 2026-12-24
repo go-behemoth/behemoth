@@ -79,7 +79,9 @@ type Hooks interface {
 	// the transaction commits. Its error fails the delete and rolls it back.
 	// sessions are the session rows that were deleted with a user, revoked
 	// ones included; the store can't reach the session cache or the session
-	// hook points, so the implementation is told which sessions ended.
+	// hook points, so the implementation is told which sessions ended. Their
+	// State is the one they had. Their RevokedReason is not: DeleteUser
+	// overwrites it to lock the rows.
 	AfterDelete(ctx context.Context, tx *Store, table string, deleted behemoth.Model, sessions []*models.Session) error
 
 	// There is no "committed" call. An implementation that wants to act once

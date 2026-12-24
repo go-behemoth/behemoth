@@ -1237,56 +1237,97 @@ func TestDeletedUsersSessionStaysOutOfTheCache(t *testing.T) {
 	assert.True(t, errs.IsNotFound(err), "the deleted user's token: %v", err)
 }
 
-// pausingDB is a database that runs a function once, just before its next
-// delete of sessions, in a transaction or not. It puts a concurrent
-// operation between Store.DeleteUser's list of a user's sessions and its
-// delete of them.
-type pausingDB struct {
+// steppingDB is a database that counts the statements of its transactions,
+// and runs a function just before one of them. It puts a concurrent operation
+// at any point of Store.DeleteUser.
+type steppingDB struct {
 	behemoth.Database
-	pause *func() // shared with the databases of its transactions
+	*steps
+	inTx bool
 }
 
-func newPausingDB(db behemoth.Database) *pausingDB {
-	return &pausingDB{Database: db, pause: new(func())}
+// steps is shared by a steppingDB and the databases of its transactions.
+type steps struct {
+	at   int    // the statement to run fn before, counted from 1
+	fn   func() // nil once it ran
+	seen []string
 }
 
-// beforeSessionsDelete sets the function to run.
-func (d *pausingDB) beforeSessionsDelete(f func()) { *d.pause = f }
-
-func (d *pausingDB) DeleteMany(ctx context.Context, m behemoth.Model, expr clause.Expression) error {
-	if _, ok := m.(*models.Session); ok {
-		if f := *d.pause; f != nil {
-			*d.pause = nil
-			f()
-		}
+func (s *steps) next(statement string) {
+	s.seen = append(s.seen, statement)
+	if fn := s.fn; fn != nil && len(s.seen) == s.at {
+		s.fn = nil
+		fn()
 	}
+}
+
+func (d *steppingDB) step(statement string, m behemoth.Model) {
+	if d.inTx {
+		d.next(statement + " " + m.SchemaName())
+	}
+}
+
+func (d *steppingDB) FindOne(ctx context.Context, m behemoth.Model, expr clause.Expression) (behemoth.Model, error) {
+	d.step("find", m)
+	return d.Database.FindOne(ctx, m, expr)
+}
+
+func (d *steppingDB) FindMany(ctx context.Context, m behemoth.Model, expr clause.Expression, o *behemoth.QueryOptions) ([]behemoth.Model, error) {
+	d.step("list", m)
+	return d.Database.FindMany(ctx, m, expr, o)
+}
+
+func (d *steppingDB) UpdateOne(ctx context.Context, m behemoth.Model, expr clause.Expression, changes behemoth.M) error {
+	d.step("update", m)
+	return d.Database.UpdateOne(ctx, m, expr, changes)
+}
+
+func (d *steppingDB) UpdateMany(ctx context.Context, m behemoth.Model, expr clause.Expression, changes behemoth.M) error {
+	d.step("update all", m)
+	return d.Database.UpdateMany(ctx, m, expr, changes)
+}
+
+func (d *steppingDB) DeleteMany(ctx context.Context, m behemoth.Model, expr clause.Expression) error {
+	d.step("delete all", m)
 	return d.Database.DeleteMany(ctx, m, expr)
 }
 
-func (d *pausingDB) Transaction(ctx context.Context, fn behemoth.TransactionFunc) error {
+func (d *steppingDB) DeleteOne(ctx context.Context, m behemoth.Model, expr clause.Expression) error {
+	d.step("delete", m)
+	return d.Database.DeleteOne(ctx, m, expr)
+}
+
+func (d *steppingDB) Transaction(ctx context.Context, fn behemoth.TransactionFunc) error {
+	if d.fn == nil {
+		return d.Database.Transaction(ctx, fn)
+	}
 	return d.Database.Transaction(ctx, func(ctx context.Context, tx behemoth.Database) (any, error) {
-		return fn(ctx, &pausingDB{Database: tx, pause: d.pause})
+		return fn(ctx, &steppingDB{Database: tx, steps: d.steps, inTx: true})
 	})
 }
 
-// A session that starts, or moves to a new token, between Store.DeleteUser's
-// list of the user's sessions and its delete of them keeps working from the
-// session cache after the delete (docs/ongoing.md, M35). The delete removes
-// its row by user_id, but the cache entries it ends are those of the
-// sessions it listed, under the tokens they had then. The test fails until
-// that is fixed.
+// No token of a deleted user works from the session cache, whenever during
+// the delete a sign-in creates the user a session, or a promotion moves one to
+// a new token. Store.DeleteUser keeps both out until it has committed, so it
+// tells the session manager about every session that its delete removes.
 //
-// It runs on PostgreSQL and MySQL, where another connection can write the
-// user's sessions while the delete's transaction is open, until the delete
-// reaches them.
+// The operation starts just before each statement of the delete in turn. The
+// delete goes on once the operation has ended, or is waiting for a lock.
+//
+// Two databases can end the delete instead: SQL Server to break a deadlock
+// with a sign-in, and SQLite when a write comes between the delete's first
+// read and its first write (docs/ongoing.md, M12). Such a delete has removed
+// nothing, and the next one succeeds.
 func TestSessionsChangedDuringTheirUsersDeletionStayOutOfTheCache(t *testing.T) {
-	t.Skip("M35")
-	for _, backend := range []string{"sql/postgres", "sql/mysql"} {
+	const waiting = 150 * time.Millisecond // an operation that takes longer waits for a lock
+	// One adapter for each database: the locks are the database's.
+	for _, backend := range []string{"sql/sqlite", "sql/postgres", "sql/mysql", "sql/sqlserver", "mongo"} {
 		t.Run(backend, func(t *testing.T) {
+			t.Parallel()
 			ctx := context.Background()
 			app, err := engine.Prepare(nil, engine.PrepareConfig{})
 			require.NoError(t, err)
-			db := newPausingDB(contractBackends()[backend](t, app.Schemas.All(), app.Resolver))
+			db := &steppingDB{Database: contractBackends()[backend](t, app.Schemas.All(), app.Resolver), steps: &steps{}}
 			inst, err := testutils.Boot(t, ctx, app, db, engine.BootConfig{
 				Crypto: crypto.Config{
 					Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ab", 32)}, Current: 1},
@@ -1297,46 +1338,70 @@ func TestSessionsChangedDuringTheirUsersDeletionStayOutOfTheCache(t *testing.T) 
 			require.NoError(t, err)
 			ac := inst.Auth
 
-			t.Run("a promotion", func(t *testing.T) {
-				u := &models.User{Email: "ada@example.com"}
-				require.NoError(t, ac.Store.CreateUser(ctx, u))
-				pending, _, err := ac.SessionManager.Create(ctx, u.ID, core.SessionMeta{State: models.SessionPending})
-				require.NoError(t, err)
+			operations := map[string]func(userID, pendingID string) (raw string, err error){
+				"a promotion": func(_, pendingID string) (string, error) {
+					_, raw, err := ac.SessionManager.Promote(ctx, pendingID, core.FactorTOTP)
+					return raw, err
+				},
+				"a sign-in": func(userID, _ string) (string, error) {
+					_, raw, err := ac.SessionManager.Create(ctx, userID, core.SessionMeta{State: models.SessionActive})
+					return raw, err
+				},
+			}
+			if backend == "mongo" { // it has no foreign key that refuses the session (docs/api/mongodb.md)
+				delete(operations, "a sign-in")
+			}
+			for name, operation := range operations {
+				for at := 1; ; at++ {
+					u := &models.User{Email: fmt.Sprintf("ada-%d-%d@example.com", len(name), at)}
+					require.NoError(t, ac.Store.CreateUser(ctx, u))
+					pending, _, err := ac.SessionManager.Create(ctx, u.ID, core.SessionMeta{State: models.SessionPending})
+					require.NoError(t, err)
 
-				var raw string
-				db.beforeSessionsDelete(func() {
-					var err error
-					_, raw, err = ac.SessionManager.Promote(ctx, pending.ID, core.FactorTOTP)
-					require.NoError(t, err, "the second factor passes, and the session moves to a new token")
-				})
-				require.NoError(t, ac.Store.DeleteUser(ctx, u.ID))
-				require.NotEmpty(t, raw, "the promotion ran between the delete's list and its delete")
-				_, err = ac.Store.FindSessionByID(ctx, pending.ID)
-				require.True(t, errs.IsNotFound(err), "the delete removed the promoted session's row: %v", err)
-
-				_, err = ac.SessionManager.Validate(ctx, raw)
-				assert.True(t, errs.IsNotFound(err), "the token the promotion gave out: %v", err)
-			})
-
-			t.Run("a sign-in", func(t *testing.T) {
-				u := &models.User{Email: "grace@example.com"}
-				require.NoError(t, ac.Store.CreateUser(ctx, u))
-
-				var sess *models.Session
-				var raw string
-				db.beforeSessionsDelete(func() {
-					var err error
-					sess, raw, err = ac.SessionManager.Create(ctx, u.ID, core.SessionMeta{State: models.SessionActive})
-					require.NoError(t, err, "a sign-in creates its session")
-				})
-				require.NoError(t, ac.Store.DeleteUser(ctx, u.ID))
-				require.NotNil(t, sess, "the sign-in ran between the delete's list and its delete")
-				_, err = ac.Store.FindSessionByID(ctx, sess.ID)
-				require.True(t, errs.IsNotFound(err), "the delete removed the new session's row: %v", err)
-
-				_, err = ac.SessionManager.Validate(ctx, raw)
-				assert.True(t, errs.IsNotFound(err), "the token of the sign-in: %v", err)
-			})
+					var raw string
+					var failed error
+					ended := make(chan struct{})
+					*db.steps = steps{at: at, fn: func() {
+						go func() {
+							defer close(ended)
+							raw, failed = operation(u.ID, pending.ID)
+						}()
+						select {
+						case <-ended:
+						case <-time.After(waiting):
+						}
+					}}
+					err = ac.Store.DeleteUser(ctx, u.ID)
+					reached, seen := db.fn == nil, db.seen
+					*db.steps = steps{}
+					if err != nil {
+						require.True(t, backend == "sql/sqlite" || backend == "sql/sqlserver" && errs.IsDeadlock(err),
+							"%s before statement %d of %q: %v", name, at, seen, err)
+						<-ended
+						left, err := ac.Store.ListSessionsForUser(ctx, u.ID)
+						require.NoError(t, err)
+						require.NotEmpty(t, left, "a delete that failed removes nothing")
+						for _, sess := range left {
+							require.Empty(t, sess.RevokedReason, "nor does it change a session")
+						}
+						stored, err := ac.Store.FindUserByID(ctx, u.ID)
+						require.NoError(t, err)
+						require.Equal(t, u.Email, stored.Email, "nor the user")
+						require.NoError(t, ac.Store.DeleteUser(ctx, u.ID), "the next delete")
+					}
+					if !reached {
+						require.Greater(t, at, 5, "the statements were counted")
+						break
+					}
+					<-ended
+					if failed != nil {
+						t.Logf("%s before %q: %v", name, seen[at-1], failed)
+						continue
+					}
+					_, err = ac.SessionManager.Validate(ctx, raw)
+					assert.True(t, errs.IsNotFound(err), "the token of %s before statement %d, %q: %v", name, at, seen[at-1], err)
+				}
+			}
 		})
 	}
 }

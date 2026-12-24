@@ -92,10 +92,11 @@ func (s *Store) UpdateUserIfEmail(ctx context.Context, id, email string, updates
 // the foreign keys to users:
 //
 //  1. BeforeDelete (data.user.beforeDelete), which may refuse the delete
-//  2. the user's sessions, revoked ones included
-//  3. the user's accounts
-//  4. the tokens and the one-time codes whose subject is the user's id, and
+//  2. the user's accounts
+//  3. the tokens and the one-time codes whose subject is the user's id, and
 //     the user's reserved values
+//  4. the user's sessions, revoked ones included, once no other transaction
+//     can add one or move one to a new token (lockSessionsOf)
 //  5. the user
 //  6. AfterDelete (data.user.afterDelete), whose error rolls all of it back
 //
@@ -122,18 +123,10 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 			return err // the hook's error is the abort; returned as-is
 		}
 
-		// A session that a promotion moves to a new token, or a sign-in
-		// creates, after this list and before the delete below keeps its
-		// cache entry: docs/ongoing.md, M35.
-		sessions, err := tx.ListSessionsForUser(ctx, id)
-		if err != nil {
-			return err
-		}
 		for _, owned := range []struct {
 			model  behemoth.Model
 			column string
 		}{
-			{&models.Session{}, models.SessionUserID},
 			{&models.Account{}, models.AccountUserID},
 			{&models.Token{}, models.TokenSubject},
 			{&models.VerificationCode{}, models.VerificationCodeSubject},
@@ -143,12 +136,54 @@ func (s *Store) DeleteUser(ctx context.Context, id string) error {
 				return err
 			}
 		}
+		sessions, err := tx.lockSessionsOf(ctx, id)
+		if err != nil {
+			return err
+		}
+		if err := tx.db.DeleteMany(ctx, &models.Session{}, eq(models.SessionUserID, id)); err != nil {
+			return err
+		}
 		if err := tx.db.DeleteOne(ctx, &models.User{}, eq(models.UserID, id)); err != nil {
 			return err
 		}
 		// The hook's error rolls the delete back; returned as-is.
 		return tx.hooks.AfterDelete(ctx, tx, models.UserTable, user, sessions)
 	})
+}
+
+// lockSessionsOf returns every session of the user with id, and keeps the
+// list complete until the transaction s is bound to ends: no other
+// transaction can give the user a session, or move one to a new token. It is
+// for DeleteUser only, which deletes the rows in the same transaction: the
+// values it writes to them must never be committed, and the sessions it
+// returns carry the reason it wrote.
+//
+// behemoth.Database has no call that locks a row without changing it, so
+// this changes the rows:
+//
+//   - The user's row gets another email. The insert of a new session waits
+//     for this write, because of its foreign key, and then fails: the user is
+//     gone. It has to be the email. On PostgreSQL such an insert waits only
+//     for a write that changes a column of a unique index.
+//   - Each session's row gets a reason for its revocation. A write that moves
+//     the session to a new token waits for this one, and then finds no row.
+//     On MySQL the write also brings the sessions committed since the
+//     transaction's first read into the list.
+//
+// MongoDB has no foreign keys, so there a new session is still possible. On
+// SQL Server an insert that waits holds locks of its own, which the
+// statements after this one can meet: the database then ends the insert or
+// the delete as the victim of a deadlock.
+func (s *Store) lockSessionsOf(ctx context.Context, id string) ([]*models.Session, error) {
+	if err := s.db.UpdateOne(ctx, &models.User{}, eq(models.UserID, id),
+		behemoth.M{models.UserEmail: id + "@deleted.invalid"}); err != nil {
+		return nil, err
+	}
+	if err := s.db.UpdateMany(ctx, &models.Session{}, eq(models.SessionUserID, id),
+		behemoth.M{models.SessionRevokedReason: "user_deleted"}); err != nil {
+		return nil, err
+	}
+	return s.ListSessionsForUser(ctx, id)
 }
 
 func (s *Store) findUser(ctx context.Context, where clause.Expression) (*models.User, error) {
