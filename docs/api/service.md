@@ -189,7 +189,7 @@ The command needs every secret that the file names, and checks these points:
 
 - whether the secrets can be read, whether each service in `services` has a key in the right form and no other service has the same one, and whether the database can be reached
 - whether the Redis server of `key_value` can be reached
-- whether the certificate and the key of `server.tls` can be read, and make a pair
+- whether the certificate and the key of `server.tls` can be read, and make a pair. A certificate that has expired, isn't valid yet, or [expires soon](#watch-the-certificates-expiry) gives a warning, and the command still succeeds.
 - whether the database has the tables and columns that the service needs
 - whether the source of the master secret still has every version that [values can depend on](secrets.md#the-check-at-start)
 - whether a plugin that sends mail or SMS has the `mail` or `sms` section it needs
@@ -311,6 +311,18 @@ volumes:
 - Mount the whole Secret. Kubernetes doesn't update a file mounted with `subPath`, so a renewed certificate would never arrive.
 - Kubernetes updates the files of a running pod within the kubelet's sync period, one minute by default, plus the delay of its cache. A renewed certificate reaches the service after that, and up to one `interval` later. cert-manager renews a certificate when a third of its lifetime is left, by default, so the delay doesn't matter.
 - Set `scheme: HTTPS` in the pod's probes. The kubelet doesn't verify the certificate of a probe.
+
+#### Watch the certificate's expiry
+
+The service goes on serving a certificate that has expired, and clients that verify it refuse to connect. The log warns you with one of these lines, at the `WARN` level:
+
+- `the certificate expires soon`: less than a sixth of the certificate's lifetime is left, and less than 14 days. A certificate of 90 days gets the line from 14 days before its expiry, and one of 6 days from a day before.
+- `the certificate has expired`
+- `the certificate isn't valid yet`: its first day is in the future, or the machine's clock is wrong.
+
+The line is logged when the service loads the certificate or when the state changes, and then once a day while it holds. Its fields are `certificate`, which is the subject or the DNS names, `valid_from`, and `expires`. The intermediate certificates in `cert_file` are checked too.
+
+cert-manager renews a certificate earlier than that by default, so if you use it, `the certificate expires soon` means that the renewal isn't working. The lines stop once the files hold a new certificate, without a restart.
 
 ### Keep counters and sessions in Redis
 
@@ -456,6 +468,7 @@ At the `INFO` level, these lines report the start, the stop, the certificate, an
 | `ready again` | `/readyz` answered 200 after it had answered 503. |
 | `certificate loaded` | The service loaded the pair of `server.tls`, at the start or after the files changed. Its `expires` field is the certificate's expiry, such as `2027-03-21T09:12:44Z`. |
 | `certificate reload failed` | At the `WARN` level, the files of `server.tls` changed, and the new pair can't be used. The `error` field says why. The service keeps the pair it has. |
+| `the certificate expires soon`, `the certificate has expired`, `the certificate isn't valid yet` | At the `WARN` level, once a day while it holds. See [Watch the certificate's expiry](#watch-the-certificates-expiry). |
 | `stopping` | A signal started the stop. |
 | `stopped` | Every step of the stop finished. The exit code is 0. |
 | `go-redis reported a problem` | At the `WARN` level, the Redis client met a problem, such as a connection that it couldn't open. The `error` field says which. The `component` field is `go-redis`. |

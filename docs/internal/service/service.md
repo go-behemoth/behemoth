@@ -95,6 +95,8 @@ serve
 
 `certificates` holds the served pair in an atomic pointer, which `tls.Config.GetCertificate` reads at each handshake. Its watch reads both files at `server.tls.interval`, and compares the bytes of each with the served pair's. A renewal can change the certificate alone, since cert-manager reused the private key by default before v1.18. A new pair that can't be used is logged at Warn at each interval while the files hold it, as a failed read of the master secret's directory is, and the served pair stays. The key file is read by `secretsource.File`, which refuses a mode that lets other users read it. The watch runs on `serve`'s context, so it ends when the stop begins, and `serve` waits for it before it returns.
 
+Each read of the files also checks the validity of the served certificate and of the intermediate certificates after it (`warnOfExpiry`), since the files of a certificate that nothing renews don't change. The check logs at Warn when its result changes, and again after a day while it holds. `use` clears the last result, so a new certificate with the same problem gets a line of its own.
+
 `ServeTLS`, with the certificate in `TLSConfig`, turns HTTP/2 on as net/http does by default. Turning keep-alives off makes an HTTP/2 connection send GOAWAY once its streams are done, but one that is idle at that moment stays open until `Shutdown` (Go issue 26303). Its client keeps sending requests on it during `server.shutdown_delay`, which still get answers.
 
 `fitMemory` reads `/proc/self/cgroup` for the process's cgroup v2, then `memory.max` in its directory under `/sys/fs/cgroup` and in each one above it, and keeps the smallest. In a container with a cgroup namespace of its own, the default on cgroup v2, that directory is `/sys/fs/cgroup` itself. Without one, as under `--cgroupns=host` or for a systemd unit, the walk up finds a limit set on a parent, such as a slice's `MemoryMax`. It skips a directory without `memory.max`, such as the root of the hierarchy. `serve` gets the root of the file system from `Main` as an `fs.FS`, so the tests give it the files of a cgroup. When the file leaves `password_limit.max_concurrent` out, `fitMemory` sets it. When no limit was found, it applies the same rule to Go's memory limit, which `serve` reads with `debug.SetMemoryLimit(-1)` and passes in, and uses `GOMAXPROCS` when Go has none. That is the library's own default ([ADR-0019](../decisions/0019-sizing-the-password-hash-bound-to-gos-memory-limit.md)), and setting it in `serve` puts the number in the log line. It calls `debug.SetMemoryLimit` only when the environment that `Main` passes has no `GOMEMLIMIT`. As in the runtime, the first entry of the name counts, and an empty value counts as unset. One log line names the values it set, or the reason it found no limit, before the certificate is loaded.
@@ -154,6 +156,7 @@ An override that isn't valid YAML is reported without its value, and without the
 - The example file and the variables on the API page work. `TestDocumentedFile` reads them from the page.
 - The probes answer at their paths, whatever the file mounts. A route at `GET /healthz` or `GET /readyz` fails the start, which `TestServeRefusesARouteAtTheProbesPath` checks.
 - A certificate whose files change is served without a restart, and a new pair that can't be used leaves the served one in place. `TestCertificatesReload` and `TestServeTLS` check both.
+- A certificate that expires soon or has expired is in the log at least once a day. `TestCertificatesWatchWarnsOfExpiry` runs the watch over 120 days of a fake clock.
 - A stop closes the storages last: the server stops taking requests and finishes those in progress, then the instance stops, then the key-value storage and the database close. A step that ran early would fail the requests or lose the queued messages. `TestServeUntilFinishesTheRequestsBeforeTheStop` and `tests/service` check the order.
 
 ## Design decisions
@@ -359,6 +362,19 @@ An override that isn't valid YAML is reported without its value, and without the
 - *An interval with a key, `server.tls.interval`.* The operator can choose it, as `secrets.interval` chooses the master secret's.
 
 **Decision:** an interval with a key. Left out or `0s`, it is 30 seconds, as for `secrets.interval`. The key can't be removed once it ships: if the files are ever watched for changes, it stays as the interval of a fallback poll, or is accepted and documented as unused.
+
+### An expired certificate gets a warning
+
+**Context:** When a renewal stops, the files keep the old certificate, and the service serves it past its expiry. Until 2026-12-25 the log gave the expiry once, at Info, and the first sign was the clients' failures.
+
+**Options considered:**
+
+- *Refuse to start with an expired certificate.* A restart would then take the service down for every client, including the probes, which don't verify the certificate.
+- *A metric with the expiry.* It needs an alert that the operator sets up. cert-manager exports the expiry of the certificates it manages.
+- *A warning in the log, a fixed time before the expiry.* Let's Encrypt issues certificates of 6 days, which would get a warning a week before their expiry from their first day on.
+- *A warning in the log, from a share of the lifetime.*
+
+**Decision:** the last one: a sixth of the lifetime, and 14 days at most. cert-manager renews when a third is left by default, so a renewal that works gives no line, and one that fails has had at least half of that time to try again. The line repeats once a day. At each read, it would repeat 2,880 times a day with the default interval.
 
 ### The service sizes the password hashes to the container's memory
 

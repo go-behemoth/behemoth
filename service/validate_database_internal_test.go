@@ -73,6 +73,15 @@ func TestValidateWithTheDatabaseLoadsTheCertificate(t *testing.T) {
 	require.Equal(t, 0, code, stderr)
 	assert.Contains(t, stdout, "no problem found, and the service can start")
 	assert.NotContains(t, stderr, logCertificateLoaded, "a line at Info")
+	assert.NotContains(t, stderr, logCertificateExpiresSoon)
+
+	// The service starts with an expired certificate, so the command succeeds.
+	expired := newPairValid(t, "localhost", time.Now().Add(-2*time.Hour), time.Now().Add(-time.Hour))
+	m.put(t, expired.certPEM, expired.keyPEM, 0o600)
+	_, code, stdout, stderr = validateOn(t, &testDatabase{}, file, "-database")
+	require.Equal(t, 0, code, stderr)
+	assert.Contains(t, stdout, "no problem found, and the service can start")
+	assert.Contains(t, stderr, logCertificateExpired)
 
 	m.put(t, first.certPEM, first.keyPEM, 0o644)
 	db := &testDatabase{}

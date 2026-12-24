@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
@@ -18,6 +19,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -53,17 +55,34 @@ func renew(t *testing.T, p pair, notAfter time.Time) pair {
 	return pairWith(t, key.(*ecdsa.PrivateKey), notAfter)
 }
 
-// pairWith returns a new certificate for key that expires at notAfter.
+// pairWith returns a new certificate for key that is valid since an hour ago
+// and expires at notAfter.
 func pairWith(t *testing.T, key *ecdsa.PrivateKey, notAfter time.Time) pair {
+	t.Helper()
+	return pairValid(t, key, "localhost", time.Now().Add(-time.Hour), notAfter)
+}
+
+// newPairValid returns a new pair with the common name name, which may be
+// empty, that is valid from notBefore to notAfter.
+func newPairValid(t *testing.T, name string, notBefore, notAfter time.Time) pair {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	return pairValid(t, key, name, notBefore, notAfter)
+}
+
+// pairValid returns a new certificate for key with the common name name,
+// which may be empty, that is valid from notBefore to notAfter.
+func pairValid(t *testing.T, key *ecdsa.PrivateKey, name string, notBefore, notAfter time.Time) pair {
 	t.Helper()
 	serial, err := rand.Int(rand.Reader, big.NewInt(1<<62))
 	require.NoError(t, err)
 	template := &x509.Certificate{
 		SerialNumber:          serial,
-		Subject:               pkix.Name{CommonName: "localhost"},
+		Subject:               pkix.Name{CommonName: name},
 		DNSNames:              []string{"localhost"},
 		IPAddresses:           []net.IP{net.IPv4(127, 0, 0, 1)},
-		NotBefore:             time.Now().Add(-time.Hour),
+		NotBefore:             notBefore,
 		NotAfter:              notAfter,
 		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
 		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
@@ -322,4 +341,137 @@ func TestCertificatesBackgroundStops(t *testing.T) {
 func TestTLSInterval(t *testing.T) {
 	assert.Equal(t, 30*time.Second, TLS{}.interval())
 	assert.Equal(t, time.Minute, TLS{Interval: time.Minute}.interval())
+}
+
+// A certificate that clients refuse gets a warning when it is loaded, and so
+// does one that expires soon: within a sixth of its lifetime, and 14 days at
+// most. A certificate that follows the served one in the file counts too.
+func TestLoadCertificatesWarnsOfExpiry(t *testing.T) {
+	const day = 24 * time.Hour
+	now := time.Now()
+	valid := newPairValid(t, "valid", now.Add(-30*day), now.Add(60*day))
+	soon := newPairValid(t, "soon", now.Add(-80*day), now.Add(10*day))
+	expired := newPairValid(t, "expired", now.Add(-90*day), now.Add(-time.Minute))
+	for name, tc := range map[string]struct {
+		served  pair
+		follows []pair
+		want    string
+		about   pair
+		subject string
+	}{
+		"valid":                          {served: valid},
+		"expired":                        {served: expired, want: logCertificateExpired, about: expired, subject: "CN=expired"},
+		"an intermediate has expired":    {served: valid, follows: []pair{valid, expired}, want: logCertificateExpired, about: expired, subject: "CN=expired"},
+		"the first of two that expired":  {served: expired, follows: []pair{newPairValid(t, "older", now.Add(-90*day), now.Add(-day))}, want: logCertificateExpired, about: expired, subject: "CN=expired"},
+		"expired counts before soon":     {served: soon, follows: []pair{expired}, want: logCertificateExpired, about: expired, subject: "CN=expired"},
+		"the first of two that end soon": {served: soon, follows: []pair{newPairValid(t, "later", now.Add(-80*day), now.Add(11*day))}, want: logCertificateExpiresSoon, about: soon, subject: "CN=soon"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			certPEM := bytes.Clone(tc.served.certPEM)
+			for _, p := range tc.follows {
+				certPEM = append(certPEM, p.certPEM...)
+			}
+			m := newMount(t, certPEM, tc.served.keyPEM)
+			assertExpiryWarning(t, m, tc.want, tc.about, tc.subject)
+		})
+	}
+
+	for name, tc := range map[string]struct {
+		since, left time.Duration // of the lifetime
+		want        string
+	}{
+		"90 days, 15 days before":       {75 * day, 15 * day, ""},
+		"90 days, under 14 days before": {76*day + time.Hour, 14*day - time.Hour, logCertificateExpiresSoon},
+		"6 days, over 1 day before":     {5*day - time.Hour, day + time.Hour, ""},
+		"6 days, under 1 day before":    {5*day + time.Hour, day - time.Hour, logCertificateExpiresSoon},
+		"a year, 15 days before":        {350 * day, 15 * day, ""},
+		"not valid yet":                 {-time.Hour, 90 * day, logCertificateNotValidYet},
+	} {
+		t.Run(name, func(t *testing.T) {
+			// Without a common name, the warning names the DNS names.
+			p := newPairValid(t, "", now.Add(-tc.since), now.Add(tc.left))
+			assertExpiryWarning(t, newMount(t, p.certPEM, p.keyPEM), tc.want, p, "localhost")
+		})
+	}
+}
+
+// assertExpiryWarning loads the pair of m, and checks that the log has the
+// warning want about the certificate of about, named subject, or none when
+// want is empty.
+func assertExpiryWarning(t *testing.T, m *mount, want string, about pair, subject string) {
+	t.Helper()
+	out := &logBuffer{}
+	_, err := loadCertificates(t.Context(), m.settings(0), debugLog(out))
+	require.NoError(t, err, "the certificate is served all the same")
+	lines := out.lines(t)
+	assert.Equal(t, logCertificateLoaded, lines[0]["msg"])
+	if want == "" {
+		assert.Len(t, lines, 1, out.String())
+		return
+	}
+	require.Len(t, lines, 2, out.String())
+	assert.Equal(t, "WARN", lines[1]["level"])
+	assert.Equal(t, want, lines[1]["msg"])
+	assert.Equal(t, subject, lines[1]["certificate"])
+	assert.Equal(t, about.cert.NotBefore.UTC().Format(time.RFC3339), lines[1]["valid_from"])
+	assert.Equal(t, about.expiresInLog, lines[1]["expires"])
+}
+
+// Without a renewal, the log has a warning each day from 14 days before the
+// expiry, another once the certificate has expired, and one each day after
+// that. A new certificate ends them. The test runs on synctest's clock.
+func TestCertificatesWatchWarnsOfExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const day = 24 * time.Hour
+		start := time.Now()
+		first := newPairValid(t, "first", start, start.Add(90*day))
+		m := newMount(t, first.certPEM, first.keyPEM)
+		out := &logBuffer{}
+		c, err := loadCertificates(t.Context(), m.settings(time.Hour), debugLog(out))
+		require.NoError(t, err)
+		stop := c.background(t.Context())
+		defer stop()
+		// at waits until after has passed since start, and for the read of the
+		// files at that time.
+		at := func(after time.Duration) {
+			time.Sleep(time.Until(start.Add(after + time.Minute)))
+			synctest.Wait()
+		}
+
+		at(76 * day)
+		assert.Empty(t, out.withMessage(t, logCertificateExpiresSoon), "14 days are left")
+		at(76*day + time.Hour)
+		assert.Len(t, out.withMessage(t, logCertificateExpiresSoon), 1)
+		at(77 * day)
+		assert.Len(t, out.withMessage(t, logCertificateExpiresSoon), 1, "a day hasn't passed")
+		at(77*day + time.Hour)
+		assert.Len(t, out.withMessage(t, logCertificateExpiresSoon), 2)
+
+		at(90 * day)
+		assert.Len(t, out.withMessage(t, logCertificateExpiresSoon), 14)
+		assert.Empty(t, out.withMessage(t, logCertificateExpired))
+		at(90*day + time.Hour)
+		assert.Len(t, out.withMessage(t, logCertificateExpired), 1, "at the next read, and not a day after the last warning")
+		at(92*day + time.Hour)
+		assert.Len(t, out.withMessage(t, logCertificateExpired), 3)
+
+		second := newPairValid(t, "second", time.Now(), time.Now().Add(90*day))
+		m.put(t, second.certPEM, second.keyPEM, 0o600)
+		at(120 * day)
+		assert.Equal(t, second.cert.SerialNumber, serial(t, c))
+		assert.Len(t, out.withMessage(t, logCertificateExpired), 3, "the new certificate ends the warnings")
+		assert.Len(t, out.withMessage(t, logCertificateExpiresSoon), 14)
+
+		// Another certificate with the same problem gets its own warning.
+		third := newPairValid(t, "third", start, time.Now().Add(-time.Hour))
+		m.put(t, third.certPEM, third.keyPEM, 0o600)
+		at(120*day + time.Hour)
+		fourth := newPairValid(t, "fourth", start, time.Now().Add(-time.Hour))
+		m.put(t, fourth.certPEM, fourth.keyPEM, 0o600)
+		at(120*day + 2*time.Hour)
+		expired := out.withMessage(t, logCertificateExpired)
+		require.Len(t, expired, 5)
+		assert.Equal(t, "CN=third", expired[3]["certificate"])
+		assert.Equal(t, "CN=fourth", expired[4]["certificate"])
+	})
 }
