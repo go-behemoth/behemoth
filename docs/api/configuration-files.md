@@ -82,6 +82,8 @@ Each kind of option takes one kind of value:
 - Lists, such as `reserved`: a list. It replaces the option's default list.
 - Limits, such as `request_limit`: a map of `max`, the attempts allowed, and `window`, a duration. Set both, or neither for the default. `BuildPlugins` refuses a limit with only one of them.
 - Groups of options, such as `reset` in the `emailpassword` section: a map of the group's keys.
+- Lists of groups, such as `callouts` in the `webhooks` section: a list with a map for each group.
+- Groups that you name, such as `events` in the `webhooks` section: a map from each name to the group's keys.
 
 ## Options a file can't set
 

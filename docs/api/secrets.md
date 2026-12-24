@@ -164,7 +164,7 @@ The OAuth plugin reads its client secret for each request to the provider's toke
 
 A configuration file names the database's DSN the same way, under `dsn`. `database.Open` reads it once, so a new database password takes a restart. The URL of a Redis server works the same way, under `url`, with `keyvalue.Open`. See [Open the database](configuration-files.md#open-the-database) and [Open a key-value storage](configuration-files.md#open-a-key-value-storage).
 
-The secret that signs posted mail and SMS messages can be in a `File` or a `Variable` too, or in a `Dir`. It has a form of its own, `whsec_` and base64, which `behemoth secret generate -webhook` prints. The senders read it for each message. See [Rotate the signing secret](message-posting.md#rotate-the-signing-secret).
+The secret that signs posted mail and SMS messages can be in a `File` or a `Variable` too, or in a `Dir`. It has a form of its own, `whsec_` and base64, which `behemoth secret generate -webhook` prints. The senders read it for each message. The [`webhooks`](webhooks.md) plugin signs its requests with a secret of the same form. See [Rotate the signing secret](message-posting.md#rotate-the-signing-secret).
 
 The key of a service that calls Behemoth can be in any of the three. Only a `Dir` lets you replace it without a restart: it is read again every `Interval`, and every key in it works. See [Service keys](service-keys.md).
 

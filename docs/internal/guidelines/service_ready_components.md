@@ -96,14 +96,16 @@ An interface the application implements is easiest to carry over a network when 
 
 ### A hook payload can leave the process
 
-Hook handlers are planned to be reachable as HTTP callouts and events. A point's payload and result are then sent to another system.
+The `webhooks` plugin sends hook points to other services: a before point as a callout, and an after or a failed point as an event. [Its page](../plugins/webhooks.md) describes both. Any point can be named in its options, so the payload or the result of a new point can reach another system.
 
 A payload and a result follow these rules:
 
 - A payload is a `behemoth.M` of plain values, and a result is a model or a small struct. Avoid a payload that holds a function, a channel or a handle.
-- A credential sits under a key the telemetry redactor knows: `password`, `token`, `secret`, `hash`, `cookie`, `authorization`, or a key that ends in one of them. The sign-in payload holds the password under `password`. A key such as `pw` would pass a forwarder unredacted.
+- A credential sits under a key the telemetry redactor knows: `password`, `token`, `secret`, `hash`, `cookie`, `authorization`, or a key that ends in one of them. The sign-in payload holds the password under `password`. A key such as `pw` would reach the receiver.
 - A before handler answers with data: a changed payload, or a typed error with a code. A point whose handler is expected to change a shared object in place can't be answered from another process.
 - A new point's payload keys are listed in `docs/api/hooks.md`.
+- The type of a result is one that the plugin knows (a user, a session, a token, a sign-in), or implements `core.AuditSubject`. The event of any other result says only which user it is about.
+- `TestNoEventHoldsACredential` fires every after and failed point that is declared, and fails for a new one until its result is in the test's list.
 
 ### State lives on a value, not in the package
 
@@ -177,7 +179,7 @@ The framework and storage adapters are modules of their own, and the root `go.mo
 Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted title, unless noted:
 
 - `emailpassword.Options.ValidatePassword` and `ValidateEmail` are functions, and their common uses have no data form yet. "A configuration file can't turn on a breached-password check" and "A configuration file can't limit sign-up to some email domains".
-- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions, so a file can't carry them. The service has no tables but the plugins', and hook handlers over the network are step 5 of the standalone service in `docs/plans.md` (noted here, with no entry).
+- `BootConfig.Hooks` and `PrepareConfig.Schema` are functions, so a file can't carry them. The service has no tables but the plugins', and its operator handles hook points with the `webhooks` plugin (noted here, with no entry).
 - `outbound.Options.Transport` is an interface with no plain-value form for a proxy or a CA bundle, and the default transport takes the proxy from the environment. "A proxy and certificate authorities of their own need a Go transport".
 - The mail and SMS queues are in memory and do not retry. `Instance.Close` sends what is queued at shutdown, but the messages queued in a replica that is killed are lost. "The background mail queue is in memory and does not retry".
 

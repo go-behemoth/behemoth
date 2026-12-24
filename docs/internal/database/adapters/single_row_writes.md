@@ -76,6 +76,7 @@ Between 7 and 11 of the 20 calls failed in the runs observed, on both databases.
 - Two transactions of several statements that lock the same rows in a different order, such as two writes whose hook handlers write other tables.
 - Two deletes of many rows at the same moment, such as `Store.Purge` in two replicas. Each waits for rows the other has locked. See [Purges, and the writes that meet them, run again after a deadlock](#purges-and-the-writes-that-meet-them-run-again-after-a-deadlock).
 - A delete of many rows and a request that writes one of them, such as a purge and a new window on an expired counter.
+- On MySQL, a delete over a range and a transaction that inserts two rows next to it. The delete locks a gap and waits for the first new row, and the second one waits for the gap. The clean-up of the `webhooks` plugin met this with sign-ups, and deletes its rows one by one for that reason: see [One delete for each row](../../plugins/webhooks.md#one-delete-for-each-row-mysql).
 - Two statements that reach one row through different indexes.
 
 The adapters classify a deadlock, and `errs.IsDeadlock` reports it: SQLSTATE `40P01` on PostgreSQL, error 1213 on MySQL, and error 1205 on SQL Server. GORM and Bun use `adapters.Deadlock`, which needs no knowledge of the driver. The error keeps the category, code, and messages of any other database error, because `DefaultErrorMapper` sends the code to the client.

@@ -30,11 +30,13 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/plugins` | the plugins, booted by `engine.Boot` over SQLite | nothing |
 | `tests/engine` | the `Instance` that `engine.Boot` returns: what `Close` stops and waits for, and how a `Boot` that fails stops what it started | nothing |
 | `tests/service` | the standalone service's program, run as a process with a configuration file | Docker: PostgreSQL, MySQL, and Redis containers |
-| `tests/image` | the image of the standalone service, built from `service/Dockerfile`, run as a container with a mounted file and mounted secrets | Docker: the image, and PostgreSQL and MySQL containers on one network |
+| `tests/image` | the image of the standalone service, built from `service/Dockerfile`, run as a container with a mounted file and mounted secrets, and the webhook receiver of `examples/service` | Docker: the image, PostgreSQL and MySQL containers on one network, and a Node.js container |
 | `tests/gateway` | nginx and Traefik in front of a service, each checking its requests with `GET /session` | Docker: nginx and Traefik containers, which reach the host's ports |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
 
 Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. It also gives a rate-limit count a minute instead of the default 500 milliseconds, because a CI runner's disk can stall for longer than that. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
+
+The store contract opens SQLite with `_synchronous=OFF`. SQLite has one write lock, and a commit that syncs the disk holds it for longer, so on a slow disk a contract with several writers can fail for want of the lock. `TestWebhookCleanUpLeavesRoomForWrites` measures how long the lock is held, so its database does sync.
 
 The container suites start the oldest release of each database that Behemoth supports ([`docs/api/supported-databases.md`](../../api/supported-databases.md)). A `BEHEMOTH_TEST_*_IMAGE` variable names another image. `tests/image` builds the image of the service with the `docker` command, unless `BEHEMOTH_TEST_SERVICE_IMAGE` names one that is built already.
 

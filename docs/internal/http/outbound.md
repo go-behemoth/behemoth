@@ -46,9 +46,9 @@ Non-goals:
 
 ### URLs that carry a credential or a key
 
-`CheckURL` refuses a URL that is not absolute, carries credentials or a fragment, or is not `https`, except `http` on a loopback address for development. The OAuth plugin applies it to an issuer and to the endpoints of a discovery document, `keysource.NewJWKSet` to a key set's URL, and `webhook.NewPoster` to the URL it posts to. Over plain `http`, an attacker on the path could read a client secret, or serve keys of their own and sign tokens with them.
+`CheckURL` refuses a URL that is not absolute, carries credentials or a fragment, or is not `https`, except `http` on a loopback address for development. The OAuth plugin applies it to an issuer and to the endpoints of a discovery document, `keysource.NewJWKSet` to a key set's URL, and `webhook.NewPoster` to the URL it posts to, which covers posted messages, hook callouts, and events. Over plain `http`, an attacker on the path could read a client secret, or serve keys of their own and sign tokens with them.
 
-The client does not apply it to every call. A call to a service on the same network, such as a hook callout, may be plain `http`. No rule refuses an address because it is private: see *No address guard for the URLs of a configuration file*.
+The client does not apply it to every call. The code that takes the URL does. No rule refuses an address because it is private: see *No address guard for the URLs of a configuration file*.
 
 ### The span
 
