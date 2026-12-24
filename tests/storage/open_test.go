@@ -7,6 +7,7 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
 	"github.com/stretchr/testify/assert"
@@ -155,4 +156,64 @@ func TestMySQLOpener(t *testing.T) {
 		assert.NotContains(t, err.Error(), "wrong-hunter2")
 		assert.NotContains(t, err.Error(), bad)
 	})
+}
+
+// Each DSN has a mistake that makes at least one of its drivers quote the
+// password, or a piece of it, in the error. The password is "hun" and "ter2"
+// with a special character between them, or "hunter2" where another part of
+// the DSN is missing. The test needs no server.
+func TestOpenersShowNoPieceOfThePassword(t *testing.T) {
+	// The PostgreSQL drivers take a missing host and port from here. Port 1
+	// refuses, and a server on this machine isn't asked.
+	t.Setenv("PGHOST", "127.0.0.1")
+	t.Setenv("PGPORT", "1")
+
+	postgresDSNs := []string{
+		"postgres://app:hun/ter2@127.0.0.1:1/app",
+		"postgres://app:hun?ter2@127.0.0.1:1/app",
+		"postgres://app:hun#ter2@127.0.0.1:1/app",
+		"postgres://app:hun%zter2@127.0.0.1:1/app",
+		"postgres://app:hun@ter2@127.0.0.1:1/app",
+		"postgres://app:x@hun/ter2@127.0.0.1:1/app",
+		`postgres://app:hun\ter2@127.0.0.1:1/app`,
+		`postgres://app:hun"ter2@127.0.0.1:1/app`,
+		"postgres://app:hunter2/app",
+		"postgres://app:hunter2",
+		"postgres://app:hunter2127.0.0.1:1/app",
+		"postgres://127.0.0.1:1/app?user=app&password=hun&ter2",
+		"host=127.0.0.1 port=1 user=app password=hun ter2 dbname=app",
+		"host=127.0.0.1 port=1 user=app dbname=app password=hun ter2",
+		"host=127.0.0.1 port=1 user=app dbname=app password=hun\u00a0ter2",
+		"host=127.0.0.1 port=1 password='hun'ter2' user=app",
+		"app:hun ter2@127.0.0.1:1/app",
+	}
+	mysqlDSNs := []string{
+		"app:hunter2/app",
+		"app:hun/ter2@tcp(127.0.0.1:1)",
+		"app:hunter2tcp(127.0.0.1:1)/app",
+		"app:hunter2(127.0.0.1:1)/app",
+		"app:x@hunter2/app",
+	}
+	for name, tc := range map[string]struct {
+		opener database.Opener
+		dsns   []string
+	}{
+		"lib/pq": {postgres.Opener("postgres"), postgresDSNs},
+		"pgx":    {postgres.Opener("pgx"), postgresDSNs},
+		"mysql":  {mysql.Opener("mysql"), mysqlDSNs},
+	} {
+		for _, dsn := range tc.dsns {
+			t.Run(name+": "+dsn, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+				defer cancel()
+				cfg := database.Config{Adapter: tc.opener.Name, DSN: dsnFrom(dsn)}
+				_, err := database.Open(ctx, []database.Opener{tc.opener}, cfg, nil, nil)
+				require.ErrorContains(t, err, "the DSN isn't well formed")
+				text := fmt.Sprintf("%v %+v", err, err)
+				assert.NotContains(t, text, "hun")
+				assert.NotContains(t, text, "ter2")
+				assert.NotContains(t, text, "%zt")
+			})
+		}
+	}
 }

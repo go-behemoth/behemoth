@@ -306,7 +306,17 @@ A database that refuses the login, or doesn't answer, gives the driver's error:
 database.Open: open the postgres database: the database didn't answer: failed to connect to `user=app database=app`: db:5432 (db): failed SASL auth: FATAL: password authentication failed for user "app" (SQLSTATE 28P01)
 ```
 
-No error shows the DSN or its password. Some drivers quote the DSN when they can't parse it, password included, so `database.Open` replaces both with `[redacted]` in the driver's error. An error it changed doesn't wrap the driver's error, whose text still holds them, so `errors.As` doesn't find the driver's type in it.
+A driver's error can quote the DSN or its password, so `database.Open` replaces both with `[redacted]`. An error it changed doesn't wrap the driver's error, whose text still holds them, so `errors.As` doesn't find the driver's type in it.
+
+When the DSN isn't well formed, a driver's error can also quote a piece of the password. If the connection fails with such a DSN, the PostgreSQL and MySQL openers return a configuration error that says how to write the DSN, and leave out the driver's error:
+
+```text
+database.Open: open the postgres database: postgres.Opener: the connection failed, and the driver's error is left out, since it can quote a piece of the password: the DSN isn't well formed. Write it as postgres://user:password@host:5432/name, with the special characters of the password percent-encoded, such as %40 for @, %2F for /, %3F for ?, %23 for #, and %25 for %. Or write it as host=... user=... password='...' dbname=..., with \' for a quote in the password and \\ for a backslash
+```
+
+Correct the DSN, and the next failure shows the driver's error again.
+
+A DSN without its host can still look complete when the password has an unescaped `@`. In `postgres://app:one@two/name`, `two` is read as the host, and the error names it.
 
 A mistake in the list of openers stops `database.Open` whatever the file names:
 

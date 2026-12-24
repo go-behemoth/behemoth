@@ -194,7 +194,7 @@ An override that isn't valid YAML is reported without its value, and without the
 
 **Context:** `behemothd` can open the databases that have an opener (`storage/database`). Step 3d built two.
 
-**Decision:** PostgreSQL through pgx, and MySQL through go-sql-driver, chosen by the user. Both drivers are pure Go, so the image stays a static binary built with `CGO_ENABLED=0`. pgx masks the password in its errors, while lib/pq quotes a URL that it can't parse, password included, as step 3d found. Redis is the one key-value storage, through go-redis, which is pure Go too. go-redis links the code of every Redis command, and the stripped binary grew from 25.7 MB to 36.2 MB with it. A database without an opener, such as SQLite or SQL Server, needs an opener and a custom build: see *The parts are an argument of `Main`*.
+**Decision:** PostgreSQL through pgx, and MySQL through go-sql-driver, chosen by the user. Both drivers are pure Go, so the image stays a static binary built with `CGO_ENABLED=0`. pgx masks the password in its errors, while lib/pq quotes a URL that it can't parse, password included, as step 3d found. Either can quote a piece of the password when the DSN isn't well formed, and the opener then leaves the driver's error out (see [`../database/adapters/opening.md`](../database/adapters/opening.md)). Redis is the one key-value storage, through go-redis, which is pure Go too. go-redis links the code of every Redis command, and the stripped binary grew from 25.7 MB to 36.2 MB with it. A database without an opener, such as SQLite or SQL Server, needs an opener and a custom build: see *The parts are an argument of `Main`*.
 
 ### No address guard on the file's URLs
 
