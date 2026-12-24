@@ -6,7 +6,7 @@ A metric says that sign-in is slow. A trace says where one slow sign-in spent it
 
 The code lives in:
 
-- `telemetry/tracer.go`: `Tracer`, `Span`, `NoOpTracer`, `WithTracer`, the span names, `Telemetry.StartSpan`, `SpanFrom`, `FinishSpan`, `IsSystemFailure`
+- `telemetry/tracer.go`: `Tracer`, `Span`, `NoOpTracer`, `WithTracer`, the span names, `Telemetry.StartSpan`, `ContextWithoutSpans`, `SpanFrom`, `FinishSpan`, `IsSystemFailure`
 - `httpapi/router.go`: `Router.withTracing`
 - `store/instrument.go`: `WithTelemetry`, `instrumentedDB`
 - `dispatch/dispatcher.go`: `DefaultDispatcher.chainSpan`, `handlerSpan`
@@ -14,6 +14,7 @@ The code lives in:
 - `auth/session.go`, `auth/token.go`: the span wrappers around `Create`, `Get`, `Revoke`, `Issue`, `Consume`
 - `crypto/password_hasher.go`: the spans of `Argon2idHasher.Hash` and `Verify`
 - `migration/runner.go`: `applyTraced`
+- `plugins/webhooks/sender.go`: the span of a delivery, in `sender.start`
 - `telemetry/adapters/otel/`: the OpenTelemetry backend, in its own module
 - `telemetry/telemetrytest`: the recording tracer
 
@@ -40,6 +41,7 @@ The tracer is the one sink set by an option, `telemetry.WithTracer(t)`, and not 
 | Helper | Use |
 | --- | --- |
 | `Telemetry.StartSpan(ctx, name, attrs)` | starts a span. Safe on a nil `Telemetry`, where it starts nothing. Also keeps the span on the context for `SpanFrom`. |
+| `telemetry.ContextWithoutSpans(ctx)` | a context on which `StartSpan` starts nothing, for [background work](#background-work) that repeats |
 | `Telemetry.TracingEnabled()` | false for `NoOpTracer`. Checked before building attributes on a hot path. |
 | `telemetry.SpanFrom(ctx)` | the innermost span `StartSpan` put on the context, or one that records nothing |
 | `telemetry.FinishSpan(span, err)` | describes `err` on the span and ends it |
@@ -73,8 +75,9 @@ A sign-up looks the email address up and expects to find nothing. If that lookup
 | `behemoth.ratelimit.check` | `rule`, `result` | `DefaultRateLimiter.evaluate` |
 | `behemoth.migration.apply` | `id`, `baseline` | `DefaultMigrationRunner.applyTraced` |
 | `behemoth.outbound.request` | `method`, `host`, `status` | `outbound.roundTripper.RoundTrip`; ends when the answer's body is closed. See [`../http/outbound.md`](../http/outbound.md). |
+| `behemoth.webhook.deliver` | `target`, `point`, `webhook_id`, `attempt`, `result` | `sender.start` of the webhooks plugin. See [`../plugins/webhooks.md`](../plugins/webhooks.md#one-trace-for-each-attempt). |
 
-Names are constants in `telemetry/tracer.go`. Attribute keys are the `Attr` constants of the metrics, plus `AttrRequestID` and `AttrErrorCode`. The same bounded-value rule applies, with one exception: `request_id` is unique per request, which is fine on a span and would not be on a metric.
+Names are constants in `telemetry/tracer.go`. Attribute keys are the `Attr` constants of the metrics, plus `AttrRequestID` and `AttrErrorCode`. `webhook_id` and `attempt` are named as in the plugin's log lines. The same bounded-value rule applies, with two exceptions: `request_id` is unique per request, and `webhook_id` per event. That is fine on a span and would not be on a metric.
 
 The trace of a sign-up through the example application, as Jaeger received it, is shown in [`telemetry.md`](telemetry.md#seen-working).
 
@@ -130,6 +133,30 @@ Because the adapter is called with the span's context, a driver's own instrument
 A span covers the wait for room under the hasher's bound as well as the hash. `behemoth.password.wait` gives the wait on its own. A refusal with `server_busy` sets `error_code` and `error_category` on the span and does not fail it. See [`../crypto/passwords.md`](../crypto/passwords.md).
 
 Until the context was added, the email/password plugin started these spans around its calls, and another plugin that hashed a password was not traced.
+
+### Background work
+
+No request encloses background work, so the first span that it starts is the root of a trace. A store operation starts a span by itself. A loop that reads a table every few seconds would therefore make one trace for each read, whether or not it finds a row.
+
+- **A poll runs on `telemetry.ContextWithoutSpans(ctx)`.** Its duration and its errors are still in `behemoth.store.duration` and `behemoth.store.errors`, and the loop logs its own failures.
+- **A piece of work that the poll finds gets a span of its own.** The store operations and the calls to other services nest under it, so the work is one trace.
+
+The senders of the webhooks plugin follow both rules, and its clean-up has no spans at all. The purges that `Boot` starts follow neither. A purge runs up to six deletes, each a trace of its own, and at an interval of an hour that is at most 144 traces a day.
+
+`[Limit]` `ContextWithoutSpans` holds back the spans of `Telemetry.StartSpan` only. A database driver with instrumentation of its own, such as `otelsql`, still starts a span for each statement of a poll. The application can filter those in the driver's options.
+
+### Spans are held back through the context
+
+**Context:** The webhook sender reads its table every 5 seconds for each target. With a span for each read, an idle target made about 17,000 traces a day in each replica.
+
+**Options considered:**
+
+- *Leave it to the sampling of the tracing backend.* It needs no code. A sampler that keeps a tenth of the traces also drops nine of ten sign-ins, and the claim, the request, and the result of a delivery would stay separate traces.
+- *A `Store` without telemetry for the polls.* The polls would have no metrics either, and those show a slow or failing database.
+- *An option of the store operation.* `behemoth.Database` is implemented by every adapter, and none of them needs to know about spans.
+- *A mark on the context.* `StartSpan` is the one place that starts spans, so one check covers the store, the outbound client, and everything else.
+
+**Decision:** the mark on the context, built on 2026-12-24. The code that knows that its work repeats sets it.
 
 ## The OpenTelemetry adapter
 

@@ -364,7 +364,7 @@ The other probes had these results:
 - With two clean-ups at once, 9 of 31 failed without it, and none of 289 with it.
 - With eight writers, 23 of 48 failed without it, and 2 of 335 with it. Without any clean-up, 1 of 369 failed. That is SQLite's own limit under so many writers.
 
-## Logs and metrics
+## Logs, metrics, and traces
 
 | Level | Message | When |
 | --- | --- | --- |
@@ -379,9 +379,36 @@ No line has the body of an event, which holds personal data.
 
 `behemoth.webhook.callouts` counts each callout once by `point` and `result`: `continue`, `reject`, or `error`. `behemoth.webhook.deliveries` counts each attempt by `target` and `result`: `delivered`, `retry`, or `failed`. The names of points and targets come from the options, so the number of series is bounded.
 
+### One trace for each attempt
+
+With a tracer, an attempt to deliver an event is one trace:
+
+```
+behemoth.webhook.deliver      target, point, webhook_id, attempt, result
+  behemoth.store.update_one     the claim
+  behemoth.outbound.request     the request, with the receiver's status
+  behemoth.store.delete         the result: update_one after a failure
+```
+
+`sender.start` starts the span before the claim, and the goroutine of the request ends it. The span is started from `batch.sending`, the context that ends 5 seconds after a stop, because the request has to end with it. The claim and the write of the result also use the values of this context, but `statement` keeps them from ending with it.
+
+| What happened | `result` | The span |
+| --- | --- | --- |
+| the receiver answered `2xx` | `delivered` | not failed |
+| the attempt failed | `retry`, or `failed` for the last one | failed, with the reason |
+| the result couldn't be stored | the result of the request | failed, with the database's error |
+| another sender claimed the row first | `skipped` | not failed. It has no `attempt`, and the metric doesn't count it |
+| the claim failed or panicked | none | failed |
+
+`sender.count` sets `result` on the span and counts it in the metric, so the two agree.
+
+The log lines of an attempt are written with the span's context. A logger with `behemothotel.WithTraceIDs`, such as the service's, then adds the trace's ID to `webhook event not delivered`.
+
+The polls and the clean-up have no spans (`telemetry.ContextWithoutSpans`). A poll runs every 5 seconds for each target, and the clean-up deletes one row at a time, so each statement would be a trace of its own. [Spans are held back through the context](../telemetry/tracing.md#spans-are-held-back-through-the-context) has the options that were rejected. The read in `Init` keeps its span.
+
 ## What the plugin needed elsewhere
 
-These changes are useful outside the plugin and were made before it:
+These changes are useful outside the plugin:
 
 | Change | Where | Why the plugin needs it |
 | --- | --- | --- |
@@ -389,6 +416,7 @@ These changes are useful outside the plugin and were made before it:
 | `telemetry.RedactsKey` returns the check of a key alone | `telemetry/redact.go` | logs, audit metadata, and receivers go by one list of names |
 | the redactor looks inside lists | same | it copied a list as it was, so a password in a list of a request's own fields reached the logs |
 | `core.BackgroundPlugin` | `core/plugins.go`, `engine/background.go` | a sender has to run for as long as the process does |
+| `telemetry.ContextWithoutSpans` keeps spans from being started | `telemetry/tracer.go` | a poll every 5 seconds would be a trace each time |
 | a list read that ends early is an error | every storage adapter | `Due` returned no rows after a lost deadlock on SQL Server |
 
 `Send` has these rules:
@@ -520,7 +548,7 @@ The receiver uses the network of `serve` (`network_mode: service:serve`), becaus
 - Each event costs an insert for each target. `auth.signIn.failed` fires for every wrong password that the rate limits let through.
 - The outbox holds personal data until delivery, or for up to 7 days, also after the user is deleted.
 - A receiver on plain `http` has to be on a loopback address, because of `outbound.CheckURL`. A receiver in its own container needs `https`, or the network namespace of the service. `examples/service` uses the second.
-- Each poll is a trace of its own when a tracer is configured, about 17,000 a day for each target and replica (`docs/ongoing.md`, L102).
+- The trace of a delivery has no link to the request that caused the event. A link needs a column for the trace's ID, and a way to add links to `telemetry.Span`. Until then, the `webhook_id` connects the attempts of one event.
 - The table stays when the plugin is removed, as every table does ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)).
 
 Deferred:
@@ -551,6 +579,7 @@ The tests of the schedule, the lease, the waits, and a stop run in virtual time 
 | `TestSenderDelivers`, `TestSenderGivesUpAfterTheSchedule`, `TestRetryWaitHasJitter`, `TestSenderFollowsTheSecret` | same | one delivery, ten attempts, and a rotated secret |
 | `TestSlowTargets`, `TestSenderWakesUp`, `TestSenderRestsWithoutAClaim` | same | the loop |
 | `TestRowOfADeadSender`, `TestEndOfAnEventIsReportedOnce` | same | the lease, and one report for each end |
+| `TestDeliveryIsOneTrace`, `TestClaimThatPanics`, `TestPollsAreNotTraced` | same | the spans of each outcome, and none for the polls and the clean-up |
 | `TestSenderStops`, `TestSenderStopsDuringAStatement` | same | a stop during a request, a read, and a claim |
 | `TestSenderOutlivesTheDatabase`, `TestSenderStatementsHaveALimit` | same | a database that fails, panics, or hangs |
 | `TestCleanUpRunsWithoutTargets`, `TestCleanUpsAreSpread`, `TestCleanUpStopsInAPause` | same | the clean-up's timer |
@@ -564,6 +593,7 @@ The tests of the schedule, the lease, the waits, and a stop run in virtual time 
 | `TestWebhooksSendEventsUntilClose` | same | `Boot` and `Close` around the sender |
 | `TestNoEventHoldsACredential`, `TestWebhooksSendTheEventsOfFlows` | `tests/plugins/webhook_events_test.go` | every after and failed point of core and the plugins, and the events of real flows |
 | `TestWebhooks` | `tests/service/webhooks_test.go` | the built program on PostgreSQL. `CalloutsAndEvents` has two replicas and a receiver that goes down. `AReplicaIsKilled` waits for the real lease, about a minute |
+| `TestCommands/*/Traces` | `tests/service/traces_test.go` | the built program sends a delivery over OTLP as one trace, and its log line has the trace's ID |
 | `TestExampleReceiver` | `tests/image/receiver_test.go` | the receiver of `examples/service`, in the image that `compose.yaml` names |
 
 The changes elsewhere have tests of their own:
@@ -572,6 +602,7 @@ The changes elsewhere have tests of their own:
 | --- | --- | --- |
 | `TestPosterSendsAMessageAgainUnderItsID`, `TestPosterSendReturnsTheAnswer`, `TestPosterSendLimitsTheAnswer`, `TestPosterSendRefusesAnUnusableID`, `TestPosterSendWithoutAnAnswer` | `webhook/poster_test.go` | `Poster.Send` |
 | `TestRedactionLooksInsideLists`, `TestRedactsKeyAgreesWithRedact` | `telemetry/telemetry_test.go` | the redactor |
+| `TestContextWithoutSpans` | same | `ContextWithoutSpans` |
 | `TestBackgroundWorkRunsUntilClose` and the other tests of the file | `tests/engine/background_test.go` | `core.BackgroundPlugin` |
 | `TestAReadThatFailsPartwayIsAnError` | `tests/storage/broken_reads_test.go` | every SQL adapter, over a driver whose reads fail partway |
 | `ReadsThatEndEarly` | `tests/store/ended_read_contract_test.go` | the same on each database |

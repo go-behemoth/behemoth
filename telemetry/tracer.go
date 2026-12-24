@@ -85,6 +85,10 @@ const (
 	// through a client of package outbound. It ends when the answer's body
 	// is closed.
 	SpanOutboundRequest = "behemoth.outbound.request"
+
+	// SpanWebhookDeliver is one attempt of the webhooks plugin to deliver an
+	// event: the claim of the event, the request, and the write of the result.
+	SpanWebhookDeliver = "behemoth.webhook.deliver"
 )
 
 // AttrRequestID is the span attribute holding the request ID, the same
@@ -104,15 +108,30 @@ func (t *Telemetry) TracingEnabled() bool {
 	return !off
 }
 
-type spanKey struct{}
+type (
+	spanKey    struct{}
+	noSpansKey struct{}
+)
 
-// StartSpan starts a span and returns the context carrying it. It is safe
-// on a nil Telemetry, which starts nothing.
+// ContextWithoutSpans returns a context on which StartSpan starts no span. The
+// same goes for every context derived from it. Metrics and logs are not
+// affected.
+//
+// It is for work that repeats in the background, such as a poll of a table.
+// No request encloses such work, so each database operation would be a trace
+// of its own. Spans that a database driver's instrumentation starts by itself
+// are not held back.
+func ContextWithoutSpans(ctx context.Context) context.Context {
+	return context.WithValue(ctx, noSpansKey{}, true)
+}
+
+// StartSpan starts a span and returns the context carrying it. It starts
+// nothing on a nil Telemetry, or on a context of ContextWithoutSpans.
 //
 // The span is also kept on the context for SpanFrom, so code further down
 // that only has the context can add to it.
 func (t *Telemetry) StartSpan(ctx context.Context, name string, attrs behemoth.M) (context.Context, Span) {
-	if !t.TracingEnabled() {
+	if !t.TracingEnabled() || ctx.Value(noSpansKey{}) != nil {
 		return ctx, noOpSpan{}
 	}
 	ctx, span := t.Tracer.Start(ctx, name, attrs)

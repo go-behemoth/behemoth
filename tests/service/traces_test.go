@@ -1,14 +1,19 @@
 package service_test
 
 import (
+	"bytes"
 	"encoding/hex"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -85,16 +90,62 @@ func (c *collector) requestSpans() []*tracepb.Span {
 	return found
 }
 
+// deliveries returns, for each target, the spans in the trace of its one
+// delivery: the attributes of behemoth.webhook.deliver, and the names of the
+// spans under it.
+func (c *collector) deliveries(t *testing.T) (attributes map[string]map[string]any, under map[string][]string, traceIDs map[string]string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	attributes, under, traceIDs = map[string]map[string]any{}, map[string][]string{}, map[string]string{}
+	for _, span := range c.spans {
+		if span.GetName() != "behemoth.webhook.deliver" {
+			continue
+		}
+		found := map[string]any{"failed": span.GetStatus().GetCode() == tracepb.Status_STATUS_CODE_ERROR}
+		for _, attribute := range span.GetAttributes() {
+			if found[attribute.GetKey()] = attribute.GetValue().GetStringValue(); attribute.GetKey() == "attempt" {
+				found["attempt"] = attribute.GetValue().GetIntValue()
+			}
+		}
+		target := found["target"].(string)
+		assert.NotContains(t, attributes, target, "one delivery")
+		assert.Empty(t, span.GetParentSpanId(), "a trace of its own")
+		attributes[target], traceIDs[target] = found, hex.EncodeToString(span.GetTraceId())
+		for _, child := range c.spans {
+			if bytes.Equal(child.GetTraceId(), span.GetTraceId()) && child != span {
+				assert.Equal(t, span.GetSpanId(), child.GetParentSpanId())
+				under[target] = append(under[target], child.GetName())
+			}
+		}
+		slices.Sort(under[target])
+	}
+	return attributes, under, traceIDs
+}
+
 // traces runs the service with the variables of OpenTelemetry that send to a
 // collector. A sign-in carries the trace of its caller. After the stop, the
 // collector has the request's span, a server span under the caller's span,
 // and the metrics of the sign-in and of the Go runtime. The log lines of the
 // request carry the caller's trace ID.
+//
+// The event of the sign-up goes to two targets, and each delivery is a trace.
+// The log line of the one that fails carries its trace ID. The polls of the
+// senders make no trace.
 func traces(t *testing.T, dialect dialect, dsn string) {
 	otlp := newCollector(t)
 	d := newDeployment(t, dialect.adapter, dsn)
-	d.configure("{}", "{emailpassword: }", "log: {level: debug}")
+	targets := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/billing" {
+			w.WriteHeader(http.StatusServiceUnavailable)
+		}
+	}))
+	t.Cleanup(targets.Close)
+	target := func(name string) string {
+		return name + ": {url: '" + targets.URL + "/" + name + "', secret: {file: " + d.dir + "/hooks}, points: [data.user.created]}"
+	}
+	d.configure("{}", "{emailpassword: , webhooks: {events: {"+target("crm")+", "+target("billing")+"}}}", "log: {level: debug}")
 	d.writeSecrets()
+	require.NoError(t, os.WriteFile(filepath.Join(d.dir, "hooks"), []byte(webhookSecret+"\n"), 0o600))
 	d.succeeds("migrate", "-confirm")
 
 	p := d.start("serve", "OTEL_EXPORTER_OTLP_ENDPOINT="+otlp.URL)
@@ -117,9 +168,44 @@ func traces(t *testing.T, dialect dialect, dsn string) {
 	assert.Equal(t, http.StatusCreated, post("/sign-up/email"))
 	assert.Equal(t, http.StatusOK, post("/sign-in/email", "traceparent", "00-"+callerTrace+"-"+callerSpan+"-01"))
 
+	db := openDatabase(t, dialect.driver, dsn)
+	require.Eventually(t, func() bool { return waiting(t, db) == 1 && p.line("webhook event not delivered") != nil }, 10*time.Second, 20*time.Millisecond, p.log())
+
 	require.NoError(t, p.cmd.Process.Signal(syscall.SIGTERM))
 	assert.Equal(t, 0, p.wait(), p.log())
 	assert.Empty(t, p.stderr.String())
+
+	attributes, under, traceIDs := otlp.deliveries(t)
+	require.Len(t, attributes, 2)
+	for target, want := range map[string]struct {
+		result, last string
+		failed       bool
+	}{
+		"crm":     {"delivered", "behemoth.store.delete", false},
+		"billing": {"retry", "behemoth.store.update_one", true},
+	} {
+		got := attributes[target]
+		assert.Equal(t, want.result, got["result"])
+		assert.Equal(t, want.failed, got["failed"])
+		assert.Equal(t, "data.user.created", got["point"])
+		assert.EqualValues(t, 1, got["attempt"])
+		assert.NotEmpty(t, got["webhook_id"])
+		assert.ElementsMatch(t, []string{"behemoth.outbound.request", "behemoth.store.update_one", want.last}, under[target])
+	}
+	notDelivered := p.line("webhook event not delivered")
+	assert.Equal(t, traceIDs["billing"], notDelivered["trace_id"])
+	assert.Equal(t, attributes["billing"]["webhook_id"], notDelivered["webhook_id"])
+	otlp.mu.Lock()
+	reads := 0
+	for _, span := range otlp.spans {
+		for _, attribute := range span.GetAttributes() {
+			if span.GetName() == "behemoth.store.find_many" && attribute.GetValue().GetStringValue() == "webhook_outbox" {
+				reads++
+			}
+		}
+	}
+	otlp.mu.Unlock()
+	assert.Equal(t, 1, reads, "the check at the start, and no poll")
 
 	var underCaller *tracepb.Span
 	requests := otlp.requestSpans()

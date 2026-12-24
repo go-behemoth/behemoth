@@ -45,4 +45,5 @@ The `background_plugins` field of the [boot summary](telemetry.md#boot-summary) 
 - A process can be killed at any point. Keep what is still to be done in a table, and not in memory.
 - No caller waits for an error. Log it, and try again later.
 - A panic ends the work until the process restarts. Behemoth logs it as an error with the plugin's name, and the process goes on.
+- With tracing, each database operation of the work is a trace of its own. [Trace your own code](telemetry.md#trace-your-own-code) shows how to leave out a read that repeats, and how to put the rest under one span.
 - If the plugin's options leave nothing to do, return at once.

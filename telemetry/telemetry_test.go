@@ -528,6 +528,33 @@ func TestSpans(t *testing.T) {
 	}
 }
 
+// StartSpan starts nothing on a context of ContextWithoutSpans, nor on one
+// derived from it. The context it came from isn't changed, and a span around it
+// can still be found.
+func TestContextWithoutSpans(t *testing.T) {
+	tel, rec := telemetrytest.New()
+	outer, span := tel.StartSpan(context.Background(), "outer", nil)
+	quiet, cancel := context.WithCancel(telemetry.ContextWithoutSpans(outer))
+	defer cancel()
+	inner, none := tel.StartSpan(quiet, "inner", nil)
+	none.SetAttributes(behemoth.M{"a": 1})
+	telemetry.FinishSpan(none, errors.New("boom"))
+	_, deeper := tel.StartSpan(inner, "deeper", nil)
+	deeper.End()
+	telemetry.SpanFrom(quiet).SetAttributes(behemoth.M{"late": true})
+	_, beside := tel.StartSpan(outer, "beside", nil)
+	beside.End()
+	span.End()
+
+	spans := rec.Tracer.Spans()
+	if len(spans) != 2 || spans[0].Name != "outer" || spans[1].Name != "beside" || spans[1].Parent != spans[0] {
+		t.Fatalf("spans = %v, want beside under outer, and no other", spans)
+	}
+	if spans[0].Err() != nil || spans[0].Ended() != 1 || spans[0].Attrs()["late"] != true || len(spans[0].Attrs()) != 1 {
+		t.Errorf("outer: err %v, ended %d times, attrs %v", spans[0].Err(), spans[0].Ended(), spans[0].Attrs())
+	}
+}
+
 func TestIsSystemFailure(t *testing.T) {
 	for _, tc := range []struct {
 		err  error
