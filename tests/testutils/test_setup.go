@@ -96,7 +96,7 @@ func SetupSQLiteTestDBWithSchema(t *testing.T, schema string) *sql.DB {
 // port is open, or the "ready" line is logged, and the first login is still
 // reset, more often on a busy CI runner. On failure it calls cleanup, so the
 // container does not outlive the test.
-func waitForLogin(t *testing.T, ctx context.Context, db *sql.DB, cleanup func(), name string) {
+func waitForLogin(t testing.TB, ctx context.Context, db *sql.DB, cleanup func(), name string) {
 	t.Helper()
 	deadline := time.Now().Add(time.Minute)
 	for {
@@ -116,7 +116,7 @@ func waitForLogin(t *testing.T, ctx context.Context, db *sql.DB, cleanup func(),
 // test database, user postgres and password secret, once the server
 // accepts a login. stop terminates the container. A test that opens the
 // database itself, such as through an opener, starts it with this.
-func StartPostgres(t *testing.T, ctx context.Context) (dsn string, stop func()) {
+func StartPostgres(t testing.TB, ctx context.Context) (dsn string, stop func()) {
 	t.Helper()
 	return StartPostgresWith(t, ctx)
 }
@@ -124,7 +124,7 @@ func StartPostgres(t *testing.T, ctx context.Context) (dsn string, stop func()) 
 // StartPostgresWith starts the container of StartPostgres with opts applied
 // to its request, such as a network that it joins under a name. The URL it
 // returns is the one for the test's own process.
-func StartPostgresWith(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
+func StartPostgresWith(t testing.TB, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
 	t.Helper()
 	req := testcontainers.ContainerRequest{
 		Image:        PulledImage(t, ctx, PostgresImage()),
@@ -197,7 +197,7 @@ func SetupPostgresTestDBWithSchema(t *testing.T, ctx context.Context, schema str
 // github.com/go-sql-driver/mysql, once the server accepts a login. stop
 // terminates the container. A test that opens the database itself, such as
 // through an opener, starts it with this.
-func StartMySQL(t *testing.T, ctx context.Context) (dsn string, stop func()) {
+func StartMySQL(t testing.TB, ctx context.Context) (dsn string, stop func()) {
 	t.Helper()
 	return StartMySQLWith(t, ctx)
 }
@@ -205,7 +205,7 @@ func StartMySQL(t *testing.T, ctx context.Context) (dsn string, stop func()) {
 // StartMySQLWith starts the container of StartMySQL with opts applied to its
 // request, such as a network that it joins under a name. The DSN it returns
 // is the one for the test's own process.
-func StartMySQLWith(t *testing.T, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
+func StartMySQLWith(t testing.TB, ctx context.Context, opts ...testcontainers.ContainerCustomizer) (dsn string, stop func()) {
 	t.Helper()
 	mysqlContainer, err := mysql.Run(ctx, PulledImage(t, ctx, MySQLImage()), append([]testcontainers.ContainerCustomizer{
 		mysql.WithDatabase("testdb"),
@@ -261,31 +261,33 @@ func SetupMySQLTestDBWithSchema(t *testing.T, ctx context.Context, schema string
 	return db, cleanup
 }
 
-func SetupMongoTestDB(ctx context.Context, t *testing.T) (*mongo.Client, func()) {
-	// Create a new MongoDB container.
-	// Use ReplicaSet for transactions support.
+// StartMongo starts a MongoDB container and returns the URI of its test
+// database, MongoDBName. The server is a replica set of one member, because
+// transactions need one. stop terminates the container.
+func StartMongo(t testing.TB, ctx context.Context) (uri string, stop func()) {
+	t.Helper()
 	mongodbContainer, err := mongodb.Run(ctx, PulledImage(t, ctx, MongoImage()), mongodb.WithReplicaSet("rs0"))
-
+	stop = func() { _ = testcontainers.TerminateContainer(mongodbContainer) }
 	if err != nil {
+		stop()
 		t.Fatalf("failed to start container: %s", err)
 	}
-
 	host, _ := mongodbContainer.Host(ctx)
 	port, _ := mongodbContainer.MappedPort(ctx, "27017")
-	mongoURI := fmt.Sprintf("mongodb://%s:%s", host, port.Port())
+	return fmt.Sprintf("mongodb://%s:%s/%s", host, port.Port(), MongoDBName), stop
+}
 
-	mongoClient, err := mongo.Connect(ctx, options.Client().ApplyURI(mongoURI))
-
+// SetupMongoTestDB starts the container of StartMongo and returns a client of
+// its server, and a function that terminates the container.
+func SetupMongoTestDB(ctx context.Context, t *testing.T) (*mongo.Client, func()) {
+	t.Helper()
+	uri, stop := StartMongo(t, ctx)
+	mongoClient, err := mongo.Connect(ctx, options.Client().ApplyURI(uri))
 	if err != nil {
+		stop()
 		t.Fatalf("failed to connect to MongoDB: %v", err)
 	}
-
-	cleanup := func() {
-		if err := testcontainers.TerminateContainer(mongodbContainer); err != nil {
-			t.Fatalf("failed to terminate container: %s", err)
-		}
-	}
-	return mongoClient, cleanup
+	return mongoClient, stop
 }
 
 func CleanupMongoTestDB(ctx context.Context, t *testing.T, client *mongo.Client, dbName string) error {
@@ -303,9 +305,11 @@ func CleanupMongoTestDB(ctx context.Context, t *testing.T, client *mongo.Client,
 	return nil
 }
 
-func SetupMSSQLTestDB(t *testing.T) (db *sql.DB, cleanup func()) {
-	ctx := context.Background()
-
+// StartMSSQL starts a SQL Server container and returns the URL of its server,
+// user sa, once it accepts a login. The database is the server's default,
+// master. stop terminates the container.
+func StartMSSQL(t testing.TB, ctx context.Context) (dsn string, stop func()) {
+	t.Helper()
 	password := "SuperStrong@Passw0rd"
 	mssqlContainer, err := testcontainers.Run(
 		ctx,
@@ -322,41 +326,56 @@ func SetupMSSQLTestDB(t *testing.T) (db *sql.DB, cleanup func()) {
 			wait.ForLog("SQL Server is now ready for client connections").WithStartupTimeout(2*time.Minute),
 		)),
 	)
-
+	// Not with ctx: a test's context is done by the time its cleanups run.
+	stop = func() { _ = testcontainers.TerminateContainer(mssqlContainer) }
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
 
 	host, err := mssqlContainer.Host(ctx)
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
 
 	port, err := mssqlContainer.MappedPort(ctx, "1433/tcp")
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
 
-	connStr := fmt.Sprintf(
+	dsn = fmt.Sprintf(
 		"sqlserver://sa:%s@%s:%s?encrypt=false&TrustServerCertificate=true",
 		password,
 		host,
 		port.Port(),
 	)
 
-	db, err = sql.Open("sqlserver", connStr)
+	probe, err := sql.Open("sqlserver", dsn)
 	if err != nil {
+		stop()
 		t.Fatal(err)
 	}
+	defer probe.Close()
+	waitForLogin(t, ctx, probe, stop, "SQL Server")
+	return dsn, stop
+}
 
-	cleanup = func() {
-		_ = db.Close()
-		_ = mssqlContainer.Terminate(ctx)
+// SetupMSSQLTestDB starts the container of StartMSSQL and returns a *sql.DB
+// opened on it, and a function that closes it and stops the container.
+func SetupMSSQLTestDB(t *testing.T) (db *sql.DB, cleanup func()) {
+	t.Helper()
+	dsn, stop := StartMSSQL(t, context.Background())
+	db, err := sql.Open("sqlserver", dsn)
+	if err != nil {
+		stop()
+		t.Fatal(err)
 	}
-	waitForLogin(t, ctx, db, cleanup, "SQL Server")
-
-	return db, cleanup
-
+	return db, func() {
+		_ = db.Close()
+		stop()
+	}
 }
 
 func SetupMSSQLTestDBWithSchema(t *testing.T, ctx context.Context, schema string) (db *sql.DB, cleanup func()) {

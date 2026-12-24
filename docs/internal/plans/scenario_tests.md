@@ -2,7 +2,7 @@
 
 This document proposes `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
 
-**Status:** proposed, as of 2026-12-24. Nothing in it is built. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
+**Status:** in progress, as of 2026-12-24. Step 1 is built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
 
 The documents it builds on are:
 
@@ -29,11 +29,11 @@ The existing tests leave three gaps:
 - `tests/plugins/faults_test.go` fails each database call of each flow in turn, with an error in place of the call. No test covers a slow call, a call that never returns, or a read that fails after its first rows, across the flows.
 - Races between replicas are mostly read from the code. The entries for M33 and M34 in `docs/ongoing.md` say "not reproduced".
 
-Most of the parts exist, each private to one test:
+Most of the parts exist, and before step 1 each was private to one test:
 
 | Part | Where it is |
 | --- | --- |
-| The 13 combinations of adapter and database, by name | `contractBackends` in `tests/store/contract_test.go` |
+| The 13 combinations of adapter and database, by name | `testutils.Databases`, since step 1 |
 | A TCP proxy that forwards, hangs, or refuses | `tests/service/redis_test.go` |
 | A program run as a process of the test binary, with its log read | `tests/service/migrate_test.go`, `serve_test.go` |
 | A receiver of posted mail | `tests/service/serve_test.go` |
@@ -428,7 +428,7 @@ A clock in `engine.BootConfig` was rejected, because it would change the public 
 
 ### One set of databases for the store contract and the lab
 
-The list of combinations moves to `tests/testutils`, and both use it. A second list would drift from the first.
+Both use `testutils.Databases`. A second list would drift from the first.
 
 ## Implementation steps
 
@@ -436,7 +436,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 
 | Step | Content | Status |
 | --- | --- | --- |
-| 1 | The combinations of adapter and database move from `contractBackends` to `tests/testutils`, each split into starting the server and opening it by its connection string, so that another process can open it. `MigrateApp` works on every database and takes a `testing.TB`. The store contract uses both. | Not started |
+| 1 | The combinations of adapter and database move from `contractBackends` to `testutils.Databases`, each split into starting the server and opening it by its connection string, so that another process can open it. `CreateTables` creates the tables on every database, and `MigrateApp`, its form for SQLite, takes a `testing.TB`. The store contract uses them. | Done |
 | 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Not started |
 | 3 | `lab.Bubble`, and scenarios 2 and 3. | Not started |
 | 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Not started |

@@ -360,7 +360,7 @@ Layer 2 is a new package, `tests/perf`, in the `tests` module. That module alrea
 
 1. Call `engine.Prepare` with the plugins the flow needs.
 2. Open the database and size its pool. `SetMaxIdleConns` covers the benchmark's goroutines, and `SetMaxOpenConns` is what a deployment would set.
-3. Create the tables with `testutils.MigrateApp`. It takes a `testing.TB` instead of a `*testing.T`, so that a benchmark can call it.
+3. Create the tables with `testutils.MigrateApp`. It takes a `testing.TB`, so that a benchmark can call it. For another database, use `Setup` of `testutils.Databases`.
 4. Call `engine.Boot` with the `net/http` adapter, the session token in a header, and the telemetry the test needs.
 5. Create the users and the sessions the flow needs in the process, before the timer starts.
 
@@ -584,7 +584,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | Step | Content | Status |
 | --- | --- | --- |
 | 1 | Layer 1 for `crypto`: the two key manager benchmarks rewritten (L55, which removes its entry), and the Argon2id, secret hasher, JWT provider, `VerifyJWT`, encryptor, and signer benchmarks, serial and parallel. `BenchmarkBuildSQLiteWhereClause` moved to `storage/adapters`, with `?` placeholders. | Not started |
-| 2 | `tests/perf`: the boot helper with a sized pool, and `testutils.MigrateApp` taking a `testing.TB`, unless step 1 of [`scenario_tests.md`](scenario_tests.md#implementation-steps) has done it. The benchmarks of the session check, sign-in, and sign-up. The database call budgets of those flows. | Not started |
+| 2 | `tests/perf`: the boot helper with a sized pool. The benchmarks of the session check, sign-in, and sign-up. The database call budgets of those flows. | Not started |
 | 3 | The size and dependency checks: `tests/perf/size`, its baseline, the CI step, and the allowlist test. | Not started |
 | 4 | Layer 1 for `httpapi`, the request pipeline, `dispatch`, `ratelimit`, `storage/adapters`, `models`, and `auth`. The allocation budgets. | Not started |
 | 5 | Layer 2 for the other flows, the database matrix and Redis, and the timing parity checks. The CI jobs for pull requests and the nightly run. | Not started |

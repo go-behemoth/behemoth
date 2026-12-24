@@ -24,31 +24,15 @@ import (
 	"github.com/go-behemoth/behemoth/models"
 	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/schema"
-	bunAdapter "github.com/go-behemoth/behemoth/storage/adapters/bun"
-	gormAdapter "github.com/go-behemoth/behemoth/storage/adapters/gorm"
 	mongoAdapter "github.com/go-behemoth/behemoth/storage/adapters/mongo"
-	mysqlAdapter "github.com/go-behemoth/behemoth/storage/adapters/mysql"
-	pgAdapter "github.com/go-behemoth/behemoth/storage/adapters/postgres"
 	sqliteAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlite"
-	sqlserverAdapter "github.com/go-behemoth/behemoth/storage/adapters/sqlserver"
 	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/telemetry/telemetrytest"
 	"github.com/go-behemoth/behemoth/tests/testutils"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"github.com/uptrace/bun"
-	"github.com/uptrace/bun/dialect/mssqldialect"
-	"github.com/uptrace/bun/dialect/mysqldialect"
-	"github.com/uptrace/bun/dialect/pgdialect"
-	"github.com/uptrace/bun/dialect/sqlitedialect"
 	"go.mongodb.org/mongo-driver/bson"
-	gormmysql "gorm.io/driver/mysql"
-	gormpostgres "gorm.io/driver/postgres"
-	gormsqlite "gorm.io/driver/sqlite"
-	gormsqlserver "gorm.io/driver/sqlserver"
-	"gorm.io/gorm"
-	"gorm.io/gorm/logger"
 )
 
 // handle is a unique column a plugin contributes to users, stored under
@@ -108,138 +92,21 @@ func coreSchemaWithForeignKeys(t *testing.T) ([]schema.Table, behemoth.SchemaRes
 
 func createTables(t *testing.T, driver migration.SchemaDriver, tables []schema.Table) {
 	t.Helper()
-	m := migration.Migration{ID: "0001"}
-	snapshot := migration.SchemaSnapshot{Version: m.ID, Tables: map[string]schema.Table{}}
-	for _, table := range tables {
-		m.Up = append(m.Up, migration.SchemaOperation{ID: "create_" + table.Name, Kind: migration.OpCreateTable, Table: table.Name, NewTable: &table})
-		for _, idx := range table.Indexes { // CreateTable doesn't: a generated migration adds them as their own operations
-			m.Up = append(m.Up, migration.SchemaOperation{ID: "add_" + idx.Name, Kind: migration.OpAddIndex, Table: table.Name, Index: &idx})
-		}
-		snapshot.Tables[table.Name] = table
-	}
-	for _, table := range tables { // after every table exists, as their own operations too
-		for _, fk := range table.ForeignKeys {
-			m.Up = append(m.Up, migration.SchemaOperation{ID: "add_" + fk.Name, Kind: migration.OpAddForeignKey, Table: table.Name, ForeignKey: &fk})
-		}
-	}
-	require.NoError(t, driver.ApplyMigration(context.Background(), migration.MigrationRequest{
-		Migration:      m,
-		LedgerEntry:    migration.MigrationLedgerEntry{ID: m.ID, AppliedAt: time.Now()},
-		SnapshotUpdate: snapshot,
-		LedgerTable:    "behemoth_auth_schema",
-		SnapshotTable:  "behemoth_auth_schema_snapshot",
-	}))
+	require.NoError(t, testutils.CreateTables(context.Background(), driver, tables))
 }
 
-// contractBackends open a database with core's tables and return an adapter
-// over it. The raw adapters are the control: the contract holds for them.
+// contractBackends returns testutils.Databases by name. Each one starts the
+// database, creates tables in it, and returns the adapter. The "sql" adapters
+// are the control: the contract holds for them.
 func contractBackends() map[string]func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-	// SQLite has one write lock and no queue for it. If every commit synced the
-	// disk, the many writers of the concurrent contracts would keep the lock so
-	// busy that one of them could miss it for the whole busy_timeout.
-	openSQLite := func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) *sql.DB {
-		db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "contract.db")+"?_foreign_keys=on&_busy_timeout=10000&_synchronous=OFF")
-		require.NoError(t, err)
-		t.Cleanup(func() { db.Close() })
-		createTables(t, sqliteAdapter.NewSQLiteDriver(db, r), tables)
-		return db
-	}
-	openPostgres := func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) *sql.DB {
-		if testing.Short() {
-			t.Skip("starts a Postgres container")
+	backends := map[string]func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database{}
+	for _, database := range testutils.Databases() {
+		backends[database.Name] = func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
+			t.Helper()
+			return database.Setup(t, tables, r)
 		}
-		ctx := context.Background()
-		db, cleanup := testutils.SetupPostgresTestDB(t, ctx)
-		t.Cleanup(cleanup)
-		require.Eventually(t, func() bool { return db.PingContext(ctx) == nil }, 30*time.Second, 200*time.Millisecond)
-		createTables(t, pgAdapter.NewPostgreSQLDriver(db, r), tables)
-		return db
 	}
-	openMySQL := func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) *sql.DB {
-		if testing.Short() {
-			t.Skip("starts a MySQL container")
-		}
-		ctx := context.Background()
-		db, cleanup := testutils.SetupMySQLTestDB(t, ctx)
-		t.Cleanup(cleanup)
-		require.Eventually(t, func() bool { return db.PingContext(ctx) == nil }, 30*time.Second, 200*time.Millisecond)
-		createTables(t, mysqlAdapter.NewMySQLDriver(db, r), tables)
-		return db
-	}
-	openSQLServer := func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) *sql.DB {
-		if testing.Short() {
-			t.Skip("starts a SQL Server container")
-		}
-		db, cleanup := testutils.SetupMSSQLTestDB(t)
-		t.Cleanup(cleanup)
-		require.Eventually(t, func() bool { return db.PingContext(context.Background()) == nil }, 30*time.Second, 200*time.Millisecond)
-		createTables(t, sqlserverAdapter.NewSQLServerDriver(db, r), tables)
-		return db
-	}
-	// A new Config for every database. gorm.Open stores the dialect's clause
-	// builders and callbacks on the Config it is given, so one shared between
-	// backends carries SQLite's rules to MySQL: SQLite drops FOR clauses, and
-	// the MySQL re-count then runs without its FOR SHARE.
-	quiet := func() *gorm.Config { return &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)} }
-
-	return map[string]func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database{
-		"sql/sqlite": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return sqliteAdapter.NewSQLiteAdapter(openSQLite(t, tables, r), r)
-		},
-		"sql/postgres": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return pgAdapter.NewPostgresAdapter(openPostgres(t, tables, r), r)
-		},
-		"sql/mysql": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return mysqlAdapter.NewMySQLAdapter(openMySQL(t, tables, r), r)
-		},
-		"sql/sqlserver": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return sqlserverAdapter.NewSQLServerAdapter(openSQLServer(t, tables, r), r)
-		},
-		"gorm/sqlite": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			gdb, err := gorm.Open(gormsqlite.New(gormsqlite.Config{Conn: openSQLite(t, tables, r)}), quiet())
-			require.NoError(t, err)
-			return gormAdapter.NewGormAdapter(gdb, r)
-		},
-		"gorm/postgres": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			gdb, err := gorm.Open(gormpostgres.New(gormpostgres.Config{Conn: openPostgres(t, tables, r)}), quiet())
-			require.NoError(t, err)
-			return gormAdapter.NewGormAdapter(gdb, r)
-		},
-		"gorm/mysql": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			gdb, err := gorm.Open(gormmysql.New(gormmysql.Config{Conn: openMySQL(t, tables, r)}), quiet())
-			require.NoError(t, err)
-			return gormAdapter.NewGormAdapter(gdb, r)
-		},
-		"bun/mysql": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return bunAdapter.NewBunAdapter(bun.NewDB(openMySQL(t, tables, r), mysqldialect.New()), r)
-		},
-		"gorm/sqlserver": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			gdb, err := gorm.Open(gormsqlserver.New(gormsqlserver.Config{Conn: openSQLServer(t, tables, r)}), quiet())
-			require.NoError(t, err)
-			return gormAdapter.NewGormAdapter(gdb, r)
-		},
-		"bun/sqlserver": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return bunAdapter.NewBunAdapter(bun.NewDB(openSQLServer(t, tables, r), mssqldialect.New()), r)
-		},
-		"bun/sqlite": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return bunAdapter.NewBunAdapter(bun.NewDB(openSQLite(t, tables, r), sqlitedialect.New()), r)
-		},
-		"bun/postgres": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			return bunAdapter.NewBunAdapter(bun.NewDB(openPostgres(t, tables, r), pgdialect.New()), r)
-		},
-		// MongoDB has no migration driver. Its indexes come from the adapter.
-		"mongo": func(t *testing.T, tables []schema.Table, r behemoth.SchemaResolver) behemoth.Database {
-			if testing.Short() {
-				t.Skip("starts a MongoDB container")
-			}
-			ctx := context.Background()
-			client, cleanup := testutils.SetupMongoTestDB(ctx, t)
-			t.Cleanup(cleanup)
-			db := mongoAdapter.NewMongoAdapter(client, "contract", r)
-			require.NoError(t, db.EnsureIndexes(ctx, tables))
-			return db
-		},
-	}
+	return backends
 }
 
 // TestStoreContract runs the store and the managers over every backend with

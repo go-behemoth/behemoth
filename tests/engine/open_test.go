@@ -55,7 +55,7 @@ func poolOf(t *testing.T, db behemoth.Database) *sql.DB {
 func TestOpenByNameEndToEnd(t *testing.T) {
 	for _, dialect := range []struct {
 		adapter string
-		start   func(*testing.T, context.Context) (string, func())
+		start   func(testing.TB, context.Context) (string, func())
 	}{
 		{"postgres", testutils.StartPostgres},
 		{"mysql", testutils.StartMySQL},

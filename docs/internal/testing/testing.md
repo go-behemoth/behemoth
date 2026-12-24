@@ -10,6 +10,7 @@ The code lives in:
 - `scripts/coverage_targets.txt`: the coverage target of each published package
 - `.github/codecov.yml`: what Codecov does with the uploaded profile
 - `tests/testutils/test_setup.go`: the database containers and their images
+- `tests/testutils/databases.go`: `Databases`, the 13 combinations of storage adapter and database by name, such as `bun/sqlserver`
 - `tests/testutils/pull.go`: `PulledImage`, which pulls the image of a container before a test starts it
 - `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
 - `tests/testutils/broken_reads.go`: `OpenBrokenReads`, a SQLite database whose reads can fail partway, after the query has succeeded
@@ -41,6 +42,8 @@ The store contract opens SQLite with `_synchronous=OFF`. SQLite has one write lo
 The container suites start the oldest release of each database that Behemoth supports ([`docs/api/supported-databases.md`](../../api/supported-databases.md)). A `BEHEMOTH_TEST_*_IMAGE` variable names another image. `tests/image` builds the image of the service with the `docker` command, unless `BEHEMOTH_TEST_SERVICE_IMAGE` names one that is built already.
 
 `tests/gateway` runs the configurations of [`docs/api/gateways.md`](../../api/gateways.md): it reads the page's nginx and YAML blocks and changes only the addresses in them. A change to a block is tested by the next run, and the page keeps one block of each language. `BEHEMOTH_TEST_NGINX_IMAGE` and `BEHEMOTH_TEST_TRAEFIK_IMAGE` name other images. Behemoth and the service behind the gateway listen on the host during the test, so a firewall that keeps containers from the host's ports makes it time out.
+
+A test that has to hold on every database loops over `testutils.Databases`, as the store contract does. `Setup` starts the database, creates the tables, and returns the adapter. `Start` and `Open` do it in two parts, for a test that gives the connection string to another process. A new adapter or database is an entry there, and every such test then runs on it.
 
 A test passes the image of each container through `testutils.PulledImage`. It pulls a missing image, tries a failed pull again up to three times, and then ends the test with the registry's error. Later tests in the same package that need the image fail at once. When Docker Hub fails to deliver an image, each attempt also tries `mirror.gcr.io`, Google's public cache of Docker Hub, and tags the copy with the image's own name. On 2026-12-24 Docker Hub answered one runner with a 403 on every attempt, while the runners of the other jobs could pull. testcontainers pulls a missing image itself, but v0.45.0 discards an error that Docker reports during the download, and the test fails with `No such image` and no cause.
 
@@ -165,6 +168,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) proposes `tests/lab`, which runs Behemoth as a system on any database, router, gateway, and number of replicas, makes its parts fail, and lets weeks pass. Nothing in it is built.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) proposes `tests/lab`, which runs Behemoth as a system on any database, router, gateway, and number of replicas, makes its parts fail, and lets weeks pass. Its step 1, `testutils.Databases`, is built.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector.** CI does not run with `-race` yet. `GOFLAGS=-race` passes it to `coverage.sh test`.
