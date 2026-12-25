@@ -179,10 +179,11 @@ go test ./lab -run Flows -db all -timeout 30m                      # one databas
 | `-kv` | `BEHEMOTH_LAB_KV` | `none`, `redis` | `none` |
 | `-replicas` | `BEHEMOTH_LAB_REPLICAS` | a number | `1` |
 | `-in` | `BEHEMOTH_LAB_IN` | `process`, `container` | `process` |
+| `-gateway` | `BEHEMOTH_LAB_GATEWAY` | `none`, `nginx`, `traefik`, `haproxy` | `none` |
 | `-seed` | | a number, which sets the order of random choices such as `users.Any()` | a new one in each run |
 | `-keep` | | see [Try things by hand](#try-things-by-hand) | off |
 
-`-db`, `-router`, `-kv`, and `-in` take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
+`-db`, `-router`, `-kv`, `-in`, and `-gateway` take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
 
 ### Write a scenario
 
@@ -334,6 +335,23 @@ Containers need Docker Engine on the same Linux machine. The proxies and the fak
 
 When a replica runs out of memory, the test's output says so: `replica 1 ended with exit status 137, because it used more memory than its limit of 280 MiB`.
 
+### Put a gateway in front
+
+With `-gateway`, every request of a client goes through nginx, Traefik, or HAProxy, which spreads them over the replicas:
+
+```sh
+go test ./lab -gateway haproxy -replicas 2
+go test ./lab -run ForgedAddress -gateway all
+```
+
+- The gateway runs in a container and needs Docker Engine on the same Linux machine, as replicas in containers do. `BEHEMOTH_TEST_NGINX_IMAGE`, `BEHEMOTH_TEST_TRAEFIK_IMAGE`, and `BEHEMOTH_TEST_HAPROXY_IMAGE` name other images.
+- Each client connects from its own address, which the gateway writes into `X-Forwarded-For`. Without a gateway, the lab writes the header.
+- `c.On(n)` uses a port of the gateway that leads to replica n only.
+- `c.Header(name, values...)` makes a client send a header of its own, such as a forged `X-Forwarded-For`, with one line per value.
+- The gateway spreads the requests in its own way, so two requests of a client can reach the same replica. A scenario that needs a certain one calls `On`.
+
+`gateways_test.go` has the scenarios of this kind. `TestGatewaysPassTheClientOn` checks how each gateway writes the header, so that a new release that changes this is noticed.
+
 ### Let days pass
 
 `lab.Bubble` runs a scenario on Go's fake clock (`testing/synctest`). `l.Pass` lets hours or weeks go by at once:
@@ -353,7 +371,7 @@ func TestStaySignedIn(t *testing.T) {
 The clock covers one process, so one replica runs in the test's process, whatever `-replicas` and `-in` say. It gets its requests without a network. The rest differs from `lab.Run` in these ways:
 
 - It skips MongoDB, whose driver always waits on the network. The fake clock then never moves.
-- There is no Redis, whatever `-kv` says, because Redis has a clock of its own.
+- There is no Redis, whatever `-kv` says, because Redis has a clock of its own. There is no gateway either.
 - The webhooks plugin sends no events, unless you pass `lab.SendsEvents` as the last argument. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
 - There is no `l.Part`. Go doesn't allow subtests on the fake clock.
 - The storages can't fail. The outside services can, for days at a time.
@@ -376,7 +394,9 @@ The lab compares the system with what the clients were told:
 - The receiver of webhooks got an event for each user who was created or deleted. It got one twice only after a fault, and with the same ID. After a fault, this can take a minute longer, because a sender's claim on an event lasts that long.
 - The fake services refused no request. They check signatures, client secrets, and PKCE verifiers.
 - Each replica stopped with exit code 0, and wrote no panic and no race report.
-- No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got.
+- No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got. The gateway's log has the path of each request, and is checked too.
+- Behemoth knew the address of each client that signed up.
+- The session cookie was always `Secure` and `HttpOnly`.
 
 `checks_internal_test.go` breaks each rule in turn, and expects the check to notice.
 
@@ -388,6 +408,7 @@ The command includes `-artifacts`, which makes `go test` keep the files of a tes
 
 - `timeline.txt`: every request with its client, its replica, its answer, and how long it took, between the faults, the starts and ends of the replicas, and the failures
 - `replica-1.log` and so on: the whole log of each replica
+- `nginx.log` or that of another gateway
 
 ### Try things by hand
 
@@ -407,7 +428,7 @@ The lab doesn't know what you did, so it runs no checks at the end.
 
 ### Add a component
 
-A database is an entry in `testutils.Databases`, and a router one in `routers()` of `tests/lab/routers.go`. A new plugin goes into `newPlugins` in `system.go`, its routes into `flows.go`, and a part for it into `TestFlows`.
+A database is an entry in `testutils.Databases`. A router is one in `routers()` of `tests/lab/routers.go`, and a gateway is one in `gateways()` of `gateway.go`. A new plugin goes into `newPlugins` in `system.go`, its routes into `flows.go`, and a part for it into `TestFlows`.
 
 ---
 
@@ -435,6 +456,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: gateways, key management, and replicas that are killed or restarted.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: key management, a replica that dies behind a gateway, and replicas that are killed or restarted.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

@@ -100,6 +100,9 @@ func (l *Lab) saveArtifacts(folder, command string) error {
 	for _, replica := range l.replicas {
 		files[strings.ReplaceAll(replica.name, " ", "-")+".log"] = strings.Join(replica.log(), "\n") + "\n"
 	}
+	if l.gateway != nil {
+		files[l.gateway.name+".log"] = strings.Join(l.gateway.log(), "\n") + "\n"
+	}
 	var failed []error
 	for name, content := range files {
 		failed = append(failed, os.WriteFile(filepath.Join(folder, name), []byte(content), 0o644))
@@ -115,8 +118,8 @@ func commandOf(name string, c combination, seed uint64) string {
 	if raceDetector() {
 		command += " -race"
 	}
-	command += fmt.Sprintf(" %s -run '^%s$' -count 1 -artifacts -db %s -router %s -kv %s -replicas %d -in %s -seed %d",
-		packagePath(), test, c.database.Name, c.router.name, c.kv, c.replicas, c.in, seed)
+	command += fmt.Sprintf(" %s -run '^%s$' -count 1 -artifacts -db %s -router %s -kv %s -replicas %d -in %s -gateway %s -seed %d",
+		packagePath(), test, c.database.Name, c.router.name, c.kv, c.replicas, c.in, c.gateway, seed)
 	return command
 }
 

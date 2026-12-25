@@ -139,7 +139,7 @@ type systemConfig struct {
 	Secrets  map[int]string // the master secrets, by version
 	Current  int            // the version in use
 	Outside  string         // the address of the fake outside services
-	Clients  string         // the address that the requests of the lab's clients come from
+	Proxies  string         // the addresses whose X-Forwarded-For Behemoth believes, in CIDR form: the gateway's, or the lab's
 	NoEvents bool           // whether the webhooks plugin sends no events
 
 	SessionLife time.Duration // see SessionsLast, or 0 for the default
@@ -239,7 +239,7 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 			BasePath:       basePath,
 			BaseURL:        authURL,
 			TrustedOrigins: []string{appURL},
-			TrustedProxies: []string{cfg.Clients + "/32"}, // the lab's clients, which name their own address
+			TrustedProxies: []string{cfg.Proxies},
 		},
 		JWT: crypto.JWTConfig{Audiences: map[crypto.JWTKind][]string{crypto.JWTExternal: {jwtAudience}}},
 		Services: map[string]core.ServiceConfig{

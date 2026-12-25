@@ -58,6 +58,7 @@ func (l *Lab) checkSystem() {
 	for _, user := range users {
 		l.checkUser(user)
 	}
+	l.checkAddresses()
 	if !l.events {
 		return
 	}
@@ -101,6 +102,24 @@ func (l *Lab) checkSession(replica *Replica, token string, s session) {
 		l.Errorf("%s: a session of %s ended on %s, and nothing ended it", a, s.user.Email, replica.name)
 	case s.ended == "" && !s.pending && a.userID() != s.user.ID:
 		l.Errorf("%s: a session of %s is another user's on %s", a, s.user.Email, replica.name)
+	}
+}
+
+// checkAddresses checks that Behemoth knew the address of each client that asked
+// for a sign-up. Behemoth names the address in the callout, and counts the rate
+// limits by it.
+func (l *Lab) checkAddresses() {
+	l.Helper()
+	l.outside.receiver.mu.Lock()
+	heard := slices.Clone(l.outside.receiver.signUps)
+	l.outside.receiver.mu.Unlock()
+	l.record.mu.Lock()
+	defer l.record.mu.Unlock()
+	for _, one := range heard {
+		from, asked := l.record.signUps[one.email]
+		if asked && !slices.Contains(from, one.address) {
+			l.Errorf("%s signed up from %v, and Behemoth took %s for the client's address", one.email, from, one.address)
+		}
 	}
 }
 
@@ -242,6 +261,13 @@ func (l *Lab) checkLogs() {
 			}
 			for _, what := range secretsIn(line, secrets) {
 				l.Errorf("%s logged a secret (%s): %s", replica.name, what, line)
+			}
+		}
+	}
+	if l.gateway != nil {
+		for _, line := range l.gateway.log() {
+			for _, what := range secretsIn(line, secrets) {
+				l.Errorf("the log of %s, which has the path of each request, has a secret (%s): %s", l.gateway.name, what, line)
 			}
 		}
 	}

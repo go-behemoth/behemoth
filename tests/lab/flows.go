@@ -58,6 +58,7 @@ func (c *Client) SignUp(u *User) *Answer {
 	if u.Username != "" {
 		body["username"] = u.Username
 	}
+	c.lab.record.signUp(u.Email, c.address)
 	a := c.post("/sign-up/email", body)
 	switch {
 	case a.Done():

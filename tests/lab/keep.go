@@ -204,6 +204,10 @@ func (l *Lab) instructions(desk string) string {
 	for _, replica := range l.replicas {
 		line("  %s: http://%s%s", replica.name, replica.address, basePath)
 	}
+	if l.gateway != nil {
+		line("  %s: http://%s:%d%s, with the client's address from the PROXY protocol, which curl --haproxy-protocol sends",
+			l.gateway.name, l.gateway.address, firstLane, basePath)
+	}
 	line("  the database: %s", l.dsn)
 	line("\nsign a user up:")
 	line("  curl -i http://%s%s/sign-up/email -H 'Origin: %s' -H 'Content-Type: application/json' -d '%s'",

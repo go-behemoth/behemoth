@@ -82,7 +82,7 @@ Three rules keep a scenario independent of its components:
 
 ### Choose the components
 
-Flags of the test choose the components. `-gateway` and `-target` come with their steps, and the others are built:
+Flags of the test choose the components. `-target` comes with its step, and the others are built:
 
 ```sh
 cd tests
@@ -277,7 +277,9 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | An outage is not reported as the user's mistake | No 4xx for a request that was valid when it was sent, except after an unknown answer to the same step. The scenarios check this one, because the lab can't tell which requests are valid |
 | The system recovers | Within 10 seconds of the last fault, `Instance.Ready` and a sign-up on every replica |
 | A replica stops cleanly | Exit code 0 after `SIGTERM` within its limit, and no panic and no race in its log |
-| Secrets stay out of the logs and the webhooks | No password, token, or code of the record appears in a replica's log, or in a request of the webhooks plugin |
+| Secrets stay out of the logs and the webhooks | No password, token, or code of the record appears in a replica's or the gateway's log, or in a request of the webhooks plugin |
+| Behemoth knows the client's address | The callout of each sign-up names the address of the client that asked for it |
+| The session cookie stays protected | It is `Secure` and `HttpOnly` in every answer |
 
 A scenario can add checks of its own.
 
@@ -293,7 +295,9 @@ Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that
 - When a replica dies, the gateway answers `502` or sends the request to another replica. A sign-up sent twice must not become two users, and a one-time code must not work twice.
 - When TLS ends at the gateway, the cookies stay `Secure`, and the origin check compares with the public address.
 
-Behind a gateway, the simulated clients can't set `X-Forwarded-For`, since the gateway writes it. They name their address with the PROXY protocol, which all three gateways read. Only nginx and Traefik have been tried with it.
+Behind a gateway, the simulated clients can't set `X-Forwarded-For`, since the gateway writes it. They name their address with the PROXY protocol, which all three gateways read. Without a gateway, the lab writes the header itself. It adds a second line after the client's, as HAProxy does, so a pull request covers that case without Docker.
+
+The gateway runs in a container, on a Docker network of the lab. It has one port for all replicas, and one for each replica, so `On` also goes through it. `RouterConfig.TrustedProxies` is the network, because the gateway gets its address after the replicas have started.
 
 Each gateway treats a forged header and a dead replica in its own way. This was tried on 2026-12-25 with nginx 1.31, Traefik 3.8, and HAProxy 3.2:
 
@@ -475,7 +479,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 5 | Several replicas and `l.Load`. Scenarios 8 to 11, and scenario 4 under load. | Done |
 | 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Done |
 | 7a | The faults of the fake services. Scenarios 13, 14, and 24. | Done |
-| 7b | `-gateway`, with nginx, Traefik, and HAProxy. Scenario 15. | Not started |
+| 7b | `-gateway`, with nginx, Traefik, and HAProxy. Scenario 15. | Done |
 | 7c | Scenario 16, and a nightly job for each gateway on PostgreSQL. | Not started |
 | 8 | The fake secret manager. Killing, freezing, and restarting replicas, and migrations. Scenarios 17 to 23. | Not started |
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
@@ -488,6 +492,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - Step 6: scenario 12 sends 100 sign-ins a second to a replica with 280 MiB, which may run one hash at a time. Behemoth's default bound held in every run (2026-12-25). The replicas used up to 254 MiB, and with a limit of 512 MiB, where three hashes run at once, up to 474 MiB. With the bound removed, or set to four hashes, the replica ran out of memory in every run.
 - The load target of the performance plan can follow step 6.
 - Step 7a found M72 (2026-12-25). To check the scenarios themselves, eight things in Behemoth were broken one at a time, such as the ID of an event that is sent again, and each one made a scenario fail. With a trial fix of M72, the known issue didn't occur.
+- Step 7b found no bug (2026-12-26). To check the scenarios themselves, four things in Behemoth were broken one at a time, and each one made a scenario fail. With one of them, Behemoth read only the first line of `X-Forwarded-For`. Scenario 15 then fails behind HAProxy and without a gateway, and passes behind the other two.
 
 ## Related entries
 

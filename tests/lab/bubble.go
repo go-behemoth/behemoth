@@ -39,7 +39,7 @@ func Bubble(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	if len(chosen.combinations) == 0 {
 		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
 	}
-	inside := func(c *combination) { c.replicas, c.kv, c.in = 1, kvNone, inProcess }
+	inside := func(c *combination) { c.replicas, c.kv, c.in, c.gateway = 1, kvNone, inProcess, gatewayNone }
 	for _, components := range meeting(append(needs, inside), chosen.combinations) {
 		t.Run(components.name(), func(t *testing.T) {
 			if components.database.Name == "mongo" {

@@ -3,7 +3,7 @@
 // the flags of the test:
 //
 //	go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis
-//	go test ./lab -db sql/postgres -replicas 2 -in container
+//	go test ./lab -db sql/postgres -replicas 2 -in container -gateway nginx
 //	go test ./lab -db all -timeout 60m
 //
 // For each run of a scenario, the lab starts:
@@ -12,6 +12,7 @@
 //   - the replicas: processes with Behemoth and every plugin, which share the
 //     storages. -replicas says how many. With -in container, each one runs in a
 //     container with a memory limit
+//   - the gateway of -gateway in front of them, in a container
 //   - fakes of the services around Behemoth, which receive its messages and
 //     webhooks, and sign users in with OAuth
 //
@@ -33,11 +34,13 @@
 // Load sends many requests at once.
 //
 // A run that fails prints the command that repeats it. go test -artifacts also
-// keeps the log of each replica, and a timeline of the requests and the faults.
+// keeps the logs of the replicas and the gateway, and a timeline of the requests
+// and the faults.
 //
 // Keep starts a system and leaves it running, to try things by hand.
 //
-// Gateways are not built yet. docs/internal/plans/scenario_tests.md has the plan.
+// docs/internal/plans/scenario_tests.md has the plan. Replicas that are killed or
+// restarted, and a secret manager that fails, are not built yet.
 package lab
 
 import (
@@ -97,6 +100,7 @@ type Lab struct {
 // running is what the parts of one run share.
 type running struct {
 	replicas []*Replica
+	gateway  *runningGateway // in front of the replicas, or nil without one
 	outside  *outsideServices
 	clients  atomic.Int64 // counts the clients, each of which gets an address
 	turn     atomic.Int64 // counts the requests, which the replicas take in turn
@@ -289,6 +293,9 @@ func (l *Lab) start(components combination) {
 			l.Skip("lab: the race detector needs more memory than this scenario allows")
 		}
 	}
+	if components.gateway != gatewayNone && testing.Short() {
+		l.Skip("starts a container for the gateway")
+	}
 	l.startOutside()
 	l.mayBusy, l.events = components.hashCost, true
 	dsn := startDatabase(l.TB, components.database)
@@ -321,7 +328,10 @@ func (l *Lab) start(components combination) {
 	}
 	l.database, l.name, l.sql, l.dsn = proxy, components.database.Name, components.database.IsSQL(), dsn
 	cfg := newConfig(components, dsn)
-	cfg.Outside, cfg.Clients, cfg.Redis = l.serve(l.outside), l.host, redis
+	cfg.Outside, cfg.Redis, cfg.Proxies = l.serve(l.outside), redis, l.host+"/32"
+	if components.gateway != gatewayNone {
+		cfg.Proxies = at.subnet // the gateway gets its address when it starts, after the replicas
+	}
 	for n := range components.replicas {
 		name := fmt.Sprintf("replica %d", n+1)
 		replica, err := startReplica(l.TB, name, cfg, at, l.timeline.note)
@@ -329,6 +339,16 @@ func (l *Lab) start(components combination) {
 			l.Fatal(err)
 		}
 		l.add(replica)
+	}
+	if g, ok := gatewayNamed(components.gateway); ok {
+		var addresses []string
+		for n, replica := range l.replicas {
+			addresses, replica.lane = append(addresses, replica.address), n+1
+		}
+		if l.gateway, err = startGateway(l.TB, g, at, addresses); err != nil {
+			l.Fatal(err)
+		}
+		l.timeline.note("%s answers", g.name)
 	}
 }
 
@@ -366,7 +386,7 @@ func startDatabase(t testing.TB, database testutils.Database) (dsn string) {
 func newConfig(components combination, dsn string) systemConfig {
 	return systemConfig{
 		Database: components.database.Name, DSN: dsn, Router: components.router.name,
-		Secrets: map[int]string{1: masterSecret()}, Current: 1, Clients: "127.0.0.1",
+		Secrets: map[int]string{1: masterSecret()}, Current: 1, Proxies: "127.0.0.1/32",
 		SessionLife: components.sessions, Connections: components.connections, HashCost: components.hashCost,
 		CallLimit: components.calls,
 	}
