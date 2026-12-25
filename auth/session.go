@@ -609,17 +609,32 @@ func (sm *DefaultSessionManager) IsFresh(session *models.Session) bool {
 // back leaves sessions that a gone value would refuse. Discard, after the
 // commit, writes the gone values, which replace whatever a request wrote in
 // between.
-func (sm *DefaultSessionManager) Evict(ctx context.Context, sessions []*models.Session) {
-	use := new(cacheUse)
+//
+// It stops at the first failure it reports. The delete then rolls back, and
+// the sessions evicted before the failure are read from their rows again. See
+// ADR-0023.
+func (sm *DefaultSessionManager) Evict(ctx context.Context, sessions []*models.Session) error {
+	now, use := sm.st.Now(), new(cacheUse)
 	for _, m := range sessions {
-		sm.cacheDelete(ctx, use, m.LookupHash)
+		if !now.Before(m.ExpiresAt) {
+			continue
+		}
+		if err := sm.cacheFailure("SessionManager.Evict", sm.cacheDelete(ctx, use, m.LookupHash)); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // Discard implements [core.SessionManager]. Each session that was live is
 // handed to the handlers as a revoked one, with the time and the reason,
 // although no row holds that state: the row is gone. sessions is not
 // modified.
+//
+// A failed cache write is only logged, because the delete has committed.
+// Evict has removed the copies by then. What can be left is a copy that a
+// request wrote between the two, for the time that VersionedCacheTTL or
+// UnversionedCacheTTL gives it.
 func (sm *DefaultSessionManager) Discard(ctx context.Context, sessions []*models.Session, reason string) error {
 	now, use := sm.st.Now(), new(cacheUse)
 	for _, m := range sessions {
@@ -685,12 +700,12 @@ func (sm *DefaultSessionManager) revokeModel(ctx context.Context, use *cacheUse,
 	return cacheErr, sm.disp.RunAfter(hookContext(ctx, sm.auth, hooks.HookSessionAfterRevoke, core.AfterHookPhase), hooks.HookSessionAfterRevoke, m)
 }
 
-// cacheFailure is what a revoke reports for cacheErr, the error of its cache
-// write. It is nil when the write succeeded, and under FailOpen, where the
-// failure is only logged. Otherwise it is an unavailable error of code
-// errs.CodeServerBusy: the row is revoked, but another replica may still
-// read the active copy from the cache. Any mode other than FailOpen reports,
-// so that a value Validate missed can't turn the report off.
+// cacheFailure is what a revoke or Evict reports for cacheErr, the error of
+// its cache write. It is nil when the write succeeded, and under FailOpen,
+// where the failure is only logged. Otherwise it is an unavailable error of
+// code errs.CodeServerBusy: another replica may still read the active copy
+// from the cache. Any mode other than FailOpen reports, so that a value
+// Validate missed can't turn the report off.
 func (sm *DefaultSessionManager) cacheFailure(op string, cacheErr error) error {
 	if cacheErr == nil || sm.cfg.CacheFailureMode == core.FailOpen {
 		return nil

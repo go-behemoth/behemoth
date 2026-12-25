@@ -112,6 +112,11 @@ func (s *Store) UpdateUserIfEmail(ctx context.Context, id, email string, updates
 // user's id (an email address) is the issuing plugin's to delete, from a
 // handler on data.user.beforeDelete. Sessions in which the user is the
 // impersonator are left alone.
+//
+// Under Boot with a session cache, DeleteUser returns an unavailable error of
+// code errs.CodeServerBusy when it can't remove the user's sessions from the
+// cache. It has deleted nothing then: call it again. With
+// SessionConfig.CacheFailureMode at core.FailOpen it deletes the user anyway.
 func (s *Store) DeleteUser(ctx context.Context, id string) error {
 	return s.Transaction(ctx, func(ctx context.Context, tx *Store) error {
 		ctx = tx.hooks.Begin(ctx, models.UserTable)

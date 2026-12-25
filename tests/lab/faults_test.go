@@ -146,9 +146,11 @@ func TestRedisOutage(t *testing.T) {
 		l.Part("frozen", func(l *lab.Lab) {
 			interrupted(l, requests(l), func() { l.Redis().Hang() })
 		})
-		// Redis stays frozen during the lookup and the deletion. They take about
-		// 0.5 and 1 second, because CacheTimeout limits the wait for the session
+		// Redis stays frozen during the lookup and the deletion. Each takes about
+		// half a second, because CacheTimeout limits the wait for the session
 		// cache. Without that limit, go-redis holds each for at least 15 seconds.
+		// The deletion can't clear the user's copies, so it changes nothing. The
+		// second call, after the freeze, deletes the user.
 		l.Part("frozen for longer", func(l *lab.Lab) {
 			c, _ := l.SignedIn()
 			left, leaving := l.SignedIn()
@@ -158,15 +160,18 @@ func TestRedisOutage(t *testing.T) {
 			l.Redis().Hang()
 			start := time.Now()
 			c.Session().MustBeDone()
-			if err := l.DeleteUser(leaving); err != nil {
-				l.Errorf("delete a user while Redis is frozen: %v", err)
+			if err := l.DeleteUser(leaving); err == nil {
+				l.Errorf("a user was deleted while Redis was frozen, although it held copies of their sessions")
 			}
 			if waited := time.Since(start); waited > 5*time.Second {
 				l.Errorf("a lookup and a deletion waited for Redis for %s", waited)
 			}
 			l.Restore()
-			l.KnownIssue("M67", "the sessions end with the user", func(l *lab.Lab) { refusedEverywhere(l, left) })
-			l.KnownSessions("M67", leaving)
+			left.Session().MustBeDone()
+			if err := l.DeleteUser(leaving); err != nil {
+				l.Errorf("delete the user again: %v", err)
+			}
+			refusedEverywhere(l, left)
 		})
 		l.Part("gone", func(l *lab.Lab) {
 			interrupted(l, requests(l), func() { l.Redis().Refuse() })

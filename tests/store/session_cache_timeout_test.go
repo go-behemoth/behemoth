@@ -168,7 +168,10 @@ func TestSessionCacheThatDoesNotAnswer(t *testing.T) {
 				for id, state := range sessionStates(t, sm, "u1") {
 					assert.Equal(t, models.SessionRevoked, state, "the row of %s", id)
 				}
-				waits("Evict", func() { sm.Evict(ctx, sessions) })
+				waits("Evict", func() {
+					err := sm.Evict(ctx, sessions)
+					assert.True(t, errs.IsCode(err, errs.CodeServerBusy), "%v", err)
+				})
 				fired := d.fired(hooks.HookSessionAfterRevoke)
 				waits("Discard", func() { require.NoError(t, sm.Discard(ctx, sessions, core.SessionRevokedUserDeleted)) })
 				assert.Equal(t, 3, d.fired(hooks.HookSessionAfterRevoke)-fired, "each session is reported")

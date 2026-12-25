@@ -876,7 +876,7 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order, background
 		if _, ok := cfg.KV.(core.VersionedCache); ok {
 			ttl = session.VersionedCacheTTL
 		}
-		log.Warn(ctx, "SessionConfig.CacheFailureMode is fail_open; a revoke whose session cache write fails succeeds, and the cached copy keeps the session valid until it expires",
+		log.Warn(ctx, "SessionConfig.CacheFailureMode is fail_open; a revoke or a user's deletion whose session cache write fails succeeds, and the cached copy keeps the session valid until it expires",
 			behemoth.M{"cache_ttl": ttl.String()})
 	}
 	logSecretVersionWarnings(ctx, log, skipSecretVersions, cfg.AllowMissingSecretVersions, allowedMissing)

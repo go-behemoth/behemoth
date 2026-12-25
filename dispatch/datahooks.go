@@ -221,6 +221,9 @@ func (h dataHooks) BeforeDelete(ctx context.Context, tx *store.Store, table stri
 // the first removal and the commit. That second pass is SessionManager.Discard,
 // which also fires auth.session.afterRevoke for each session that was live.
 // The table's deleted point fires last.
+//
+// When the first removal fails, SessionManager.Evict returns an error under
+// FailClosed. The delete then rolls back, and the caller can repeat it.
 func (h dataHooks) AfterDelete(ctx context.Context, tx *store.Store, table string, deleted behemoth.Model, sessions []*models.Session) error {
 	p, ok := h.points[table]
 	if !ok {
@@ -234,7 +237,9 @@ func (h dataHooks) AfterDelete(ctx context.Context, tx *store.Store, table strin
 
 	sm, values := h.ac.SessionManager, hctx.Values
 	if sm != nil && len(sessions) > 0 {
-		sm.Evict(ctx, sessions)
+		if err := sm.Evict(ctx, sessions); err != nil {
+			return err
+		}
 		tx.AfterCommit(ctx, func(ctx context.Context) {
 			ctx = core.ContextWithHookValues(ctx, values)
 			if err := sm.Discard(ctx, sessions, core.SessionRevokedUserDeleted); err != nil && h.ac.Telemetry != nil {
