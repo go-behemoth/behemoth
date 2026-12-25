@@ -151,7 +151,7 @@ The cap applies to copies of live sessions only, because those are the copies th
 
 - The cap's database reads show up in measurements. Raise the default.
 - Applications want sign-out to keep working during an outage while their other revokes report. Then the mode can be set per operation.
-- `Evict` gets an error to return, so that a user's deletion can report a failed write.
+- `Evict` gets an error to return, so that a user's deletion can report a failed write. It has one since 2026-12-25: see [ADR-0023](0023-refusing-a-deletion-that-cant-clear-the-session-cache.md).
 - Callers ignore the error in practice, so that stale copies last until the cap anyway.
 
 ## References

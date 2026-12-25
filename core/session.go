@@ -90,8 +90,13 @@ type SessionManager interface {
 
 	// Evict removes sessions from the session cache and does nothing else.
 	// It is for sessions whose rows are being deleted with their user
-	// (Store.DeleteUser), and is safe to repeat.
-	Evict(ctx context.Context, sessions []*models.Session)
+	// (Store.DeleteUser), and is safe to repeat. It leaves out the sessions
+	// that have expired, because a lookup refuses their copies.
+	//
+	// When the cache can't be written, SessionConfig.CacheFailureMode decides
+	// what Evict returns, as for Revoke. An error rolls the deletion back.
+	// Once the rows are gone, nothing could end the copies in the cache.
+	Evict(ctx context.Context, sessions []*models.Session) error
 
 	// Discard is for sessions whose rows no longer exist: they were deleted
 	// with their user, and the delete has committed. It removes them from

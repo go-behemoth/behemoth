@@ -88,26 +88,28 @@ type SessionConfig struct {
 	// their own lifetimes, so that they outlive every older copy. See
 	// ADR-0014.
 	VersionedCacheTTL time.Duration `config:"versioned_cache_ttl"`
-	// CacheFailureMode decides what Revoke and RevokeAllForUser report when
-	// they have revoked a session's row but can't write the session cache.
-	// Another replica may then still read the active copy from the cache.
+	// CacheFailureMode decides what a revoke and the deletion of a user
+	// report when they can't write the session cache. Another replica may
+	// then still read the active copy of a session from the cache.
 	//
 	//   - FailClosed, the default, returns an unavailable error of code
-	//     errs.CodeServerBusy, a 503 over HTTP. Calling the revoke again
-	//     writes the cache again, so a retry completes it.
-	//   - FailOpen logs the failure and returns nil. The active copy can
-	//     validate the session for up to VersionedCacheTTL, or
-	//     UnversionedCacheTTL, and Boot warns on every start.
+	//     errs.CodeServerBusy, a 503 over HTTP. Revoke and RevokeAllForUser
+	//     have revoked the rows by then, and calling them again writes the
+	//     cache again. Store.DeleteUser has deleted nothing, and calling it
+	//     again deletes the user.
+	//   - FailOpen logs the failure and returns nil. The rows are revoked,
+	//     or deleted with their user. The active copy can validate the
+	//     session for up to VersionedCacheTTL, or UnversionedCacheTTL, and
+	//     Boot warns on every start.
 	//
-	// Either way the row is revoked: a lookup that reads the database
-	// refuses the session. Validate refuses any other value. See ADR-0014.
+	// Validate refuses any other value. See ADR-0014 and ADR-0023.
 	CacheFailureMode FailureMode `config:"cache_failure_mode"`
 	// CacheTimeout is how long a method of the session manager waits for the
 	// session cache (BootConfig.KV) to answer. After it, a lookup reads the
 	// database. A write counts as failed, and CacheFailureMode decides what a
-	// revoke reports. A method that calls the cache several times, such as
-	// RevokeAllForUser, stops calling it after one timeout. Default
-	// DefaultSessionCacheTimeout, half a second.
+	// revoke or a user's deletion reports. A method that calls the cache
+	// several times, such as RevokeAllForUser, stops calling it after one
+	// timeout. Default DefaultSessionCacheTimeout, half a second.
 	CacheTimeout time.Duration `config:"cache_timeout"`
 	// SecondaryStorage does nothing. The session cache is the key-value
 	// storage in BootConfig.KV.

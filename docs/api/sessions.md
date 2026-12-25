@@ -29,7 +29,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 | `CaptureIPAndAgent` | `capture_ip_and_agent` | false | Record the client's IP address and user agent on the session. |
 | `UnversionedCacheTTL` | `unversioned_cache_ttl` | 1 minute | How long a session stays in the session cache when the key-value storage can't order the cache's writes. See [The session cache](#the-session-cache). |
 | `VersionedCacheTTL` | `versioned_cache_ttl` | 5 minutes | How long a session that is not revoked stays in the session cache when the key-value storage orders the cache's writes, as the Redis adapter does. See [The session cache](#the-session-cache). |
-| `CacheFailureMode` | `cache_failure_mode` | `core.FailClosed` | What a revoke does when it can't write the session cache. `core.FailClosed` returns an error, which a route answers with `503`. `core.FailOpen` succeeds, and `Boot` logs a warning at each start while it is set. See [When the session cache is down](#when-the-session-cache-is-down). |
+| `CacheFailureMode` | `cache_failure_mode` | `core.FailClosed` | What a revoke or a user's deletion does when it can't write the session cache. `core.FailClosed` returns an error, which a route answers with `503`. `core.FailOpen` succeeds, and `Boot` logs a warning at each start while it is set. See [When the session cache is down](#when-the-session-cache-is-down). |
 | `CacheTimeout` | `cache_timeout` | 500 ms | How long the session manager waits for the session cache to answer. See [When the session cache doesn't answer](#when-the-session-cache-doesnt-answer). |
 
 `BootConfig.Router.Carrier`, a `httpapi.TokenCarrierConfig`:
@@ -80,6 +80,13 @@ Under `core.FailClosed`, these routes answer `503` while the cache is down, alth
 - `POST /email/change/revert` of the `emailverification` plugin. The address is back. See [Email verification](emailverification.md#what-the-revert-link-does).
 - A route of your own that calls `Revoke` or `RevokeAllForUser`. See [Write a route that ends the session](#write-a-route-that-ends-the-session).
 
+`Store.DeleteUser` removes the user's sessions from the cache before it commits. When that fails, `CacheFailureMode` decides:
+
+- `core.FailClosed` returns the same `server_busy` error, and nothing is deleted. Call `DeleteUser` again once the cache is back. Without this error, the user's tokens could go on working, and a second call couldn't end them, because the session rows would be gone.
+- `core.FailOpen` deletes the user. The copies that are left keep their sessions valid until they expire, as after a revoke.
+
+One case is left under `core.FailClosed`. A request that arrives between the removal and the commit can put a copy back, which a second removal after the commit ends. If the cache fails before that second removal, the copy lasts for `VersionedCacheTTL`, or for `UnversionedCacheTTL` with a storage that has no versions.
+
 Choose `core.FailOpen` when sign-out has to answer `200` during an outage, and a revoked session may stay valid for a few minutes. A lower `VersionedCacheTTL` shortens that time, and sends more requests to the database.
 
 ### When the session cache doesn't answer
@@ -87,7 +94,7 @@ Choose `core.FailOpen` when sign-out has to answer `200` during an outage, and a
 A key-value storage can also stop answering while its connections stay open, for example when the Redis process hangs. The session manager waits for `CacheTimeout`, and then goes on without the cache:
 
 - A request's token is checked against the session row, and a warning is logged: `session cache read timed out`.
-- A write counts as failed, although it may still arrive. `CacheFailureMode` says what a revoke does then.
+- A write counts as failed, although it may still arrive. `CacheFailureMode` says what a revoke or a user's deletion does then.
 
 Each method of the session manager waits at most once. `RevokeAllForUser` waits no longer than `Revoke`, however many sessions the user has. The sign-out route calls two methods, one to look up the session and one to end it, so it can wait twice.
 

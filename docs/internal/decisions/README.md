@@ -168,3 +168,4 @@ Keep this list current, newest last.
 | [0020](0020-authenticating-services-with-keys.md) | Authenticate a calling service with a key that carries its permissions | Accepted |
 | [0021](0021-calling-hook-handlers-over-http.md) | Call hook handlers in other processes over HTTP, and deliver events from an outbox | Accepted |
 | [0022](0022-limiting-the-wait-for-the-session-cache.md) | Limit how long an operation waits for the session cache | Proposed |
+| [0023](0023-refusing-a-deletion-that-cant-clear-the-session-cache.md) | Refuse a user's deletion that can't clear the session cache | Proposed |

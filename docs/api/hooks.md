@@ -383,12 +383,14 @@ reg.OnAfter(hooks.HookUserCreated, func(hctx *core.HookContext, result any) erro
 | 4 | the user's sessions are deleted, revoked ones included | |
 | 5 | the user is deleted | |
 | 6 | `data.user.afterDelete` fires, and its audit event is written | fail the delete by returning an error. Everything is rolled back. |
-| 7 | the transaction commits | |
-| 8 | `auth.session.afterRevoke` fires for each session that was live, with reason `user_deleted` | react. Errors are logged. |
-| 9 | `data.user.deleted` fires | react. Errors are logged. |
+| 7 | the user's sessions are removed from the session cache | |
+| 8 | the transaction commits | |
+| 9 | `auth.session.afterRevoke` fires for each session that was live, with reason `user_deleted` | react. Errors are logged. |
+| 10 | `data.user.deleted` fires | react. Errors are logged. |
 
 - The result does not depend on foreign keys. The store deletes the rows itself. It works the same on MongoDB, which has no foreign keys, and on SQLite, which ignores them unless the connection turns them on.
 - Cached sessions are removed. With a key-value storage configured, a session is served from the cache without a read of the database. The delete clears the user's entries, so the user's tokens stop working at once.
+- When the cache can't be cleared, `DeleteUser` rolls everything back and returns an error with the code `server_busy` (`errs.IsCode(err, errs.CodeServerBusy)`). Call it again once the cache answers. A user whose sessions have all expired can be deleted meanwhile. With `SessionConfig.CacheFailureMode` at `core.FailOpen`, the user is deleted anyway, and their tokens can work for a few minutes. See [When the session cache is down](sessions.md#when-the-session-cache-is-down).
 - A sign-in that runs at the same time leaves no working token on a database with foreign keys. Either it creates its session first, and the session is deleted with the user, or it waits for the delete and then fails. The same holds for a pending session that passes its second factor during the delete. MongoDB has no foreign keys, so there a sign-in can leave a session behind. See [MongoDB](mongodb.md#other-differences).
 - On SQL Server, the delete can lose a deadlock with such a sign-in. `DeleteUser` then returns an error for which `errs.IsDeadlock` is true, and nothing is deleted. Call it again.
 - Delete your own rows in `data.user.beforeDelete`. A plugin with a table that references users removes its rows there, through `hctx.Tx`. They go in the same transaction, before the user row, so a foreign key of yours without a cascade does not block the delete.

@@ -56,7 +56,7 @@ Prototypes of the two limits gave these times on 2026-12-25, with Redis frozen:
 | `POST /sign-out` | 1.5 s | 1 s |
 | `Store.DeleteUser` for a user with 10 sessions | 10 s | 1 s |
 
-A sign-out waits twice because it is two operations: the lookup of the caller's session, and the revoke. The deletion waits once before its commit and once after it.
+A sign-out waits twice because it is two operations: the lookup of the caller's session, and the revoke. The deletion waits once before its commit and once after it. Since [ADR-0023](0023-refusing-a-deletion-that-cant-clear-the-session-cache.md), a deletion that times out before its commit rolls back after that one wait, unless `CacheFailureMode` is `FailOpen`.
 
 The limit is a setting because a cache in another region needs a longer one than a cache on the same network. Its default is that of the rate-limit counts, which go to the same storage.
 
@@ -64,7 +64,7 @@ Skipping the cache for a while would save the half second too, but it needs the 
 
 ## Consequences
 
-- **Gains:** a cache that hangs delays a lookup by half a second, down from 15. A user can be deleted meanwhile, and the transaction stays short.
+- **Gains:** a cache that hangs delays a lookup by half a second, down from 15. The transaction of a user's deletion stays short.
 - **Costs and risks:**
   - Each signed-in request still waits for the limit while the cache hangs.
   - A cache that is slower than the limit counts as down. A sign-out then answers `503`, although its write may still arrive.
