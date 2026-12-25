@@ -809,6 +809,58 @@ func TestSignInRouteIsRateLimited(t *testing.T) {
 		behemoth.M{telemetry.AttrRule: engine.RuleSignInAddress, telemetry.AttrResult: "limited"}), "every refused sign-in is counted")
 }
 
+// Behind a trusted proxy that adds a line of its own to X-Forwarded-For, as
+// HAProxy does, a client can't get past the limit of its address by sending
+// another X-Forwarded-For with each attempt.
+func TestAForgedAddressDoesNotResetTheRateLimit(t *testing.T) {
+	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "ep-forged.db")+"?_foreign_keys=on")
+	require.NoError(t, err)
+	t.Cleanup(func() { db.Close() })
+	_, err = db.Exec(schema)
+	require.NoError(t, err)
+
+	tel, rec := telemetrytest.New()
+	mounted := mountedRoutes{}
+	app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{})
+	require.NoError(t, err)
+	_, err = testutils.Boot(t, t.Context(), app, sqliteAdapter.NewSQLiteAdapter(db, nil), engine.BootConfig{
+		Crypto: crypto.Config{
+			Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: strings.Repeat("ef", 32)}, Current: 1},
+		},
+		Session: core.SessionConfig{ExpiresIn: time.Hour, PendingExpiresIn: time.Minute},
+		Router: httpapi.RouterConfig{
+			Carrier:        httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader},
+			TrustedProxies: []string{"10.0.0.0/8"},
+		},
+		Telemetry: tel,
+		HTTP:      mounted,
+	})
+	require.NoError(t, err)
+
+	signIn := mounted["/api/auth/sign-in/email"]
+	require.NotNil(t, signIn.Handler)
+	attempt := func(forged, client string) int {
+		req := httptest.NewRequest(http.MethodPost, signIn.Path, strings.NewReader(`{"email":"nobody@example.com","password":"a wrong password"}`))
+		req.RemoteAddr = "10.0.0.5:40000"
+		req.Header["X-Forwarded-For"] = []string{forged, client}
+		rctx := &httpapi.RequestContext{Request: req, Response: httpapi.NewResponseRecorder(), Values: behemoth.M{}}
+		require.NoError(t, signIn.Handler(rctx))
+		w := httptest.NewRecorder()
+		rctx.Response.Flush(w)
+		return w.Code
+	}
+
+	for i := 1; i <= 10; i++ {
+		require.Equal(t, http.StatusUnauthorized, attempt(fmt.Sprintf("198.51.100.%d", i), "203.0.113.7"), "attempt %d reaches the route", i)
+	}
+	require.Equal(t, http.StatusTooManyRequests, attempt("198.51.100.11", "203.0.113.7"), "a new forged address has no count of its own")
+	require.Equal(t, http.StatusUnauthorized, attempt("203.0.113.7", "203.0.113.8"), "naming a limited address doesn't limit another client")
+
+	limited := rec.Audit.OfType(telemetry.AuditRateLimitExceeded)
+	require.Len(t, limited, 1)
+	assert.Equal(t, "203.0.113.7", limited[0].IPAddress, "the audit log has the address that the proxy saw")
+}
+
 // The per-address limits are hook rules on the flows, so a flow called from
 // another transport's wrapper is limited like the route: a sign-in through
 // a caller with an address is refused at the eleventh attempt. Each sign-in
