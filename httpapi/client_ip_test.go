@@ -6,7 +6,8 @@ import (
 )
 
 // ClientIP returns the last entry that is no trusted proxy, over all lines of
-// the header. The client can write everything before that entry.
+// the header, without its port. The client can write everything before that
+// entry, so an entry that is no address ends the search at the direct peer.
 func TestClientIP(t *testing.T) {
 	const proxy, client, forged = "10.0.0.5:4000", "203.0.113.7", "198.51.100.1"
 	for name, tc := range map[string]struct {
@@ -25,6 +26,15 @@ func TestClientIP(t *testing.T) {
 		"an empty line at the end":         {proxy, []string{client, ""}, client},
 		"empty entries at the end":         {proxy, []string{client + ", ,"}, client},
 		"nothing but empty entries":        {proxy, []string{"", " , "}, "10.0.0.5"},
+		"a port":                           {proxy, []string{client + ":50001"}, client},
+		"a trusted proxy with a port":      {proxy, []string{forged + ", " + client + ":50001, 10.0.0.6:443"}, client},
+		"IPv6":                             {proxy, []string{"2001:DB8::1"}, "2001:db8::1"},
+		"IPv6 in brackets":                 {proxy, []string{"[2001:db8::1]"}, "2001:db8::1"},
+		"IPv6 with a port":                 {proxy, []string{"[2001:db8::1]:50001"}, "2001:db8::1"},
+		"IPv4 written as IPv6":             {proxy, []string{"::ffff:203.0.113.7"}, client},
+		"no address":                       {proxy, []string{"unknown"}, "10.0.0.5"},
+		"a forged entry, then no address":  {proxy, []string{forged + ", _hidden, 10.0.0.6"}, "10.0.0.5"},
+		"a port that is no number":         {proxy, []string{client + ":http"}, "10.0.0.5"},
 		"a peer that is no trusted proxy":  {"192.0.2.9:4000", []string{forged, client}, "192.0.2.9"},
 	} {
 		t.Run(name, func(t *testing.T) {

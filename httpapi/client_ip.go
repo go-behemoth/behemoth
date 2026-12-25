@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 
 	"github.com/go-behemoth/behemoth/errs"
@@ -65,6 +66,11 @@ func (c *ClientIPConfig) IsTrusted(ipStr string) bool {
 // A header with several lines is one chain, in the order of the lines. Some
 // proxies, such as HAProxy, add a line of their own after the client's. Empty
 // entries are skipped, as RFC 9110 (section 5.6.1.2) requires.
+//
+// The port that some gateways write after the address is left out. It changes
+// with each connection, and would give each one a rate limit of its own. An
+// entry that is no address, such as "unknown", gives the direct peer. The
+// entries before it are not read, because the client can write them.
 func ClientIP(r *http.Request, cfg *ClientIPConfig) string {
 	remote, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil {
@@ -75,10 +81,33 @@ func ClientIP(r *http.Request, cfg *ClientIPConfig) string {
 	}
 	parts := strings.Split(strings.Join(r.Header.Values(cfg.header), ","), ",")
 	for i := len(parts) - 1; i >= 0; i-- {
-		candidate := strings.TrimSpace(parts[i])
-		if candidate != "" && !cfg.IsTrusted(candidate) {
+		entry := strings.TrimSpace(parts[i])
+		if entry == "" {
+			continue
+		}
+		candidate, ok := entryAddress(entry)
+		if !ok {
+			return remote
+		}
+		if !cfg.IsTrusted(candidate) {
 			return candidate
 		}
 	}
 	return remote // no entry, or every hop in the chain was a trusted proxy: the direct peer
+}
+
+// entryAddress returns the IP address in an entry of the header, in its usual
+// spelling, so that one client has one address. ok is false when the entry is
+// no address. An IPv6 address can be in brackets, and has to be when a port
+// follows it.
+func entryAddress(entry string) (address string, ok bool) {
+	addr, err := netip.ParseAddr(strings.TrimSuffix(strings.TrimPrefix(entry, "["), "]"))
+	if err != nil {
+		withPort, err := netip.ParseAddrPort(entry)
+		if err != nil {
+			return "", false
+		}
+		addr = withPort.Addr()
+	}
+	return addr.Unmap().String(), true
 }

@@ -809,10 +809,21 @@ func TestSignInRouteIsRateLimited(t *testing.T) {
 		behemoth.M{telemetry.AttrRule: engine.RuleSignInAddress, telemetry.AttrResult: "limited"}), "every refused sign-in is counted")
 }
 
-// Behind a trusted proxy that adds a line of its own to X-Forwarded-For, as
-// HAProxy does, a client can't get past the limit of its address by sending
-// another X-Forwarded-For with each attempt.
-func TestAForgedAddressDoesNotResetTheRateLimit(t *testing.T) {
+// Behind a trusted proxy, a client has one count, whatever changes in
+// X-Forwarded-For from one attempt to the next: the line that the client sends
+// when the proxy adds its own, as HAProxy does, or the port of the connection
+// when the proxy writes it.
+func TestAClientBehindAProxyHasOneRateLimit(t *testing.T) {
+	for name, header := range map[string]func(client string, i int) []string{
+		"a forged line": func(client string, i int) []string { return []string{fmt.Sprintf("198.51.100.%d", i), client} },
+		"a new port":    func(client string, i int) []string { return []string{fmt.Sprintf("%s:%d", client, 50000+i)} },
+	} {
+		t.Run(name, func(t *testing.T) { oneRateLimitPerClient(t, header) })
+	}
+}
+
+func oneRateLimitPerClient(t *testing.T, header func(client string, i int) []string) {
+	t.Helper()
 	db, err := sql.Open("sqlite3", "file:"+filepath.Join(t.TempDir(), "ep-forged.db")+"?_foreign_keys=on")
 	require.NoError(t, err)
 	t.Cleanup(func() { db.Close() })
@@ -839,10 +850,10 @@ func TestAForgedAddressDoesNotResetTheRateLimit(t *testing.T) {
 
 	signIn := mounted["/api/auth/sign-in/email"]
 	require.NotNil(t, signIn.Handler)
-	attempt := func(forged, client string) int {
+	attempt := func(client string, i int) int {
 		req := httptest.NewRequest(http.MethodPost, signIn.Path, strings.NewReader(`{"email":"nobody@example.com","password":"a wrong password"}`))
 		req.RemoteAddr = "10.0.0.5:40000"
-		req.Header["X-Forwarded-For"] = []string{forged, client}
+		req.Header["X-Forwarded-For"] = header(client, i)
 		rctx := &httpapi.RequestContext{Request: req, Response: httpapi.NewResponseRecorder(), Values: behemoth.M{}}
 		require.NoError(t, signIn.Handler(rctx))
 		w := httptest.NewRecorder()
@@ -851,10 +862,10 @@ func TestAForgedAddressDoesNotResetTheRateLimit(t *testing.T) {
 	}
 
 	for i := 1; i <= 10; i++ {
-		require.Equal(t, http.StatusUnauthorized, attempt(fmt.Sprintf("198.51.100.%d", i), "203.0.113.7"), "attempt %d reaches the route", i)
+		require.Equal(t, http.StatusUnauthorized, attempt("203.0.113.7", i), "attempt %d reaches the route", i)
 	}
-	require.Equal(t, http.StatusTooManyRequests, attempt("198.51.100.11", "203.0.113.7"), "a new forged address has no count of its own")
-	require.Equal(t, http.StatusUnauthorized, attempt("203.0.113.7", "203.0.113.8"), "naming a limited address doesn't limit another client")
+	require.Equal(t, http.StatusTooManyRequests, attempt("203.0.113.7", 11), "another header has no count of its own")
+	require.Equal(t, http.StatusUnauthorized, attempt("203.0.113.8", 12), "another client isn't limited")
 
 	limited := rec.Audit.OfType(telemetry.AuditRateLimitExceeded)
 	require.Len(t, limited, 1)
