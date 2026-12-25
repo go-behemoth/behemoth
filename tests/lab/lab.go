@@ -3,13 +3,15 @@
 // the flags of the test:
 //
 //	go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis
+//	go test ./lab -db sql/postgres -replicas 2 -in container
 //	go test ./lab -db all -timeout 60m
 //
 // For each run of a scenario, the lab starts:
 //
 //   - the database, and a Redis when -kv asks for one
 //   - the replicas: processes with Behemoth and every plugin, which share the
-//     storages. -replicas says how many
+//     storages. -replicas says how many. With -in container, each one runs in a
+//     container with a memory limit
 //   - fakes of the services around Behemoth, which receive its messages and
 //     webhooks, and sign users in with OAuth
 //
@@ -27,8 +29,13 @@
 // On sends a client's requests, or an operation, to one of several replicas, and
 // Load sends many requests at once.
 //
-// Gateways and containers are not built yet, and neither are faults of the
-// outside services. docs/internal/plans/scenario_tests.md has the plan.
+// A run that fails prints the command that repeats it. go test -artifacts also
+// keeps the log of each replica, and a timeline of the requests and the faults.
+//
+// Keep starts a system and leaves it running, to try things by hand.
+//
+// Gateways are not built yet, and neither are faults of the outside services.
+// docs/internal/plans/scenario_tests.md has the plan.
 package lab
 
 import (
@@ -37,10 +44,12 @@ import (
 	"encoding/hex"
 	"flag"
 	"fmt"
+	mathrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,10 +60,10 @@ import (
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
 
-// chosen holds the combinations that the flags name. Main sets it before any
-// test runs, and nothing changes it afterwards. It is a variable of the package
-// because a test can't be given what TestMain read from the flags.
-var chosen []combination
+// chosen holds what the flags say. Main sets it before any test runs, and
+// nothing changes it afterwards. It is a variable of the package because a test
+// can't be given what TestMain read from the flags.
+var chosen choices
 
 // Main runs the tests of a package of scenarios, and exits. Call it from
 // TestMain, and do nothing before: in the process of a replica, it runs the
@@ -67,7 +76,7 @@ func Main(m *testing.M) {
 	options.register(flag.CommandLine)
 	flag.Parse()
 	var err error
-	if chosen, err = options.combinations(); err != nil {
+	if chosen, err = options.choices(); err != nil {
 		fmt.Fprintln(os.Stderr, "lab:", err)
 		os.Exit(2)
 	}
@@ -90,6 +99,12 @@ type running struct {
 	clients  atomic.Int64 // counts the clients, each of which gets an address
 	turn     atomic.Int64 // counts the requests, which the replicas take in turn
 	record   *record
+	timeline timeline
+
+	randomMu sync.Mutex
+	random   *mathrand.Rand // for the choices that a scenario leaves open
+	mayBusy  bool           // whether server_busy is an answer to expect; see DefaultHashCost
+	host     string         // the address where the replicas reach the lab
 
 	bubble        bool          // whether the clock is fake
 	eventLimit    time.Duration // how long to wait for an event of the webhooks plugin
@@ -99,13 +114,26 @@ type running struct {
 	redis    *testutils.Proxy // in front of Redis, or nil without one
 	name     string           // the name of the database in testutils.Databases
 	sql      bool             // whether the replicas' driver can cause faults
+	dsn      string           // the connection string of the replicas
 
 	faultMu sync.Mutex
 	windows []window // when something was broken; the last one has no end until Restore
 }
 
+// newRunning returns a run that has started nothing. Each one starts its random
+// choices from the seed, so that a scenario that runs alone makes the same ones.
 func newRunning() *running {
-	return &running{record: newRecord(), eventLimit: answerLimit, recoveryLimit: 10 * time.Second}
+	return &running{
+		record: newRecord(), eventLimit: answerLimit, recoveryLimit: 10 * time.Second, host: "127.0.0.1",
+		random: mathrand.New(mathrand.NewPCG(chosen.seed, 0)),
+	}
+}
+
+// choose returns a random number below n.
+func (r *running) choose(n int) int {
+	r.randomMu.Lock()
+	defer r.randomMu.Unlock()
+	return r.random.IntN(n)
 }
 
 // Need is something that a scenario can't run without. It changes the
@@ -132,17 +160,32 @@ func MaxConnections(n int) Need {
 	return func(c *combination) { c.connections = n }
 }
 
+// NeedsMemoryLimit makes each replica run in a container with a memory limit, in
+// MiB. The container has every processor of the machine. With fewer, Behemoth
+// would run fewer things at once, and need less memory. The race detector needs
+// several times the memory, so go test -race skips the scenario.
+func NeedsMemoryLimit(memory int) Need {
+	return func(c *combination) { c.in, c.limits = inContainer, limits{memory: memory} }
+}
+
+// DefaultHashCost makes password hashing cost what it does by default: 64 MiB of
+// memory, and about a tenth of a second. A replica runs only a few hashes at
+// once, so more sign-ins than that have to wait. Behemoth then answers some with
+// 503 and server_busy, and that doesn't fail the test.
+func DefaultHashCost(c *combination) { c.hashCost = true }
+
 // Run runs a scenario once for each combination of components that the flags
 // name, each as a subtest with a system of its own. A combination that needs
 // Docker is skipped under go test -short.
 func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	t.Helper()
-	if len(chosen) == 0 {
+	if len(chosen.combinations) == 0 {
 		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
 	}
-	for _, components := range meeting(needs, chosen) {
+	for _, components := range meeting(needs, chosen.combinations) {
 		t.Run(components.name(), func(t *testing.T) {
 			l := &Lab{TB: t, t: t, running: newRunning()}
+			l.Cleanup(func() { l.explain(components, chosen.seed) })
 			l.start(components)
 			scenario(l)
 			l.finish()
@@ -174,6 +217,7 @@ func (l *Lab) Part(name string, part func(l *Lab)) {
 	if l.bubble {
 		l.Fatal("lab: a Bubble has no Part")
 	}
+	l.timeline.note("the part %q starts", name)
 	l.t.Run(name, func(t *testing.T) { part(&Lab{TB: t, t: t, running: l.running, only: l.only}) })
 }
 
@@ -206,11 +250,30 @@ func (l *Lab) next(only *Replica) *Replica {
 	return l.replicas[int(l.turn.Add(1))%len(l.replicas)]
 }
 
-// start starts the components, with each replica in a process of its own. The
-// end of the test stops them, in the reverse order, whether or not finish ran.
+// start starts the components, with each replica in a process or a container of
+// its own. The end of the test stops them, in the reverse order, whether or not
+// finish ran.
 func (l *Lab) start(components combination) {
 	l.Helper()
+	if components.in == inContainer {
+		if testing.Short() {
+			l.Skip("starts a container for each replica")
+		}
+		if runtime.GOOS != "linux" {
+			l.Skip("lab: a replica in a container needs Linux")
+		}
+		if raceDetector() && components.limits.memory < defaultLimits().memory {
+			l.Skip("lab: the race detector needs more memory than this scenario allows")
+		}
+	}
 	l.startOutside()
+	l.mayBusy = components.hashCost
+	dsn := startDatabase(l.TB, components.database)
+	at, err := newPlace(l.TB, components, dsn)
+	if err != nil {
+		l.Fatal(err)
+	}
+	l.host = at.host()
 	var redis string
 	if components.kv == kvRedis {
 		if testing.Short() {
@@ -222,23 +285,23 @@ func (l *Lab) start(components combination) {
 		if err != nil {
 			l.Fatal(err)
 		}
-		l.redis = testutils.NewProxy(l.TB, server.Host)
+		l.redis = testutils.NewProxyOn(l.TB, l.host, server.Host)
 		server.Host = l.redis.Address()
 		redis = server.String()
 	}
-	dsn := startDatabase(l.TB, components.database)
 	if err := createTables(l.Context(), components.database, dsn); err != nil {
 		l.Fatalf("create the tables: %v", err)
 	}
-	dsn, proxy, err := components.database.BehindProxy(l.TB, dsn)
+	dsn, proxy, err := components.database.BehindProxy(l.TB, l.host, dsn)
 	if err != nil {
 		l.Fatal(err)
 	}
-	l.database, l.name, l.sql = proxy, components.database.Name, components.database.IsSQL()
+	l.database, l.name, l.sql, l.dsn = proxy, components.database.Name, components.database.IsSQL(), dsn
 	cfg := newConfig(components, dsn)
-	cfg.Outside, cfg.Redis = l.serve(l.outside), redis
+	cfg.Outside, cfg.Clients, cfg.Redis = l.serve(l.outside), l.host, redis
 	for n := range components.replicas {
-		replica, err := startReplica(l.TB, fmt.Sprintf("replica %d", n+1), cfg)
+		name := fmt.Sprintf("replica %d", n+1)
+		replica, err := startReplica(l.TB, name, cfg, at, l.timeline.note)
 		if err != nil {
 			l.Fatal(err)
 		}
@@ -278,7 +341,8 @@ func startDatabase(t testing.TB, database testutils.Database) (dsn string) {
 func newConfig(components combination, dsn string) systemConfig {
 	return systemConfig{
 		Database: components.database.Name, DSN: dsn, Router: components.router.name,
-		Secrets: map[int]string{1: masterSecret()}, Current: 1, SessionLife: components.sessions, Connections: components.connections,
+		Secrets: map[int]string{1: masterSecret()}, Current: 1, Clients: "127.0.0.1",
+		SessionLife: components.sessions, Connections: components.connections, HashCost: components.hashCost,
 	}
 }
 
@@ -287,7 +351,7 @@ func (l *Lab) add(replica *Replica) {
 	l.Cleanup(func() {
 		replica.kill()
 		if l.Failed() {
-			l.Logf("the end of the log of %s:\n%s", replica.name, replica.tail())
+			l.Logf("%s %s. The end of its log:\n%s", replica.name, replica.exited(), replica.tail())
 		}
 	})
 	l.replicas = append(l.replicas, replica)
@@ -306,11 +370,11 @@ func (l *Lab) finish() {
 	l.checkLogs()
 }
 
-// serve serves handler on a free port until the test's end, and returns its
-// address.
+// serve serves handler on a free port, where the replicas reach it, until the
+// test's end. It returns the address.
 func (l *Lab) serve(handler http.Handler) string {
 	l.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.Listen("tcp", net.JoinHostPort(l.host, "0"))
 	if err != nil {
 		l.Fatal(err)
 	}

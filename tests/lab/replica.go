@@ -45,6 +45,7 @@ func runReplica(config string) int {
 	}()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer stop()
+	signal.Ignore(os.Interrupt) // Ctrl+C reaches every process of the terminal, and the test stops the replica
 	logger := telemetry.NewJSONLogger(os.Stdout, slog.LevelDebug)
 	_ = mysql.SetLogger(driverLog{logger}) // it returns an error only for nil
 	goredis.SetLogger(driverLog{logger})
@@ -79,11 +80,15 @@ func replica(ctx context.Context, config string, logger telemetry.Logger) error 
 	if err != nil {
 		return err
 	}
-	public, err := net.Listen("tcp", "127.0.0.1:0")
+	host, err := ownAddress(cfg.Outside)
 	if err != nil {
 		return err
 	}
-	private, err := net.Listen("tcp", "127.0.0.1:0")
+	public, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	if err != nil {
+		return err
+	}
+	private, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		return err
 	}
@@ -105,6 +110,19 @@ func replica(ctx context.Context, config string, logger telemetry.Logger) error 
 	stopping, cancel := context.WithTimeout(context.Background(), stopLimit)
 	defer cancel()
 	return errors.Join(s.server.Shutdown(stopping), control.Shutdown(stopping), s.close(stopping))
+}
+
+// ownAddress returns the address of this process that the lab, at address,
+// reaches: the one that a connection to the lab starts from. In a container, that
+// is the container's own address. A UDP connection sends nothing when it starts.
+func ownAddress(address string) (string, error) {
+	conn, err := net.Dial("udp", address)
+	if err != nil {
+		return "", err
+	}
+	defer conn.Close()
+	host, _, err := net.SplitHostPort(conn.LocalAddr().String())
+	return host, err
 }
 
 // reroute sends each request to one address, over plain HTTP. The request keeps

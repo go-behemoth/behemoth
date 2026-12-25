@@ -2,7 +2,7 @@
 
 This document proposes `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
 
-**Status:** in progress, as of 2026-12-25. Steps 1 to 5 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
+**Status:** in progress, as of 2026-12-25. Steps 1 to 6 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
 
 The documents it builds on are:
 
@@ -82,7 +82,7 @@ Three rules keep a scenario independent of its components:
 
 ### Choose the components
 
-Flags of the test choose the components. `-db`, `-kv`, `-router`, and `-replicas` are built, and the others come with their steps:
+Flags of the test choose the components. `-gateway` and `-target` come with their steps, and the others are built:
 
 ```sh
 cd tests
@@ -181,6 +181,12 @@ The program and its settings are the same in both, and a scenario can kill, free
 
 In an experiment on 2026-12-24, a statically linked test binary ran in a container without an image of its own, mounted into an existing one. It answered after 190 ms, against 70 ms as a process. It saw its memory limit in `/sys/fs/cgroup/memory.max`, and a build with `-race` ran too. The memory limit is the main reason to have containers. The bound on password hashes follows Go's memory limit, and Go doesn't take that from the container ([ADR-0019](../decisions/0019-sizing-the-password-hash-bound-to-gos-memory-limit.md)). A burst of sign-ins in a container shows whether the replica survives.
 
+Step 6 mounts the binary that already runs the test, which is linked dynamically. From the image, it needs only a C library, for the SQLite driver. `gcr.io/distroless/base-debian13` is small and has a recent one. A static binary would take a second build, which took 39 seconds on the development machine.
+
+The lab starts the container with `docker run --interactive`, and treats that command as the replica's process. The command passes on the output, the exit code, and SIGTERM. When the test's process dies, the replica's input ends and the replica exits, as it does without a container.
+
+The containers are in an internal network of Docker. They reach the machine at its address in that network, where the proxies and the fake services listen, and they reach nothing outside. The address is the machine's own only with Docker Engine on Linux. Docker Desktop keeps it in its virtual machine, so replicas in containers don't run there.
+
 Because a replica runs outside the test's process:
 
 - The scenario can't call its Go code. Each replica has a second listener, which exists only in the lab's program. It sets the driver faults, and runs operations that have no route, such as `Instance.RetireVersion`, `AccessToken`, or the deletion of a user.
@@ -241,7 +247,7 @@ It has these limits:
 
 - The clock stops at the test's process, so there are no other replicas and no containers. The client calls the router without a network, and the fake services answer through `outbound.Options.Transport`.
 - MongoDB's driver keeps a goroutine waiting on the network, and the clock then never moves. These scenarios skip MongoDB.
-- Redis has a clock of its own, and keeps an entry with a lifetime of one minute through 40 fake days. Expiry in Redis stays with the short lifetimes.
+- Redis has a clock of its own, and keeps an entry with a lifetime of one minute through 40 fake days. The replica has no Redis there, whatever `-kv` says. Expiry in Redis stays with the short lifetimes.
 - The proxy's faults don't work, because a slow reply takes real time.
 - The webhooks plugin sends no events there. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
 - Go doesn't allow subtests on the fake clock, so a scenario can't have parts.
@@ -346,7 +352,9 @@ A failure under load doesn't always happen again, so the lab writes what it know
 - a timeline of the faults, the replicas' starts and stops, and the first requests that broke an invariant
 - the log of each replica
 
-`-seed` sets the order of random choices. It doesn't make two runs the same, because the scheduler and the database have their own timing. For a race, run the scenario many times with `-count`.
+The timeline also has every request with its answer. A check at the end can fail because of an early request, and the timeline then shows what happened around it.
+
+`-seed` sets the order of random choices, of which `users.Any()` is the only one so far. It doesn't make two runs the same, because the scheduler and the database have their own timing. For a race, run the scenario many times with `-count`.
 
 ## The first scenarios
 
@@ -388,7 +396,7 @@ Scenario 23 runs on PostgreSQL, MySQL, and SQL Server, whose migration drivers h
 ## CI
 
 - **Pull requests:** the "other" group of the integration job runs every package of `tests/` that it finds, so it runs the lab with its defaults: SQLite, no Redis, `net/http`, and one replica as a process. The scenarios with the fake clock run there too. A scenario that needs a Redis or a second replica gets it there as well. The package has to stay under a minute there.
-- **Every night, and by hand:** a new workflow runs each database as a job of its own, with Redis and two replicas in containers. One of the jobs also uses `-router all`, and one job per gateway runs on PostgreSQL. The other databases run without a gateway, because a gateway doesn't see the database. A failed job uploads the artifact folder.
+- **Every night, and by hand:** a new workflow runs each database as a job of its own, with Redis and two replicas in containers. Two more jobs run on SQLite. One goes through the other four routers, and one has the race detector, which no other workflow uses. With step 7, one job per gateway runs on PostgreSQL. The other databases run without a gateway, because a gateway doesn't see the database. A failed job uploads the artifact folder.
 
 The nightly run doesn't block a merge. SQL Server 2025 and MongoDB 8 don't run on GitHub's runners (M31), so they stay out there too.
 
@@ -402,7 +410,7 @@ On a developer's machine, one run needs one database container at a time. `testu
 go test ./lab -run Keep -keep -db bun/sqlserver -replicas 2 -timeout 0 -v
 ```
 
-It prints the address of each replica, the fake mail receiver's inbox, and commands that set and end faults. It stops with Ctrl+C.
+It prints the address of each replica, and commands that show the fake mail receiver's inbox, print the log of a replica, and set and end faults. It stops with Ctrl+C.
 
 ## What changes in the performance plan
 
@@ -456,7 +464,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 3 | `lab.Bubble`, and scenarios 2 and 3. | Done |
 | 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Done |
 | 5 | Several replicas and `l.Load`. Scenarios 8 to 11, and scenario 4 under load. | Done |
-| 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Not started |
+| 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Done |
 | 7 | The faults of the fake services, and the gateways. Scenarios 13 to 16, and those of the webhooks plugin. | Not started |
 | 8 | The fake secret manager. Killing, freezing, and restarting replicas, and migrations. Scenarios 17 to 23. | Not started |
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
@@ -466,6 +474,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - Step 3 comes early because it needs no Docker and runs in every pull request. Six weeks take 0.1 seconds on SQLite. On 2026-12-24, both scenarios passed on the 12 combinations without MongoDB. Every default lifetime that the API docs name held to the second, and no bug came up. To check the scenarios themselves, 13 lifetimes and expiry checks in Behemoth were broken one at a time, and each one made a scenario fail.
 - Step 4 relies on the fix of the ended reads (37143e1). Without it, scenario 6 fails.
 - Step 5 reproduced M33, M34, and L57, which had only been read from the code, and found M67, M68, and M69 (2026-12-25). To check the scenarios themselves, five things in Behemoth were broken one at a time, such as the fix of M35, and each one made a scenario fail. With a trial fix of M33, and with a delay in `forgetTokens` that avoids one case of M34, the known issues didn't occur.
+- Step 6: scenario 12 sends 100 sign-ins a second to a replica with 280 MiB, which may run one hash at a time. Behemoth's default bound held in every run (2026-12-25). The replicas used up to 254 MiB, and with a limit of 512 MiB, where three hashes run at once, up to 474 MiB. With the bound removed, or set to four hashes, the replica ran out of memory in every run.
 - The load target of the performance plan can follow step 6.
 
 ## Open questions

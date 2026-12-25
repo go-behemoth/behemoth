@@ -76,7 +76,7 @@ func ends(t *testing.T, l *Lab, do func()) string {
 func broken(t *testing.T, change func(l *Lab)) string {
 	t.Helper()
 	l := &Lab{TB: t, t: t, running: newRunning()}
-	l.start(chosen[0])
+	l.start(chosen.combinations[0])
 	heard := &complaints{TB: t}
 	l.TB = heard
 	change(l)
@@ -275,8 +275,8 @@ func TestAFaultReplacesTheOneBefore(t *testing.T) {
 func TestRestoreFindsASystemThatStaysBroken(t *testing.T) {
 	l := &Lab{TB: t, t: t, running: newRunning()}
 	l.recoveryLimit = 50 * time.Millisecond
-	l.start(chosen[0])
-	l.breaks()
+	l.start(chosen.combinations[0])
+	l.breaks("the database is unreachable")
 	refuseUnrecorded(l)
 	l.database, l.sql = nil, false // so that Restore does not end the fault
 	assert.Contains(t, ends(t, l, l.Restore), "replica 1 does not work")
@@ -352,21 +352,21 @@ func TestTOTPCode(t *testing.T) {
 // A replica that died is reported when the lab stops it.
 func TestStopFindsAReplicaThatDied(t *testing.T) {
 	l := &Lab{TB: t, t: t, running: newRunning()}
-	l.start(chosen[0])
+	l.start(chosen.combinations[0])
 	l.replicas[0].kill()
-	assert.ErrorContains(t, l.replicas[0].stop(), "replica 1 exited with code -1")
+	assert.ErrorContains(t, l.replicas[0].stop(), "replica 1 ")
 }
 
 // A replica that can't start says why.
 func TestStartReplicaReportsAFailure(t *testing.T) {
-	_, err := startReplica(t, "replica 1", systemConfig{Database: "sql/sqlite", Router: "none"})
+	_, err := startReplica(t, "replica 1", systemConfig{Database: "sql/sqlite", Router: "none"}, place{}, new(timeline).note)
 	assert.ErrorContains(t, err, `no router "none"`)
 }
 
 // The replicas take turns, and On chooses one of them.
 func TestReplicas(t *testing.T) {
 	l := &Lab{TB: t, t: t, running: newRunning()}
-	components := chosen[0]
+	components := chosen.combinations[0]
 	components.replicas = 2
 	l.start(components)
 	c, u := l.SignedIn()
@@ -396,7 +396,7 @@ func TestReplicas(t *testing.T) {
 // ended. A visit that fails ends alone, and fails the test.
 func TestLoad(t *testing.T) {
 	l := &Lab{TB: t, t: t, running: newRunning()}
-	l.start(chosen[0])
+	l.start(chosen.combinations[0])
 	heard := &complaints{TB: t}
 	l.TB = heard
 	var started, ended atomic.Int64

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,28 +20,30 @@ import (
 // runs. See package testing/synctest.
 //
 // The clock covers one process, so one replica runs in the test's, whatever
-// -replicas says, and requests reach it without a network. These things differ
-// from Run:
+// -replicas and -in say, and requests reach it without a network. These things
+// differ from Run:
 //
 //   - MongoDB is skipped: its driver always waits on the network, and the clock
-//     then never moves. So is Redis, which has a clock of its own.
+//     then never moves.
+//   - There is no Redis, whatever -kv says, because it has a clock of its own.
 //   - The webhooks plugin sends no events. It looks for them in the database
 //     every 5 seconds, which is 700,000 times in six weeks.
 //   - A scenario has no Part, because a subtest can't share the clock.
 func Bubble(t *testing.T, scenario func(l *Lab)) {
 	t.Helper()
-	if len(chosen) == 0 {
+	if len(chosen.combinations) == 0 {
 		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
 	}
-	for _, components := range chosen {
+	inside := func(c *combination) { c.replicas, c.kv, c.in = 1, kvNone, inProcess }
+	for _, components := range meeting([]Need{inside}, chosen.combinations) {
 		t.Run(components.name(), func(t *testing.T) {
-			if components.database.Name == "mongo" || components.kv != kvNone {
-				t.Skip("lab: the fake clock works with neither MongoDB nor Redis")
+			if components.database.Name == "mongo" {
+				t.Skip("lab: the fake clock doesn't work with MongoDB")
 			}
-			components.replicas = 1
 			dsn := startDatabase(t, components.database) // a container needs the real time
 			synctest.Test(t, func(t *testing.T) {
 				l := &Lab{TB: t, t: t, running: newRunning()}
+				l.Cleanup(func() { l.explain(components, chosen.seed) })
 				l.bubble = true
 				l.startInside(components, dsn)
 				scenario(l)
@@ -59,6 +62,7 @@ func (l *Lab) Pass(d time.Duration) {
 	}
 	time.Sleep(d)
 	synctest.Wait()
+	l.timeline.note("%s have passed", d)
 }
 
 // startInside starts the fakes and a replica in the test's process, on the
@@ -80,12 +84,20 @@ func (l *Lab) startInside(components combination, dsn string) {
 		l.Fatal(err)
 	}
 	replica := &Replica{name: "replica 1", public: inMemory{s.server}, control: inMemory{s.control()}, lines: lines}
+	var stopped atomic.Bool
 	replica.stop = sync.OnceValue(func() error {
+		stopped.Store(true)
 		ctx, cancel := context.WithTimeout(ctx, stopLimit)
 		defer cancel()
 		return s.close(ctx)
 	})
 	replica.kill = func() { _ = replica.stop() }
+	replica.exited = func() string {
+		if stopped.Load() {
+			return "was stopped"
+		}
+		return ""
+	}
 	l.add(replica)
 }
 

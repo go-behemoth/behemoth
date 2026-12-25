@@ -1,0 +1,100 @@
+# Runs the scenarios of tests/lab on every combination of storage adapter and
+# database, each in a job of its own, with Redis and two replicas in containers.
+# In a pull request, go.yml runs the same scenarios on SQLite only, with
+# replicas as processes.
+#
+# Two more jobs run on SQLite. One runs the scenarios behind each of the other
+# routers in turn, and one has the race detector in the tests and the replicas.
+#
+# The workflow runs every night, on the default branch, as every schedule does.
+# From the Actions page, it runs by hand on any branch.
+#
+# A job that fails uploads an artifact: for each scenario that failed, a
+# timeline of its requests and faults, and the logs of the replicas. The first
+# line of the timeline is the command that runs the scenario again.
+#
+# The jobs are not among those that "Behemoth Test Suite" of go.yml needs, so
+# they don't block a merge.
+
+name: Scenarios
+
+on:
+  schedule:
+  # Every day at 02:43 UTC. GitHub delays the schedules at the start of an hour.
+  - cron: "43 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+
+jobs:
+
+  scenarios:
+    name: ${{ matrix.database }}${{ matrix.with }}
+    runs-on: ubuntu-latest
+    # Longer than the -timeout of go test, so that a run that takes too long
+    # still uploads its artifact.
+    timeout-minutes: 60
+    strategy:
+      # Report every combination that fails, not only the first one.
+      fail-fast: false
+      matrix:
+        # The names in testutils.Databases. A new one needs a line here.
+        database:
+        - sql/sqlite
+        - gorm/sqlite
+        - bun/sqlite
+        - sql/postgres
+        - gorm/postgres
+        - bun/postgres
+        - sql/mysql
+        - gorm/mysql
+        - bun/mysql
+        - sql/sqlserver
+        - gorm/sqlserver
+        - bun/sqlserver
+        - mongo
+        with: [ "" ]
+        include:
+        - database: sql/sqlite
+          with: " (other routers)"
+          router: chi,gin,echo,fiber
+        - database: sql/sqlite
+          with: " (race detector)"
+          flags: -race
+    env:
+      # The newest releases that run on GitHub's runners, as in go.yml, which
+      # tests the oldest ones too. Move the images in both.
+      BEHEMOTH_TEST_POSTGRES_IMAGE: postgres:18
+      BEHEMOTH_TEST_MYSQL_IMAGE: mysql:9
+      BEHEMOTH_TEST_MSSQL_IMAGE: mcr.microsoft.com/mssql/server:2022-latest
+      BEHEMOTH_TEST_MONGO_IMAGE: mongo:7.0
+      BEHEMOTH_TEST_REDIS_IMAGE: redis:8-alpine
+      # test-integration in go.yml says why.
+      TESTCONTAINERS_RYUK_DISABLED: "true"
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+    - name: Set up Go
+      uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      with:
+        go-version: 1.27.x
+        check-latest: true
+        cache-dependency-path: "**/go.sum"
+
+    - name: Run the scenarios
+      working-directory: tests
+      run: |
+        go test ${{ matrix.flags }} -count=1 -timeout 40m -artifacts -outputdir "$RUNNER_TEMP" ./lab \
+          -db ${{ matrix.database }} -router ${{ matrix.router || 'nethttp' }} -kv redis -replicas 2 -in container
+
+    - name: Upload the timelines and the logs
+      if: failure()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: scenarios-${{ strategy.job-index }}
+        path: ${{ runner.temp }}/_artifacts
+        retention-days: 14

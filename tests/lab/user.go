@@ -7,7 +7,6 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
-	mathrand "math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -75,12 +74,15 @@ func (l *Lab) SignUp() *User {
 }
 
 // Users are people with an account.
-type Users []*User
+type Users struct {
+	all []*User
+	l   *Lab
+}
 
 // SignUpMany returns n new users who signed up, ten at a time.
 func (l *Lab) SignUpMany(n int) Users {
 	l.Helper()
-	users := make(Users, n)
+	users := make([]*User, n)
 	for i := range users {
 		users[i] = l.NewUser()
 	}
@@ -97,11 +99,12 @@ func (l *Lab) SignUpMany(n int) Users {
 	for _, a := range answers {
 		a.MustBeDone()
 	}
-	return users
+	return Users{users, l}
 }
 
-// Any returns one of the users at random.
-func (u Users) Any() *User { return u[mathrand.IntN(len(u))] }
+// Any returns one of the users at random. -seed makes a run choose the same ones
+// in the same order.
+func (u Users) Any() *User { return u.all[u.l.choose(len(u.all))] }
 
 // SignedIn returns a new user, and the client they are signed in at.
 func (l *Lab) SignedIn() (*Client, *User) {

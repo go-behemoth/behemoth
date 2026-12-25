@@ -36,3 +36,6 @@ CLAUDE.md
 release_plan.md
 docs/ongoing.md
 docs/plans.md
+
+# Artifact folders of go test -artifacts
+_artifacts/

@@ -6,7 +6,10 @@ package lab
 // operate runs an operation on the replica whose turn it is, or on the one that
 // On chose.
 func (l *Lab) operate(path string, in controlRequest) (controlAnswer, error) {
-	return l.next(l.only).call(l.Context(), path, in)
+	replica := l.next(l.only)
+	out, err := replica.call(l.Context(), path, in)
+	l.timeline.note("the application asked %s: %s %s, error: %v", replica.name, path, in.UserID, err)
+	return out, err
 }
 
 // DeleteUser deletes u, and with them everything they have.

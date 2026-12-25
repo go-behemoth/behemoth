@@ -5,6 +5,7 @@ This document explains where Behemoth's tests are, what CI runs them against, ho
 The code lives in:
 
 - `.github/workflows/go.yml`: the CI workflow
+- `.github/workflows/scenarios.yml`: the nightly run of the scenario tests on every database
 - `.github/workflows/vulncheck.yml`, `scripts/vulncheck.sh`: the vulnerability scan
 - `scripts/coverage.sh`: runs the tests of a module with coverage, and merges and checks the profiles
 - `scripts/coverage_targets.txt`: the coverage target of each published package
@@ -84,7 +85,19 @@ The newest releases of SQL Server and MongoDB, 2025 and 8, don't run on GitHub's
 - **MongoDB 8** refuses to start on Linux 6.19 to 7.0.13 ([SERVER-121912](https://jira.mongodb.org/browse/SERVER-121912)). Earlier builds that started there crashed within about a minute. Ubuntu numbers every kernel of the 7.0 series `7.0.0-N`, so MongoDB refuses all of them, the runners' included. MongoDB 7.0 runs on every kernel.
 - **SQL Server 2025** stops at startup on the runners with a fatal error in its platform layer (`Reason: 0x00000002`, `Last errno: 11`). SQL Server 2019 starts there. On the development machine, 2025 starts when the container is limited to four logical CPUs of two cores (`--cpuset-cpus=0-3`). Without the limit it stops with an assertion on the hybrid CPU's topology. The cause on the runners is not known.
 
-Put each back into `newest` once it starts on `ubuntu-latest`.
+Put each back into `newest` once it starts on `ubuntu-latest`, and into the images of `scenarios.yml`.
+
+### The nightly scenarios
+
+`go.yml` runs `tests/lab` on SQLite only, with the replicas as processes. `scenarios.yml` runs the same [scenarios](#scenario-tests) every night at 02:43 UTC, with Redis and two replicas in containers:
+
+- one job for each of the 13 combinations of adapter and database
+- one job on SQLite that runs the scenarios behind each of the other four routers in turn
+- one job on SQLite with the race detector
+
+It uses the newest Go release and the images of `newest`. To run it on a branch, use "Run workflow" on the Actions page.
+
+It doesn't block a merge, so look at its result before a release. A job that fails uploads the [timeline and the logs](#when-a-scenario-fails) of each scenario that failed.
 
 ### The vulnerability scan
 
@@ -146,15 +159,16 @@ To cover a new flow, add it to `faultFlows`: a function that prepares the applic
 
 ## Scenario tests
 
-A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and one or more replicas. A replica is a process with Behemoth and every plugin, behind the chosen router. It also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
+A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and one or more replicas. A replica is a program with Behemoth and every plugin, behind the chosen router. It runs as a process, or in a container with a memory limit. The lab also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
 
 ### Run a scenario
 
 ```sh
 cd tests
 go test -short ./lab                                               # SQLite and net/http: needs no Docker
-go test ./lab                                                      # also starts a Redis for the tests that need one
+go test ./lab                                                      # also starts a Redis or a container for the tests that need one
 go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis -replicas 2
+go test ./lab -db sql/postgres -kv redis -replicas 2 -in container # as the nightly run does
 go test ./lab -run Flows -db all -timeout 30m                      # one database after the other
 ```
 
@@ -164,8 +178,11 @@ go test ./lab -run Flows -db all -timeout 30m                      # one databas
 | `-router` | `BEHEMOTH_LAB_ROUTER` | `nethttp`, `chi`, `gin`, `echo`, `fiber` | `nethttp` |
 | `-kv` | `BEHEMOTH_LAB_KV` | `none`, `redis` | `none` |
 | `-replicas` | `BEHEMOTH_LAB_REPLICAS` | a number | `1` |
+| `-in` | `BEHEMOTH_LAB_IN` | `process`, `container` | `process` |
+| `-seed` | | a number, which sets the order of random choices such as `users.Any()` | a new one in each run |
+| `-keep` | | see [Try things by hand](#try-things-by-hand) | off |
 
-The first three flags take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
+`-db`, `-router`, `-kv`, and `-in` take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
 
 ### Write a scenario
 
@@ -245,6 +262,8 @@ The last arguments of `lab.Run` are what the scenario needs. They win over the f
 - `lab.NeedsRedis`: a Redis.
 - `lab.SessionsLast(d)`: sessions that end `d` after their sign-in. Use 10 seconds or more, so that a slow sign-in doesn't use up the session.
 - `lab.MaxConnections(n)`: at most n connections from each replica to a SQL database, where the default is 20.
+- `lab.NeedsMemoryLimit(n)`: replicas in containers with n MiB of memory each, and every processor of the machine.
+- `lab.DefaultHashCost`: password hashing at its default cost, where the lab otherwise uses the lowest. The lab then accepts `503` with `server_busy`, which Behemoth answers when too many hashes wait.
 
 `replicas_test.go` has the scenarios of this kind. To make two requests meet, start them at the same time and slow the database down with `l.Database().Delay`.
 
@@ -265,6 +284,21 @@ load.Wait()
 - `load.Wait` waits for the last visit. It logs how many answers of each kind arrived, and the slowest ones. A slow answer doesn't fail the test.
 - `load.Answers(200)` returns how many answers had a status.
 
+### Run replicas in containers
+
+With `-in container`, each replica runs in a container of its own. Its program and settings are the same as in a process. The container adds what a deployment has:
+
+- a memory limit of 512 MiB and one processor, or 2 GiB and two processors with the race detector
+- a memory limit for Go of 90% of the container's, as `behemothd` sets it
+- a read-only file system, a user without privileges, and no capabilities
+- a network that reaches only the lab and the other replicas
+
+The lab builds no image. It mounts the running test binary into `gcr.io/distroless/base-debian13`, which has the C library that the SQLite driver needs. If your machine builds with a newer C library, a replica can stop at its start with an error such as `version 'GLIBC_2.43' not found`. Name an image with a newer one in `BEHEMOTH_TEST_REPLICA_IMAGE`.
+
+Containers need Docker Engine on the same Linux machine. The proxies and the fake services listen on the machine's address in the containers' network, and with Docker Desktop that address is inside its virtual machine. A firewall that keeps containers from the host's ports stops the replicas from starting.
+
+When a replica runs out of memory, the test's output says so: `replica 1 ended with exit status 137, because it used more memory than its limit of 280 MiB`.
+
 ### Let days pass
 
 `lab.Bubble` runs a scenario on Go's fake clock (`testing/synctest`). `l.Pass` lets hours or weeks go by at once:
@@ -281,10 +315,10 @@ func TestStaySignedIn(t *testing.T) {
 }
 ```
 
-The clock covers one process, so one replica runs in the test's process, whatever `-replicas` says. It gets its requests without a network. The rest differs from `lab.Run` in these ways:
+The clock covers one process, so one replica runs in the test's process, whatever `-replicas` and `-in` say. It gets its requests without a network. The rest differs from `lab.Run` in these ways:
 
 - It skips MongoDB, whose driver always waits on the network. The fake clock then never moves.
-- It skips Redis, which has a clock of its own.
+- There is no Redis, whatever `-kv` says, because Redis has a clock of its own.
 - The webhooks plugin sends no events. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
 - There is no `l.Part`. Go doesn't allow subtests on the fake clock.
 - The storages can't fail.
@@ -309,6 +343,31 @@ The lab compares the system with what the clients were told:
 - No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got.
 
 `checks_internal_test.go` breaks each rule in turn, and expects the check to notice.
+
+### When a scenario fails
+
+The output ends with the command that runs the scenario again, with the same components and the same random choices. A race may still need several runs: raise `-count`.
+
+The command includes `-artifacts`, which makes `go test` keep the files of a test under `_artifacts`. With this flag, the lab writes the following files for each run that failed, and the output names their folder:
+
+- `timeline.txt`: every request with its client, its replica, its answer, and how long it took, between the faults, the starts and ends of the replicas, and the failures
+- `replica-1.log` and so on: the whole log of each replica
+
+### Try things by hand
+
+`TestKeep` starts a system and leaves it running until Ctrl+C:
+
+```sh
+go test ./lab -run Keep -keep -db bun/sqlserver -replicas 2 -timeout 0 -v
+```
+
+It prints the address of each replica and the connection string of the database. It also prints `curl` commands that do the following:
+
+- sign a user up
+- read the messages that Behemoth sent, and the log of a replica
+- cause each fault, and end it
+
+The lab doesn't know what you did, so it runs no checks at the end.
 
 ### Add a component
 
@@ -340,6 +399,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: containers, gateways, faults of the outside services, key management, and replicas that are killed or restarted.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: gateways, faults of the outside services, key management, and replicas that are killed or restarted.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
-- **The race detector.** CI does not run with `-race` yet. `GOFLAGS=-race` passes it to `coverage.sh test`.
+- **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

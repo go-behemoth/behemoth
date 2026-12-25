@@ -88,14 +88,14 @@ func TestDatabasesBehindAProxy(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			database := databaseNamed(t, tc.name)
-			dsn, proxy, err := database.BehindProxy(t, fmt.Sprintf(tc.dsn, "1"))
+			dsn, proxy, err := database.BehindProxy(t, "127.0.0.1", fmt.Sprintf(tc.dsn, "1"))
 			require.NoError(t, err)
 			_, port, err := net.SplitHostPort(proxy.Address())
 			require.NoError(t, err)
 			assert.Equal(t, fmt.Sprintf(tc.dsn, port)+tc.want, dsn)
 		})
 	}
-	dsn, proxy, err := databaseNamed(t, "sql/sqlite").BehindProxy(t, "file:x.db")
+	dsn, proxy, err := databaseNamed(t, "sql/sqlite").BehindProxy(t, "127.0.0.1", "file:x.db")
 	require.NoError(t, err)
 	assert.Nil(t, proxy)
 	assert.Equal(t, "file:x.db", dsn)
