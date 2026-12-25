@@ -542,7 +542,7 @@ The section of `httpapi.RouterConfig` has these keys:
 - `base_url`: the origin a browser reaches Behemoth at, such as `https://auth.example.com`, without the base path. Set it in production: the [origin check](sessions.md#cross-site-requests) accepts requests from it.
 - `trusted_origins`: the other origins that a redirect may go to and that may send requests which change something, such as your front end's. Each is a scheme, a host, and an optional port, and is matched exactly.
 - `trusted_proxies`: the CIDR blocks of the proxies that may name the client's address, such as `10.0.0.0/8`. Without any, the address is the one that connected.
-- `client_ip_header`: the header those proxies put the address in. The default is `X-Forwarded-For`.
+- `client_ip_header`: the header those proxies put the address in. The default is `X-Forwarded-For`. Behemoth takes the last address in it that doesn't belong to one of the `trusted_proxies`. A header with several lines counts as one list.
 - `request_id_header`: the header that carries a [request's ID](telemetry.md#request-ids). The default is `X-Request-ID`.
 - `carrier`: how the session token travels, and the session cookie. [Sessions](sessions.md#configuration) lists its keys.
 
