@@ -35,7 +35,13 @@ func TestDesk(t *testing.T) {
 	do("/database/delay?for=5ms", 200, "done")
 	do("/database/delay", 409, "for: ")
 	do("/redis/hang", 409, "there is no Redis")
+	do("/service/fail?name=callouts&status=503", 200, "done")
+	do("/service/lose-answers?name=acme/token", 200, "done")
+	l.Client().SignUp(l.NewUser()).MustFail()
+	do("/service/hang?name=fax", 409, `"fax" is not mail`)
+	do("/service/fail?name=mail", 409, "status: ")
 	do("/restore", 200, "done")
+	l.Client().SignUp(l.NewUser()).MustBeDone()
 	assert.False(t, t.Skipped())
 
 	l.Client().Mail(u, MailVerification) // it has arrived

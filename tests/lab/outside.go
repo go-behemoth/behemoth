@@ -45,10 +45,11 @@ type outsideServices struct {
 
 	mu      sync.Mutex
 	refused []string
+	outages map[string]*outage // by the host that fails, or the host and the path
 }
 
 func newOutside() (*outsideServices, error) {
-	o := &outsideServices{inbox: newInbox(), receiver: newReceiver(), providers: map[string]*provider{}}
+	o := &outsideServices{inbox: newInbox(), receiver: newReceiver(), providers: map[string]*provider{}, outages: map[string]*outage{}}
 	for _, id := range []string{Acme, Globex} {
 		key, err := newSigningKey("k1")
 		if err != nil {
@@ -66,8 +67,17 @@ func newOutside() (*outsideServices, error) {
 	return o, nil
 }
 
-// ServeHTTP answers a request to any of the services.
+// ServeHTTP answers a request to any of the services, or fails it as Service
+// says.
 func (o *outsideServices) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if outage := o.meet(r); outage != nil {
+		outage.handle(w, r, o.serve)
+		return
+	}
+	o.serve(w, r)
+}
+
+func (o *outsideServices) serve(w http.ResponseWriter, r *http.Request) {
 	err := errors.New("no service has this address")
 	switch "https://" + r.Host {
 	case messagesURL:
@@ -170,6 +180,20 @@ func (i *inbox) take(ctx context.Context, to, kind string) (Message, error) {
 			return Message{}, fmt.Errorf("no %s message to %s arrived: %w", kind, to, ctx.Err())
 		}
 	}
+}
+
+// count returns how many messages of kind to an address or a number have
+// arrived.
+func (i *inbox) count(to, kind string) int {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	n := 0
+	for _, message := range i.messages {
+		if message.To == to && message.Kind == kind {
+			n++
+		}
+	}
+	return n
 }
 
 // secrets returns the tokens and codes of every message.

@@ -24,7 +24,10 @@
 // Restore ends that. Each database server and Redis is behind a proxy, which
 // causes these faults. For a SQL database, the replica also wraps the driver,
 // which causes the faults that a proxy can't. The lab sets this up by itself, so
-// a scenario needs no preparation. A Bubble has no faults.
+// a scenario needs no preparation. The storages of a Bubble have no faults.
+//
+// MailReceiver, SMSReceiver, CalloutReceiver, EventReceiver, and Provider do the
+// same to the fakes, in a Bubble too.
 //
 // On sends a client's requests, or an operation, to one of several replicas, and
 // Load sends many requests at once.
@@ -34,8 +37,7 @@
 //
 // Keep starts a system and leaves it running, to try things by hand.
 //
-// Gateways are not built yet, and neither are faults of the outside services.
-// docs/internal/plans/scenario_tests.md has the plan.
+// Gateways are not built yet. docs/internal/plans/scenario_tests.md has the plan.
 package lab
 
 import (
@@ -107,6 +109,7 @@ type running struct {
 	host     string         // the address where the replicas reach the lab
 
 	bubble        bool          // whether the clock is fake
+	events        bool          // whether the webhooks plugin sends events
 	eventLimit    time.Duration // how long to wait for an event of the webhooks plugin
 	recoveryLimit time.Duration // how long the system may take to work again after a fault
 
@@ -160,6 +163,12 @@ func MaxConnections(n int) Need {
 	return func(c *combination) { c.connections = n }
 }
 
+// CallsLast ends a call to an OAuth provider after d, and also the post of a
+// message. The default is 10 seconds. Webhooks have limits of their own.
+func CallsLast(d time.Duration) Need {
+	return func(c *combination) { c.calls = d }
+}
+
 // NeedsMemoryLimit makes each replica run in a container with a memory limit, in
 // MiB. The container has every processor of the machine. With fewer, Behemoth
 // would run fewer things at once, and need less memory. The race detector needs
@@ -191,6 +200,20 @@ func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 			l.finish()
 		})
 	}
+}
+
+// MostlyWaits runs a test next to the others that call it, after the rest. Call it
+// first in a test that spends its time waiting for a timeout, an expiry, or a
+// retry. The test runs alone when the flags name a database with a server, or
+// replicas in containers, because several of them at once need too much memory.
+func MostlyWaits(t *testing.T) {
+	t.Helper()
+	for _, c := range chosen.combinations {
+		if c.in == inContainer || !strings.HasSuffix(c.database.Name, "/sqlite") {
+			return
+		}
+	}
+	t.Parallel()
 }
 
 // meeting returns the combinations in all, changed to meet needs and without the
@@ -267,7 +290,7 @@ func (l *Lab) start(components combination) {
 		}
 	}
 	l.startOutside()
-	l.mayBusy = components.hashCost
+	l.mayBusy, l.events = components.hashCost, true
 	dsn := startDatabase(l.TB, components.database)
 	at, err := newPlace(l.TB, components, dsn)
 	if err != nil {
@@ -317,6 +340,8 @@ func (l *Lab) startOutside() {
 		l.Fatal(err)
 	}
 	l.outside = outside
+	// A scenario that ended early may leave requests waiting for a service.
+	l.Cleanup(func() { outside.restore() })
 }
 
 // startDatabase starts a database server, and returns the connection string of
@@ -343,6 +368,7 @@ func newConfig(components combination, dsn string) systemConfig {
 		Database: components.database.Name, DSN: dsn, Router: components.router.name,
 		Secrets: map[int]string{1: masterSecret()}, Current: 1, Clients: "127.0.0.1",
 		SessionLife: components.sessions, Connections: components.connections, HashCost: components.hashCost,
+		CallLimit: components.calls,
 	}
 }
 

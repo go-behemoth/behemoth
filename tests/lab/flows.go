@@ -48,6 +48,9 @@ func (c *Client) MessageTo(to, kind string) Message {
 	return c.message(to, kind)
 }
 
+// Mails returns how many mails of kind the user has got so far.
+func (l *Lab) Mails(u *User, kind string) int { return l.outside.inbox.count(u.Email, kind) }
+
 // SignUp creates u with their email and password, and their username when they
 // have one.
 func (c *Client) SignUp(u *User) *Answer {

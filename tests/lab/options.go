@@ -29,6 +29,8 @@ type combination struct {
 	sessions    time.Duration // how long a session lasts, or 0 for Behemoth's default
 	connections int           // the most connections of a replica to a SQL database, or 0 for the lab's default
 	hashCost    bool          // whether password hashing has its default cost
+	calls       time.Duration // the limit of a call to another service, or 0 for Behemoth's default
+	events      bool          // whether a Bubble sends events
 }
 
 // name is the name of the subtest that runs on c.

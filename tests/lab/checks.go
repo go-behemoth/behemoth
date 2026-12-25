@@ -58,8 +58,8 @@ func (l *Lab) checkSystem() {
 	for _, user := range users {
 		l.checkUser(user)
 	}
-	if l.bubble {
-		return // it has no target for events
+	if !l.events {
+		return
 	}
 	limit := l.eventLimit
 	if l.faulted() {
@@ -144,11 +144,11 @@ func (l *Lab) checkUser(u *User) {
 
 // checkEvents checks that the receiver got the events of a user's creation and
 // deletion. Behemoth stores them in the transaction of the change, so none may
-// be missing.
+// be missing. It sends one again only after a failure, and under the same ID.
 func (l *Lab) checkEvents(ctx context.Context, u *User) {
 	l.Helper()
 	u.mu.Lock()
-	id, state := u.ID, u.state
+	id, state, givenUp := u.ID, u.state, u.eventsGivenUp
 	u.mu.Unlock()
 	if id == "" {
 		return // never created, or with an answer that did not arrive
@@ -158,8 +158,24 @@ func (l *Lab) checkEvents(ctx context.Context, u *User) {
 		points = append(points, hooks.HookUserDeleted)
 	}
 	for _, point := range points {
-		if _, err := l.outside.receiver.await(ctx, point, id); err != nil {
+		if givenUp {
+			if events, _ := l.outside.receiver.await(ctx, point, id, 0); len(events) > 0 {
+				l.Errorf("%s: a %s event arrived after it was given up", u.Email, point)
+			}
+			continue
+		}
+		events, err := l.outside.receiver.await(ctx, point, id, 1)
+		if err != nil {
 			l.Errorf("%s: %v", u.Email, err)
+			continue
+		}
+		if len(events) > 1 && !l.faulted() {
+			l.Errorf("%s: nothing was wrong, and the %s event was sent %d times", u.Email, point, len(events))
+		}
+		for _, event := range events {
+			if event.ID == "" || event.ID != events[0].ID {
+				l.Errorf("%s: one %s event has the IDs %q and %q", u.Email, point, events[0].ID, event.ID)
+			}
 		}
 	}
 }

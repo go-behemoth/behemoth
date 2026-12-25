@@ -97,7 +97,7 @@ go test ./lab -run SlowDatabase -db all -timeout 60m
 | `-router` | `nethttp`, `chi`, `gin`, `echo`, `fiber`, `all` | `nethttp` |
 | `-replicas` | a number | `1` |
 | `-in` | `process`, `container` | `process` |
-| `-gateway` | `none`, `nginx`, `traefik` | `none` |
+| `-gateway` | `none`, `nginx`, `traefik`, `haproxy` | `none` |
 | `-target` | the URL of a deployment that runs already | none: the lab starts its own |
 
 - The defaults need no Docker, so a scenario runs in seconds while you write it.
@@ -113,17 +113,17 @@ A new database, router, storage, or gateway is one entry in a table of the lab. 
 | --- | --- | --- |
 | Database | the 13 combinations, and the release | slow, hanging, refused, cut off, an error partway through a read, a commit that fails or whose reply is lost |
 | Redis | present or not, and the release | slow, hanging, refused, cut off, restarted empty |
-| Mail and SMS | nothing: a fake receiver | slow, never answering, answering with an error |
-| OAuth provider | nothing: a fake provider | down, slow, changed signing keys, wrong answers |
-| Webhooks | nothing: a fake receiver | errors, the same event twice, an outage longer than the retries |
+| Mail and SMS | nothing: a fake receiver | slow, hanging, refused, an error status, an answer that is lost |
+| OAuth provider | nothing: a fake provider | the same, for all of it or for one path such as `/token`; changed signing keys; a refresh token used twice |
+| Webhooks | nothing: a fake receiver | the same, the same event twice, an outage longer than the retries |
 | Secrets | files, the environment, or a fake secret manager | rotated under traffic, an unreadable file, a manager that is slow, gone, or behind |
-| Gateway | none, nginx, or Traefik | a forged client address, a replica that dies behind it |
+| Gateway | none, nginx, Traefik, or HAProxy | a forged client address, a replica that dies behind it |
 | HTTP | the five router adapters | a client that disconnects, a burst, the same request twice at once |
 | Replica | process or container, their number, memory and processor limits | killed during a request, frozen, restarted, stopped under load, out of memory |
 | Time | nothing | days and weeks pass |
 | Migrations | the four SQL databases | killed partway, two runs at once |
 
-The webhooks plugin runs in the lab with a callout on each sign-up and one target for events. The faults of its receiver come with step 7.
+The webhooks plugin runs in the lab with a callout on each sign-up and one target for events.
 
 ## How faults are injected
 
@@ -133,7 +133,7 @@ The lab injects failures in three ways:
 | --- | --- | --- |
 | A TCP proxy between a replica and its database or Redis | slow, hanging, refused, cut off | every database but SQLite, and Redis |
 | A wrapper around the `database/sql` driver, inside the replica | an error partway through a read, a commit that fails or whose reply is lost, and on SQLite also slow, hanging, and refused | the 12 SQL combinations |
-| Fake servers in the test process | the faults of mail, SMS, the OAuth provider, and webhooks | everywhere |
+| Fake servers in the test process | the faults of mail, SMS, the OAuth provider, and webhooks | everywhere, and on the fake clock |
 
 The wrapper sits below the adapters, since the SQL, GORM, and Bun adapters all run on a `*sql.DB`. A wrapper around `behemoth.Database`, as in `faults_test.go`, is too high: it replaces the adapter's answer, so it can't show a mistake in the adapter.
 
@@ -248,8 +248,9 @@ It has these limits:
 - The clock stops at the test's process, so there are no other replicas and no containers. The client calls the router without a network, and the fake services answer through `outbound.Options.Transport`.
 - MongoDB's driver keeps a goroutine waiting on the network, and the clock then never moves. These scenarios skip MongoDB.
 - Redis has a clock of its own, and keeps an entry with a lifetime of one minute through 40 fake days. The replica has no Redis there, whatever `-kv` says. Expiry in Redis stays with the short lifetimes.
-- The proxy's faults don't work, because a slow reply takes real time.
-- The webhooks plugin sends no events there. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
+- The proxy's faults don't work, because a slow reply takes real time. Those of the fake services do.
+- The webhooks plugin sends no events there, unless the scenario asks for them with `lab.SendsEvents`. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks. Eight days take about 3 seconds.
+- The clock doesn't move while a goroutine waits for a `sync.Mutex`. Two sign-ins at a provider that hangs stop it, because the second waits for a lock that the first one holds (M72).
 - Go doesn't allow subtests on the fake clock, so a scenario can't have parts.
 
 ### Clocks that differ between replicas
@@ -272,7 +273,7 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | A session that was revoked or has expired is refused, and gives no JWT | The token of every sign-out that was done, and of every session whose cookie has expired, on every replica |
 | A one-time code or link works once | At most one done answer for each code and link |
 | A done change is there | Users whose sign-up was done can sign in, and only with their newest password |
-| The event of a created or deleted user is sent | The receiver of the webhooks plugin gets `data.user.created` or `data.user.deleted` for the user, at least once |
+| The event of a created or deleted user is sent | The receiver of the webhooks plugin gets `data.user.created` or `data.user.deleted` for the user. It gets one twice only after a fault, and then with the same ID |
 | An outage is not reported as the user's mistake | No 4xx for a request that was valid when it was sent, except after an unknown answer to the same step. The scenarios check this one, because the lab can't tell which requests are valid |
 | The system recovers | Within 10 seconds of the last fault, `Instance.Ready` and a sign-up on every replica |
 | A replica stops cleanly | Exit code 0 after `SIGTERM` within its limit, and no panic and no race in its log |
@@ -292,7 +293,14 @@ Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that
 - When a replica dies, the gateway answers `502` or sends the request to another replica. A sign-up sent twice must not become two users, and a one-time code must not work twice.
 - When TLS ends at the gateway, the cookies stay `Secure`, and the origin check compares with the public address.
 
-Behind a gateway, the simulated clients can't set `X-Forwarded-For`, since the gateway writes it. They name their address with the PROXY protocol, which nginx and Traefik both read.
+Behind a gateway, the simulated clients can't set `X-Forwarded-For`, since the gateway writes it. They name their address with the PROXY protocol, which all three gateways read. Only nginx and Traefik have been tried with it.
+
+Each gateway treats a forged header and a dead replica in its own way. This was tried on 2026-12-25 with nginx 1.31, Traefik 3.8, and HAProxy 3.2:
+
+| | nginx | Traefik | HAProxy |
+| --- | --- | --- | --- |
+| An `X-Forwarded-For` that the client sent | adds the address to the same line, with `$proxy_add_x_forwarded_for` | replaces it | adds a second line, with `option forwardfor` |
+| A replica dies after it read a request | sends a GET to another replica, and a POST only with `proxy_next_upstream ... non_idempotent` | answers `502`, also with its `retry` middleware | not tried yet |
 
 ## Secrets and key management
 
@@ -373,7 +381,7 @@ The timeline also has every request with its answer. A check at the end can fail
 | 11 | Sign-outs and revocations on one replica, requests on another | the session cache, rate limits, expiry in Redis | | 5 |
 | 12 | A burst of sign-ins under a memory limit, at the default hash cost | the bound on password hashes | | 6 |
 | 13 | The mail receiver is down during sign-ups | the send queue | | 7 |
-| 14 | The OAuth provider is slow, then changes its keys | outgoing calls, key sets | | 7 |
+| 14 | The OAuth provider is slow, then changes its keys | outgoing calls, key sets, refreshes | M72 | 7 |
 | 15 | A client forges its address behind a gateway | rate limits, trusted proxies | | 7 |
 | 16 | A replica dies behind a gateway | requests sent twice | | 7 |
 | 17 | The master secret is rotated under load, and one replica learns of it late | key versions, sealed values | | 8 |
@@ -383,6 +391,7 @@ The timeline also has every request with its answer. A check at the end can fail
 | 21 | Replicas restart one by one under load | shutdown, startup | | 8 |
 | 22 | A migration is killed partway, then runs again | the migration drivers | M54 | 8 |
 | 23 | Two replicas migrate at once | the migration lock | | 8 |
+| 24 | The receiver of the webhooks fails, for seconds and for days | callouts, the outbox | | 7 |
 
 Scenario 23 runs on PostgreSQL, MySQL, and SQL Server, whose migration drivers have a lock. Scenarios 22 and 23 skip MongoDB, which has no migration driver.
 
@@ -465,7 +474,9 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Done |
 | 5 | Several replicas and `l.Load`. Scenarios 8 to 11, and scenario 4 under load. | Done |
 | 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Done |
-| 7 | The faults of the fake services, and the gateways. Scenarios 13 to 16, and those of the webhooks plugin. | Not started |
+| 7a | The faults of the fake services. Scenarios 13, 14, and 24. | Done |
+| 7b | `-gateway`, with nginx, Traefik, and HAProxy. Scenario 15. | Not started |
+| 7c | Scenario 16, and a nightly job for each gateway on PostgreSQL. | Not started |
 | 8 | The fake secret manager. Killing, freezing, and restarting replicas, and migrations. Scenarios 17 to 23. | Not started |
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
 
@@ -476,10 +487,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - Step 5 reproduced M33, M34, and L57, which had only been read from the code, and found M67, M68, and M69 (2026-12-25). To check the scenarios themselves, five things in Behemoth were broken one at a time, such as the fix of M35, and each one made a scenario fail. With a trial fix of M33, and with a delay in `forgetTokens` that avoids one case of M34, the known issues didn't occur.
 - Step 6: scenario 12 sends 100 sign-ins a second to a replica with 280 MiB, which may run one hash at a time. Behemoth's default bound held in every run (2026-12-25). The replicas used up to 254 MiB, and with a limit of 512 MiB, where three hashes run at once, up to 474 MiB. With the bound removed, or set to four hashes, the replica ran out of memory in every run.
 - The load target of the performance plan can follow step 6.
-
-## Open questions
-
-- Does the PROXY protocol work through both gateways? It has not been tried, and step 7 starts with it.
+- Step 7a found M72 (2026-12-25). To check the scenarios themselves, eight things in Behemoth were broken one at a time, such as the ID of an event that is sent again, and each one made a scenario fail. With a trial fix of M72, the known issue didn't occur.
 
 ## Related entries
 
@@ -487,6 +495,6 @@ These entries in `docs/ongoing.md` affect the plan:
 
 - H5, L57, M33, M34, M35, M45, and M54 each have a scenario in [The first scenarios](#the-first-scenarios).
 - M33 is fixed (2026-12-25). Its scenario, `TestUnlinksAtOnce`, runs as a normal part.
-- M67 came up in `TestRedisOutage` and is fixed (2026-12-25), so its part is a normal check. M69 came up in `TestCutConnections`, and runs there as a known issue.
+- M67 came up in `TestRedisOutage` and is fixed (2026-12-25), so its part is a normal check. M69 came up in `TestCutConnections`, and M72 in `TestProviderOutage`. Both run there as known issues.
 - M31, "MongoDB 8 and SQL Server 2025 run nowhere": the nightly run has the same limit.
 - L103, "CI turns Ryuk off until testcontainers handles one that is being removed": the nightly workflow needs the same variable.

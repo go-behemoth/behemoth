@@ -73,6 +73,13 @@ func faultsByHand() []byHand {
 		cause(d)
 		return nil
 	}
+	service := func(l *Lab, settings url.Values, cause func(Service) error) error {
+		s, err := l.serviceNamed(settings.Get("name"))
+		if err != nil {
+			return err
+		}
+		return cause(s)
+	}
 	return []byHand{
 		{"/database/delay?for=300ms", func(l *Lab, s url.Values) error { return delay(s, l.Database().Delay) }},
 		{"/database/hang", func(l *Lab, _ url.Values) error { l.Database().Hang(); return nil }},
@@ -86,7 +93,45 @@ func faultsByHand() []byHand {
 		{"/redis/delay?for=300ms", func(l *Lab, s url.Values) error { return delay(s, l.Redis().Delay) }},
 		{"/redis/hang", func(l *Lab, _ url.Values) error { l.Redis().Hang(); return nil }},
 		{"/redis/refuse", func(l *Lab, _ url.Values) error { l.Redis().Refuse(); return nil }},
+		{"/service/delay?name=acme&for=300ms", func(l *Lab, s url.Values) error {
+			return service(l, s, func(at Service) error { return delay(s, at.Delay) })
+		}},
+		{"/service/hang?name=mail", func(l *Lab, s url.Values) error {
+			return service(l, s, func(at Service) error { at.Hang(); return nil })
+		}},
+		{"/service/refuse?name=events", func(l *Lab, s url.Values) error {
+			return service(l, s, func(at Service) error { at.Refuse(); return nil })
+		}},
+		{"/service/fail?name=callouts&status=503", func(l *Lab, s url.Values) error {
+			return service(l, s, func(at Service) error { return number(s, "status", at.Fail) })
+		}},
+		{"/service/lose-answers?name=acme/token", func(l *Lab, s url.Values) error {
+			return service(l, s, func(at Service) error { at.LoseAnswers(); return nil })
+		}},
 		{"/restore", func(l *Lab, _ url.Values) error { l.Restore(); return nil }},
+	}
+}
+
+// serviceNamed returns an outside service by the name that the desk's commands
+// use.
+func (l *Lab) serviceNamed(name string) (Service, error) {
+	switch name {
+	case "mail":
+		return l.MailReceiver(), nil
+	case "sms":
+		return l.SMSReceiver(), nil
+	case "callouts":
+		return l.CalloutReceiver(), nil
+	case "events":
+		return l.EventReceiver(), nil
+	}
+	switch id, path, one := strings.Cut(name, "/"); {
+	case id != Acme && id != Globex:
+		return Service{}, fmt.Errorf("name: %q is not mail, sms, callouts, events, %s, %s, or a path of a provider such as %s/token", name, Acme, Globex, Acme)
+	case one:
+		return l.Provider(id).At("/" + path), nil
+	default:
+		return l.Provider(id), nil
 	}
 }
 
