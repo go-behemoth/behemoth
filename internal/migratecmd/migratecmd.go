@@ -109,8 +109,8 @@ func Commands() []Command {
 		},
 		{
 			Name:    "migrate",
-			Summary: "Show the migration that is waiting to be applied. With -confirm, apply it.",
-			confirm: "apply the migration to the database",
+			Summary: "Show the migrations that are waiting to be applied. With -confirm, apply them.",
+			confirm: "apply the migrations to the database",
 			refuse: func(p Program, cfg migration.MigrationConfig) string {
 				if cfg.Path == migration.PathManaged {
 					return ""
@@ -124,9 +124,10 @@ func Commands() []Command {
 
 // Run runs the command for the program p and returns its exit code: 0 when it
 // ran, 1 when it failed or stopped on a question without an answer, and 2 for
-// a usage error. args are the arguments after the command's name. Results go
-// to stdout. Errors, usage, warnings, and the questions generate asks go to
-// stderr.
+// a usage error. A confirmed migrate also returns 1 when it leaves a migration
+// to be reviewed again, so that a deployment stops. args are the arguments
+// after the command's name. Results go to stdout. Errors, usage, warnings, and
+// the questions generate asks go to stderr.
 //
 // prepare returns the application, and is called once args are parsed.
 // backend then opens its database. Run calls the backend's Close, when it has
@@ -258,6 +259,9 @@ func (cmd Command) Run(ctx context.Context, p Program, args []string, stdin io.R
 	}
 
 	report(stdout, app.Migration, res)
+	if cmd.Name == "migrate" && *confirm && res.Status == migration.StatusAwaitingConfirmation {
+		return fail(fmt.Errorf("migration %s is not applied, and the output says why", res.Migration.ID))
+	}
 	return exitOK
 }
 
@@ -376,7 +380,21 @@ func exampleAnswer(q migration.Question) string {
 	return q.ID + "=" + label
 }
 
-// report prints a run's outcome: core's message, the operations of the
+// concerned returns the migrations whose operations report prints: those the
+// run applied, or else those that wait, or else the one it wrote or shows.
+func concerned(res *migration.RunResult) []migration.Migration {
+	switch {
+	case len(res.Applied) > 0:
+		return res.Applied
+	case len(res.Waiting) > 0:
+		return res.Waiting
+	case res.Migration != nil:
+		return []migration.Migration{*res.Migration}
+	}
+	return nil
+}
+
+// report prints a run's outcome: core's message, the operations of each
 // migration it concerns, and the answers it read from the draft. For an
 // application without a migrations folder, it prints the migration's script
 // in place of the answers, since no file holds the script and there is no
@@ -385,7 +403,10 @@ func exampleAnswer(q migration.Question) string {
 func report(w io.Writer, cfg migration.MigrationConfig, res *migration.RunResult) {
 	fmt.Fprintln(w, res.Message)
 
-	if m := res.Migration; m != nil && len(m.Up) > 0 {
+	for _, m := range concerned(res) {
+		if len(m.Up) == 0 {
+			continue
+		}
 		fmt.Fprintf(w, "\n%s, %d operation(s):\n", m.ID, len(m.Up))
 		for _, op := range m.Up {
 			fmt.Fprintf(w, "  %s\n", describe(op))

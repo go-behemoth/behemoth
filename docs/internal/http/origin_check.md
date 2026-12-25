@@ -76,10 +76,10 @@ Invariant: no route of behemoth reads a form body. A route that has to, such as 
 
 - **`SameSiteNone` needs `BaseURL`.** The browser then sends the cookie with cross-site requests, and the origin check is all that refuses a forged one. Without a base URL the check compares with the `Host` header and ignores the scheme.
 - **`CookieInsecure` needs an `http` `BaseURL`.** Over HTTPS a browser keeps a `Secure` cookie, behind a proxy that terminates TLS too. There the setting only takes protections away: the cookie also travels on plain-HTTP requests to the host, a plain-HTTP response can replace it, and the OAuth binding cookie loses its `__Host-` prefix. Without a base URL, `Boot` can't tell which scheme the browser uses, so the setting needs one.
-- **An `http` `BaseURL` needs `CookieInsecure`, `localhost` included.** A browser drops a `Secure` cookie that arrives over plain HTTP. Chrome and Firefox make an exception for `localhost`, and Safari does not. Sign-in would answer `200` and leave no session.
+- **An `http` `BaseURL` needs `CookieInsecure`, `localhost` included.** A browser drops a `Secure` cookie that arrives over plain HTTP. Chrome and Firefox make an exception for `localhost`, and Safari does not ([WebKit bug 232088](https://bugs.webkit.org/show_bug.cgi?id=232088), open in April 2026). Sign-in would answer `200` and leave no session.
 - **`CookieDomain` has to cover the host of `BaseURL`.** A browser drops a cookie whose `Domain` is neither the host that set it nor a parent of it. Sign-in would answer `200` and leave no session.
 
-The scheme of `BaseURL` therefore fixes `CookieInsecure`: off with `https`, on with `http`. Without a base URL it has to be off.
+The scheme of `BaseURL` therefore fixes `CookieInsecure`: off with `https`, on with `http`. Without a base URL it has to be off. An application on plain HTTP that sets neither still boots, and its sign-ins leave no session in a browser that drops the cookie. The `BaseURL` warning therefore names both settings.
 
 A `CookieDomain` widens who receives the cookie to every subdomain, and one of them may be hostile. The origin check still compares exact origins, so that subdomain's requests are refused.
 

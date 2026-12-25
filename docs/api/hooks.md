@@ -610,6 +610,12 @@ RateLimit: core.RateLimitConfig{
 
 Keep `core.FailClosed` on the rules that protect sign-in and sign-up, and the codes and links behemoth sends. Fail open where a refused request costs more than one that goes through uncounted.
 
+`Boot` doesn't try a count. The storage may be unable to count, such as a Redis that is down or a database without the `rate_limits` table. With `core.FailClosed`, every sign-in and sign-up then gets a `503`. To find out before your users do:
+
+- Look for missing tables before you call `Boot`. See [Check the database before your application starts](cli.md#check-the-database-before-your-application-starts).
+- Call `Instance.Ready` from your readiness probe. It fails while the database or the key-value storage doesn't answer. See [Check readiness](routers.md#check-readiness).
+- Set an alert on `behemoth.ratelimit.checks` with `result="error"`. It also covers what `Ready` doesn't see, such as a Redis user that isn't allowed to run scripts.
+
 ## Audit
 
 A point can be declared with an `AuditSpec`. The dispatcher then records one audit event each time the point is dispatched, after its handlers have run. The event type defaults to the point's name. Recording differs by kind of point:

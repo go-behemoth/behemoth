@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/go-behemoth/behemoth"
@@ -37,9 +39,24 @@ const (
 )
 
 type RunResult struct {
-	Status    RunStatus
+	Status RunStatus
+
+	// Migration is the migration that Message is about: the one that is
+	// written, or the first one that waits to be applied. After a run that
+	// applied several, it is the last of them.
 	Migration *Migration
 	Message   string // CLI-ready human text; not meant to be parsed
+
+	// Applied lists the migrations that this run applied, and the baseline
+	// it recorded, in order.
+	Applied []Migration
+
+	// Waiting lists the migrations in FolderPath that the database doesn't
+	// have, in the order in which Migrate applies them. Only a run on
+	// PathManaged that stopped because of them sets it: Migrate without
+	// RunOptions.Confirm, for example, or Generate, which can't plan the
+	// next migration before these are applied.
+	Waiting []Migration
 
 	// Script is Migration as the database's own script, such as SQL. Only a
 	// run with MigrationConfig.NoFolder sets it: on the other runs the script
@@ -75,9 +92,12 @@ type RunResult struct {
 
 // The managed path (Path I) has two entry points, one per thing a developer
 // asks for. RunManagedGenerate writes the next migration file and never
-// changes the database. RunManagedApply applies the file that is waiting and
-// never writes one. A new migration is therefore always reviewed between the
-// two calls.
+// changes the database. RunManagedApply applies the files that are waiting
+// and never writes one. A new migration is therefore always reviewed between
+// the two calls.
+//
+// One folder serves several databases, such as those of each developer, of
+// CI, and of production. Any of them can lack more than one migration.
 //
 // Both start from DetermineRunState, so they agree on where a database
 // stands: untouched, waiting for its baseline to be recorded, or ongoing.
@@ -109,7 +129,7 @@ func RunManagedGenerate(
 	}
 	state, disk, err := DetermineRunState(ctx, cfg, deps)
 	if err != nil {
-		return nil, err // both unhandled edge cases surface here, as a clear abort
+		return nil, err
 	}
 
 	switch state {
@@ -137,13 +157,18 @@ func RunManagedGenerate(
 			Message: fmt.Sprintf("Baseline migration written to %s. Review it, then run migrate to record it.", written)}, nil
 
 	case StateFirstRunAwaitingBaselineConfirm:
+		if len(disk) > 1 {
+			// The files after the baseline build on it, so it isn't written
+			// again. RunManagedApply compares it with this database.
+			return waitingToGenerate(disk), nil
+		}
 		existing := disk[0]
 		regenerated, err := regenerateBaseline(ctx, declared, deps, existing)
 		if err != nil {
 			return nil, err
 		}
 		if migrationsEqual(existing, *regenerated) {
-			return &RunResult{Status: StatusAwaitingConfirmation, Migration: &existing,
+			return &RunResult{Status: StatusAwaitingConfirmation, Migration: &existing, Waiting: disk,
 				Message: fmt.Sprintf("Baseline migration %s is written and waiting. Run migrate to record it.", existing.ID)}, nil
 		}
 		// Live schema drifted since the baseline was written: a stale
@@ -169,15 +194,24 @@ func RunManagedGenerate(
 			return nil, err
 		}
 		if len(pending) > 0 {
-			next := pending[0]
-			return &RunResult{Status: StatusAwaitingConfirmation, Migration: &next,
-				Message: fmt.Sprintf("Migration %s is written and not applied yet. Run migrate before generating the next one.", next.ID)}, nil
+			return waitingToGenerate(pending), nil
 		}
 		return generateNext(ctx, cfg, declared, deps, confirmWrite)
 
 	default:
 		return nil, errs.NewInternalError(op, fmt.Errorf("unhandled run state %q", state))
 	}
+}
+
+// waitingToGenerate is RunManagedGenerate's result while the migrations in
+// pending, of which there is at least one, are not applied.
+func waitingToGenerate(pending []Migration) *RunResult {
+	msg := fmt.Sprintf("Migration %s is written and not applied yet.", pending[0].ID)
+	if len(pending) > 1 {
+		msg = fmt.Sprintf("%d migrations are written and not applied yet: %s.", len(pending), migrationIDs(pending))
+	}
+	return &RunResult{Status: StatusAwaitingConfirmation, Migration: &pending[0], Waiting: pending,
+		Message: msg + " Run migrate before generating the next one."}
 }
 
 // generateNext plans the migration that follows the snapshot. Resolution's
@@ -233,17 +267,25 @@ func writeForReview(ctx context.Context, cfg MigrationConfig, deps MigrationDeps
 	return fmt.Sprintf("%s, with its script at %s", migrationFilePath(cfg, m), migrationDDLPath(cfg, m, ddl.ext)), nil
 }
 
-// RunManagedApply applies the migration that is written and unapplied, or
-// records a baseline. Without confirmApply it reports which migration that
-// is. It never writes a migration file: one that does not exist yet, or a
-// baseline that no longer matches the database, is RunManagedGenerate's to
-// write.
+// RunManagedApply applies the migrations that are written and not applied
+// yet, in order, and records the baseline when it is one of them. Without
+// confirmApply it reports which migrations those are. It never writes a
+// migration file: one that does not exist yet, or a baseline that no longer
+// matches the database, is RunManagedGenerate's to write.
 //
-// Before it applies, it renders the migration again and compares the result
-// with the script that was reviewed (scriptWentStale). Some drivers derive
-// statements from the live schema, so the same operations can become other
-// statements once the database has changed. A script that differs is written
-// again and nothing is applied until it has been reviewed.
+// Each migration is applied and recorded on its own. When one fails, those
+// before it stay, and the next run starts with the one that failed.
+//
+// Before it applies a migration, it renders it again and compares the result
+// with the script that was reviewed. Some drivers derive statements from the
+// live schema, so the same operations can become other statements once the
+// database has changed. A script that differs is written again, and the run
+// stops before that migration until the script has been reviewed.
+//
+// Several runs can start at once, such as one for each replica of a service.
+// The driver's lock lets one of them apply at a time, and the ledger refuses
+// a migration that another run has recorded. The run then goes on with the
+// first migration that is still missing.
 func RunManagedApply(
 	ctx context.Context,
 	cfg MigrationConfig,
@@ -260,80 +302,190 @@ func RunManagedApply(
 		return nil, err
 	}
 
-	var next Migration
 	switch state {
 	case StateFirstRunEmpty:
 		return &RunResult{Status: StatusNoChanges, Message: "Nothing to apply: no migration has been written yet. Run generate first."}, nil
 
 	case StateFirstRunAwaitingBaselineConfirm:
-		next = disk[0]
-		regenerated, err := regenerateBaseline(ctx, declared, deps, next)
+		if len(disk) > 1 {
+			if err := checkBaselineTables(ctx, deps, disk[0]); err != nil {
+				return nil, err
+			}
+			break
+		}
+		baseline := disk[0]
+		regenerated, err := regenerateBaseline(ctx, declared, deps, baseline)
 		if err != nil {
 			return nil, err
 		}
-		if !migrationsEqual(next, *regenerated) {
-			return &RunResult{Status: StatusAwaitingConfirmation, Migration: &next,
-				Message: fmt.Sprintf("Live schema changed since baseline %s was written, so it was not recorded. Run generate with --confirm to write it again, and review it.", next.ID)}, nil
+		if !migrationsEqual(baseline, *regenerated) {
+			return &RunResult{Status: StatusAwaitingConfirmation, Migration: &baseline, Waiting: disk,
+				Message: fmt.Sprintf("Live schema changed since baseline %s was written, so it was not recorded. Run generate with --confirm to write it again, and review it.", baseline.ID)}, nil
 		}
 
 	case StateOngoing:
-		pending, err := deps.Runner.Pending(ctx, disk)
-		if err != nil {
-			return nil, err
-		}
-		if len(pending) == 0 {
-			return &RunResult{Status: StatusNoChanges, Message: "Nothing to apply: every migration on disk is applied."}, nil
-		}
-		if len(pending) > 1 {
-			// Should be structurally impossible through these entry points:
-			// RunManagedGenerate refuses to produce a new file while one is
-			// pending. Surfaced rather than silently assumed away.
-			return nil, errs.NewMigrationError(op, errs.CodeMigrationMultipleUnapplied,
-				fmt.Errorf("%d unapplied migrations found — expected at most one; resolve manually", len(pending)))
-		}
-		next = pending[0]
 
 	default:
 		return nil, errs.NewInternalError(op, fmt.Errorf("unhandled run state %q", state))
 	}
 
-	// A baseline is recorded, not executed: its tables already exist.
-	what, apply, applied := "Migration", "apply", "applied"
-	if next.IsBaseline {
-		what, apply, applied = "Baseline migration", "record", "recorded. The database was not changed"
-	}
-	ddl, renderErr := renderMigrationDDL(ctx, next, deps.GenerateDeps.Renderer)
-	if renderErr == nil {
-		stale, err := scriptWentStale(cfg, next, ddl)
+	var applied []Migration
+	for {
+		// Read again after each migration: another run can have applied some.
+		pending, err := deps.Runner.Pending(ctx, disk)
 		if err != nil {
-			return nil, err
+			return nil, afterApplying(applied, err)
 		}
-		if stale {
-			return &RunResult{Status: StatusAwaitingConfirmation, Migration: &next,
-				Message: fmt.Sprintf("The database changed since %s was generated, and its operations now run as different statements. The script at %s has been written again and nothing was applied. Review it, then run migrate again.",
-					next.ID, migrationDDLPath(cfg, next, ddl.ext))}, nil
+		if len(pending) == 0 {
+			return appliedResult(applied), nil
 		}
+		next := pending[0]
+
+		written := false // whether the script is on disk
+		ddl, renderErr := renderMigrationDDL(ctx, next, deps.GenerateDeps.Renderer)
+		if renderErr == nil {
+			var differs bool
+			if written, differs, err = compareScript(cfg, next, ddl); err != nil {
+				return nil, afterApplying(applied, err)
+			}
+			if differs {
+				// The script also differs when another run applied the
+				// migration in between. The file has to stay as it is then.
+				if recorded, err := isRecorded(ctx, deps.Runner, next); err != nil {
+					return nil, afterApplying(applied, err)
+				} else if recorded {
+					continue
+				}
+				if err := ddl.write(cfg, next); err != nil {
+					return nil, afterApplying(applied, err)
+				}
+				return staleScript(applied, pending, migrationDDLPath(cfg, next, ddl.ext)), nil
+			}
+		}
+		if !confirmApply {
+			return &RunResult{Status: StatusAwaitingConfirmation, Migration: &next, Waiting: pending, Message: readyMessage(pending)}, nil
+		}
+
+		if err := deps.Runner.Apply(ctx, []Migration{next}); err != nil {
+			if recorded, pendingErr := isRecorded(ctx, deps.Runner, next); pendingErr == nil && recorded {
+				continue // another run applied it first
+			}
+			return nil, afterApplying(applied, fmt.Errorf("migration %s: %w", next.ID, err))
+		}
+		// The script is there already when generate wrote it, and the folder
+		// can be read-only where the migration is deployed. A migration file
+		// from before generate wrote scripts, or one whose script was
+		// deleted, gets it now. Neither failure is fatal: Apply has
+		// committed, and a missing script must not be reported as if the
+		// migration had failed.
+		if renderErr != nil {
+			warn(ctx, deps.Telemetry, "failed to render migration script", telemetry.ErrorFields(renderErr, behemoth.M{"id": next.ID}))
+		} else if !written {
+			if err := ddl.write(cfg, next); err != nil {
+				warn(ctx, deps.Telemetry, "failed to write migration script", telemetry.ErrorFields(err, behemoth.M{"id": next.ID}))
+			}
+		}
+		applied = append(applied, next)
 	}
-	if !confirmApply {
-		return &RunResult{Status: StatusAwaitingConfirmation, Migration: &next,
-			Message: fmt.Sprintf("%s %s is ready. Re-run with --confirm to %s it.", what, next.ID, apply)}, nil
+}
+
+// isRecorded reports whether the ledger has the migration m by now, which
+// means that another run applied it.
+func isRecorded(ctx context.Context, runner MigrationRunner, m Migration) (bool, error) {
+	pending, err := runner.Pending(ctx, []Migration{m})
+	return len(pending) == 0, err
+}
+
+// afterApplying adds to err, which ended a run, the migrations that the run
+// had applied by then (applied). The database keeps those.
+func afterApplying(applied []Migration, err error) error {
+	if len(applied) == 0 {
+		return err
 	}
-	if err := deps.Runner.Apply(ctx, []Migration{next}); err != nil {
-		return nil, err
+	return fmt.Errorf("%w; this run applied %s before that, and the next run goes on from there", err, migrationIDs(applied))
+}
+
+// appliedResult is the result of a run that left no migration waiting, after
+// it applied those in applied.
+func appliedResult(applied []Migration) *RunResult {
+	if len(applied) == 0 {
+		return &RunResult{Status: StatusNoChanges, Message: "Nothing to apply: every migration on disk is applied."}
 	}
-	// The script is there already when generate wrote it. A migration file
-	// from before generate did, or one whose script was deleted, gets it
-	// now. Neither failure is fatal: Apply has committed, and a missing
-	// script must not be reported as if the migration had failed.
-	if renderErr != nil {
-		warn(ctx, deps.Telemetry, "failed to render migration script", telemetry.ErrorFields(renderErr, behemoth.M{"id": next.ID}))
-	} else if err := ddl.write(cfg, next); err != nil {
-		warn(ctx, deps.Telemetry, "failed to write migration script", telemetry.ErrorFields(err, behemoth.M{"id": next.ID}))
+	return &RunResult{Status: StatusApplied, Migration: &applied[len(applied)-1], Applied: applied, Message: appliedMessage(applied)}
+}
+
+// appliedMessage says what a run did with the migrations in applied, of
+// which there is at least one. A baseline is only recorded, because its
+// tables already exist.
+func appliedMessage(applied []Migration) string {
+	baseline := ""
+	if applied[0].IsBaseline {
+		baseline, applied = applied[0].ID, applied[1:]
 	}
-	return &RunResult{Status: StatusApplied, Migration: &next, Message: fmt.Sprintf("%s %s %s.", what, next.ID, applied)}, nil
+	msg := ""
+	switch len(applied) {
+	case 0:
+		return fmt.Sprintf("Baseline migration %s recorded. The database was not changed.", baseline)
+	case 1:
+		msg = fmt.Sprintf("Migration %s applied.", applied[0].ID)
+	default:
+		msg = fmt.Sprintf("%d migrations applied: %s.", len(applied), migrationIDs(applied))
+	}
+	if baseline != "" {
+		msg = fmt.Sprintf("Baseline migration %s recorded. ", baseline) + msg
+	}
+	return msg
+}
+
+// readyMessage says what a confirmed run would do with the migrations in
+// pending, of which there is at least one.
+func readyMessage(pending []Migration) string {
+	switch first := pending[0]; {
+	case len(pending) == 1 && first.IsBaseline:
+		return fmt.Sprintf("Baseline migration %s is ready. Re-run with --confirm to record it.", first.ID)
+	case len(pending) == 1:
+		return fmt.Sprintf("Migration %s is ready. Re-run with --confirm to apply it.", first.ID)
+	case first.IsBaseline:
+		return fmt.Sprintf("%d migrations are ready: %s. Re-run with --confirm to record the baseline %s and apply the others, in this order.", len(pending), migrationIDs(pending), first.ID)
+	default:
+		return fmt.Sprintf("%d migrations are ready: %s. Re-run with --confirm to apply them in this order.", len(pending), migrationIDs(pending))
+	}
+}
+
+// staleScript is the result of a run that stopped before the first migration
+// in pending, because its script no longer matched the database and was
+// written again at path. applied are the migrations it had applied by then.
+func staleScript(applied, pending []Migration, path string) *RunResult {
+	next, before, outcome := pending[0], "", "nothing was applied"
+	if len(applied) > 0 {
+		before, outcome = appliedMessage(applied)+" ", "it was not applied"
+	}
+	return &RunResult{Status: StatusAwaitingConfirmation, Migration: &next, Applied: applied, Waiting: pending,
+		Message: before + fmt.Sprintf("The database changed since %s was generated, and its operations now run as different statements. The script at %s has been written again and %s. Review it, then run migrate again.",
+			next.ID, path, outcome)}
+}
+
+// migrationIDs lists the IDs of migrations for a message, such as "0001, 0002".
+func migrationIDs(migrations []Migration) string {
+	ids := make([]string, len(migrations))
+	for i, m := range migrations {
+		ids[i] = m.ID
+	}
+	return strings.Join(ids, ", ")
 }
 
 func buildBaselineMigrationOnly(ctx context.Context, candidates []BaselineCandidate, deps MigrationDeps) (*Migration, error) {
+	tables, err := baselineTables(ctx, candidates, deps)
+	if err != nil {
+		return nil, err
+	}
+	m := BuildBaselineMigration(tables)
+	return &m, nil
+}
+
+// baselineTables reads the live tables that candidates name, in the shape in
+// which a baseline records them.
+func baselineTables(ctx context.Context, candidates []BaselineCandidate, deps MigrationDeps) (map[string]schema.Table, error) {
 	report, err := RunIntrospection(ctx, registryFromCandidates(candidates), deps.Introspector, true)
 	if err != nil {
 		return nil, err
@@ -349,8 +501,48 @@ func buildBaselineMigrationOnly(ctx context.Context, candidates []BaselineCandid
 		}
 		tables[table] = introspectedShape(ti)
 	}
-	m := BuildBaselineMigration(tables)
-	return &m, nil
+	return tables, nil
+}
+
+// checkBaselineTables checks that the live database holds every table of
+// baseline, as the baseline describes it. The migrations after the baseline
+// change those tables.
+//
+// regenerateBaseline reads the live tables against the declaration. That
+// doesn't work here, because the declaration already has the changes of the
+// later migrations.
+func checkBaselineTables(ctx context.Context, deps MigrationDeps, baseline Migration) error {
+	const op = "Migration.checkBaselineTables"
+	recorded, err := applyOperationsToSnapshot(nil, baseline.Up)
+	if err != nil {
+		return errs.NewMigrationError(op, errs.CodeMigrationSnapshotProjectionFailed, err)
+	}
+	present, missing, err := PartitionForBaseline(ctx, &snapshotRegistry{tables: recorded}, deps.Introspector)
+	if err != nil {
+		return err
+	}
+	if len(missing) > 0 {
+		slices.Sort(missing)
+		return errs.NewMigrationError(op, errs.CodeMigrationBaselineMismatch,
+			fmt.Errorf("baseline %s records tables that this database doesn't have: %s. Create them with the tool that made them, then run migrate again", baseline.ID, strings.Join(missing, ", ")))
+	}
+	live, err := baselineTables(ctx, present, deps)
+	if err != nil {
+		return err
+	}
+	var differ []string
+	for name, table := range recorded {
+		only := func(t schema.Table) Migration { return BuildBaselineMigration(map[string]schema.Table{name: t}) }
+		if !migrationsEqual(only(table), only(live[name])) {
+			differ = append(differ, name)
+		}
+	}
+	if len(differ) > 0 {
+		slices.Sort(differ)
+		return errs.NewMigrationError(op, errs.CodeMigrationBaselineMismatch,
+			fmt.Errorf("these tables differ from what baseline %s records: %s. The migrations after it were made for the recorded tables, so nothing was applied", baseline.ID, strings.Join(differ, ", ")))
+	}
+	return nil
 }
 
 // regenerateBaseline builds the baseline again from the live database, to
@@ -368,25 +560,22 @@ func regenerateBaseline(ctx context.Context, declared Declared, deps MigrationDe
 	return buildBaselineMigrationOnly(ctx, candidates, deps)
 }
 
-// scriptWentStale compares ddl, m rendered against the database as it is
-// now, with the script on disk, and writes ddl in its place when they
-// differ. A migration without a script on disk, or a driver that does not
-// render, has nothing to go stale.
-func scriptWentStale(cfg MigrationConfig, m Migration, ddl *renderedDDL) (bool, error) {
+// compareScript compares ddl, m rendered against the database as it is now,
+// with the script on disk (written: whether there is one). A migration
+// without a script on disk, or a driver that does not render, has nothing
+// that can differ.
+func compareScript(cfg MigrationConfig, m Migration, ddl *renderedDDL) (written, differs bool, err error) {
 	if ddl == nil {
-		return false, nil
+		return false, false, nil
 	}
 	reviewed, err := os.ReadFile(migrationDDLPath(cfg, m, ddl.ext))
 	if os.IsNotExist(err) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, errs.NewMigrationError("Migration.scriptWentStale", errs.CodeMigrationReadFileFailed, err)
+		return false, false, errs.NewMigrationError("Migration.compareScript", errs.CodeMigrationReadFileFailed, err)
 	}
-	if string(reviewed) == ddl.body {
-		return false, nil
-	}
-	return true, ddl.write(cfg, m)
+	return true, string(reviewed) != ddl.body, nil
 }
 
 func warn(ctx context.Context, tel *telemetry.Telemetry, msg string, fields behemoth.M) {
@@ -395,52 +584,118 @@ func warn(ctx context.Context, tel *telemetry.Telemetry, msg string, fields behe
 	}
 }
 
-// DetermineRunState
+// DetermineRunState returns where the database stands, and the migrations in
+// cfg.FolderPath, ordered by number. It returns an error for a folder and a
+// database from which no run can continue:
+//
+//   - Two files have the same number.
+//   - The ledger has rows and the folder has no file.
+//   - No migration is recorded, and tables that the files create exist
+//     already. Creating them would fail, and nothing says which of the files
+//     somebody ran by hand.
+//
+// The last case can also be another run's migration that is only half
+// visible. So before it is refused, DetermineRunState waits for that run
+// ([MigrationWaiter]) and reads the database again.
 func DetermineRunState(ctx context.Context, cfg MigrationConfig, deps MigrationDeps) (RunState, []Migration, error) {
-	tableExists, err := deps.Introspector.TableExists(ctx, LedgerCanonicalName)
+	const op = "Migration.DetermineRunState"
+	files, err := readMigrationFiles(cfg)
 	if err != nil {
 		return "", nil, err
 	}
-
-	disk, err := ReadDiskMigrations(cfg)
-	if err != nil {
+	if err := checkNumbers(op, files); err != nil {
 		return "", nil, err
 	}
+	disk := make([]Migration, len(files))
+	for i, f := range files {
+		disk[i] = f.migration
+	}
 
-	switch {
-	case !tableExists && len(disk) == 0:
+	if len(disk) == 0 {
+		recorded, err := deps.Introspector.TableExists(ctx, LedgerCanonicalName)
+		if err != nil {
+			return "", nil, err
+		}
+		if recorded {
+			// The ledger and the snapshot have real history that the folder
+			// can't reconstruct. Generating from here risks silently redoing
+			// work.
+			return "", disk, errs.NewMigrationError(op, errs.CodeMigrationLedgerWithoutFiles,
+				fmt.Errorf("a migrations table exists but no migration files were found in %q — cannot reconstruct history; resolve manually", cfg.FolderPath))
+		}
 		return StateFirstRunEmpty, disk, nil
-	case !tableExists && len(disk) == 1 && disk[0].IsBaseline:
-		return StateFirstRunAwaitingBaselineConfirm, disk, nil
-	case !tableExists && len(disk) == 1:
-		// A new database after its first run: that run wrote this migration
-		// for review, and the ledger table does not exist yet because
-		// drivers create it with the first migration they record. The
-		// ordinary flow finds the file pending and applies it once the run
-		// is confirmed.
-		//
-		// A file that was applied by hand before the application moved to
-		// this path lands here too. Applying it again fails in the database
-		// (the tables exist) and nothing is recorded.
-		return StateOngoing, disk, nil
-	case !tableExists:
-		// Edge case: "folder has multiple migration files but no table"
-		// NOT handled. There is no safe way to guess whether these files
-		// were partially applied by hand, generated by a different process,
-		// or simply never run.
-		return "", disk, errs.NewMigrationError("Migration.DetermineRunState", errs.CodeMigrationUnappliedNoLedger,
-			fmt.Errorf("%d migration file(s) found in %q but no migrations table exists — cannot determine a safe starting point; resolve manually", len(disk), cfg.FolderPath))
-	case len(disk) == 0:
-		// Edge case: "table exists (with snapshot) but no folder"
-		// NOT handled. The ledger/snapshot has real history the folder can't
-		// reconstruct; regenerating from here risks silently redoing work.
-		return "", disk, errs.NewMigrationError("Migration.DetermineRunState", errs.CodeMigrationLedgerWithoutFiles,
-			fmt.Errorf("a migrations table exists but no migration files were found in %q — cannot reconstruct history; resolve manually", cfg.FolderPath))
-
-	default:
-		return StateOngoing, disk, nil
 	}
 
+	for waited := false; ; waited = true {
+		// The snapshot's version tells whether a migration is recorded. The
+		// ledger's table can exist without a row: MySQL creates it before
+		// the first statement of a migration, which can fail.
+		snapshot, err := deps.Runner.LoadSnapshot(ctx)
+		if err != nil {
+			return "", nil, err
+		}
+		if snapshot.Version != "" {
+			return StateOngoing, disk, nil
+		}
+		existing, err := existingTables(ctx, deps.Introspector, disk)
+		if err != nil {
+			return "", nil, err
+		}
+		switch {
+		case len(existing) == 0 && disk[0].IsBaseline:
+			return StateFirstRunAwaitingBaselineConfirm, disk, nil
+		case len(existing) == 0:
+			return StateOngoing, disk, nil
+		case waited:
+			return "", disk, errs.NewMigrationError(op, errs.CodeMigrationUnappliedNoLedger,
+				fmt.Errorf("no migration is recorded in this database, but it already has tables that the files in %q create: %s. Another tool created them, somebody ran a script by hand, or an earlier run stopped partway on a database that can't roll back DDL, such as MySQL", cfg.FolderPath, strings.Join(existing, ", ")))
+		}
+		if waiter, ok := deps.Runner.(interface{ waitForMigration(context.Context) error }); ok {
+			if err := waiter.waitForMigration(ctx); err != nil {
+				return "", nil, err
+			}
+		}
+	}
+}
+
+// existingTables returns the tables that the migrations create and that the
+// database has already, sorted. A baseline creates nothing: its tables are
+// expected to exist. Neither does a migration that drops a table before it
+// creates it.
+func existingTables(ctx context.Context, introspector SchemaIntrospector, migrations []Migration) ([]string, error) {
+	var existing []string
+	seen := map[string]bool{} // tables that an earlier operation created or dropped
+	for _, m := range migrations {
+		for _, op := range m.Up {
+			if op.Kind == OpCreateTable && !m.IsBaseline && !seen[op.Table] {
+				exists, err := introspector.TableExists(ctx, op.Table)
+				if err != nil {
+					return nil, errs.NewMigrationError("Migration.existingTables", errs.CodeMigrationExistenceCheckFailed, err)
+				}
+				if exists {
+					existing = append(existing, op.Table)
+				}
+			}
+			if op.Kind == OpCreateTable || op.Kind == OpDropTable {
+				seen[op.Table] = true
+			}
+		}
+	}
+	slices.Sort(existing)
+	return existing, nil
+}
+
+// checkNumbers refuses two files with the same number, which is what two
+// branches leave behind when each of them generated a migration. The ledger
+// records a migration by its number, so only one of the two would run.
+func checkNumbers(op string, files []migrationFile) error {
+	for i := 1; i < len(files); i++ {
+		if a, b := files[i-1], files[i]; a.migration.ID == b.migration.ID {
+			return errs.NewMigrationError(op, errs.CodeMigrationDuplicateNumber,
+				fmt.Errorf("%s and %s both hold migration %s. Keep the one that a database may already have, delete the other one and its script, and run migrate. Then run generate, which writes the missing changes as the next migration", a.name, b.name, a.migration.ID))
+		}
+	}
+	return nil
 }
 
 func BuildBaselineMigration(tables map[string]schema.Table) Migration {
@@ -504,32 +759,56 @@ func BuildBaselineMigration(tables map[string]schema.Table) Migration {
 	}
 }
 
+// ReadDiskMigrations returns the migrations in cfg.FolderPath, ordered by
+// number. A folder that doesn't exist holds none.
 func ReadDiskMigrations(cfg MigrationConfig) ([]Migration, error) {
+	files, err := readMigrationFiles(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var migrations []Migration
+	for _, f := range files {
+		migrations = append(migrations, f.migration)
+	}
+	return migrations, nil
+}
+
+// migrationFile is a migration and the name of the file that holds it.
+type migrationFile struct {
+	name      string
+	migration Migration
+}
+
+// readMigrationFiles reads the migration files in cfg.FolderPath, ordered by
+// number, and by name where two have the same one. A file with another kind of
+// name is not a migration and is left out.
+func readMigrationFiles(cfg MigrationConfig) ([]migrationFile, error) {
+	const op = "Migration.ReadDiskMigrations"
 	entries, err := os.ReadDir(cfg.FolderPath)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
 		}
-		return nil, errs.NewMigrationError("Migration.ReadDiskMigrations", errs.CodeMigrationReadDirFailed, err)
+		return nil, errs.NewMigrationError(op, errs.CodeMigrationReadDirFailed, err)
 	}
 
-	var migrations []Migration
+	var files []migrationFile
 	for _, e := range entries {
 		if e.IsDir() || !migrationFilePattern.MatchString(e.Name()) {
-			continue // non-matching files ignored, same "unrelated file" rule used everywhere else in this pillar
+			continue
 		}
 		b, err := os.ReadFile(filepath.Join(cfg.FolderPath, e.Name()))
 		if err != nil {
-			return nil, errs.NewMigrationError("Migration.ReadDiskMigrations", errs.CodeMigrationReadFileFailed, err)
+			return nil, errs.NewMigrationError(op, errs.CodeMigrationReadFileFailed, err)
 		}
-		var m Migration
-		if err := json.Unmarshal(b, &m); err != nil {
-			return nil, errs.NewMigrationError("Migration.ReadDiskMigrations", errs.CodeMigrationUnmarshalFailed, fmt.Errorf("%s: %w", e.Name(), err))
+		f := migrationFile{name: e.Name()}
+		if err := json.Unmarshal(b, &f.migration); err != nil {
+			return nil, errs.NewMigrationError(op, errs.CodeMigrationUnmarshalFailed, fmt.Errorf("%s: %w", e.Name(), err))
 		}
-		migrations = append(migrations, m)
+		files = append(files, f)
 	}
-	sort.Slice(migrations, func(i, j int) bool { return migrations[i].ID < migrations[j].ID })
-	return migrations, nil
+	slices.SortStableFunc(files, func(a, b migrationFile) int { return strings.Compare(a.migration.ID, b.migration.ID) })
+	return files, nil
 }
 
 func migrationFilePath(cfg MigrationConfig, m Migration) string {

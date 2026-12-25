@@ -101,6 +101,26 @@ func TestBootWarnsAboutAnInsecureCookieAndAMissingBaseURL(t *testing.T) {
 	}
 }
 
+// Without a base URL, Boot can't tell that browsers reach it over plain HTTP,
+// where they drop the Secure session cookie. The warning names both settings
+// that such a setup needs, and Boot starts with them without that warning.
+func TestTheBaseURLWarningNamesTheCookieSettings(t *testing.T) {
+	cfg := engine.BootConfig{
+		HTTP:      mountNothing{},
+		RateLimit: core.RateLimitConfig{Timeout: core.DefaultRateLimitTimeout},
+	}
+	warnings := bootWarnings(t, cfg)
+	require.Len(t, warnings, 1)
+	for _, want := range []string{"RouterConfig.BaseURL is not set", "set BaseURL to that http address", "RouterConfig.Carrier.CookieInsecure", "Secure session cookie", "Safari on localhost"} {
+		assert.Contains(t, warnings[0].Message, want)
+	}
+
+	cfg.Router = httpapi.RouterConfig{BaseURL: "http://localhost:8080", Carrier: httpapi.TokenCarrierConfig{CookieInsecure: true}}
+	for _, w := range bootWarnings(t, cfg) {
+		assert.NotContains(t, w.Message, "BaseURL is not set")
+	}
+}
+
 // A check (CheckOnly) warns about the cookie and the origins as a start that
 // serves routes does, and refuses a driver, since it serves none.
 func TestCheckOnlyWarnsAsAStartThatServes(t *testing.T) {

@@ -161,6 +161,53 @@ Type the number of an answer, or press Enter for the default. Each answer is sav
 
 The questions go to stderr and the rest of the output to stdout, so they still show when you redirect the output to a file.
 
+#### A column that may be renamed
+
+If you replace a column with one of the same type and length, `generate` asks whether you renamed it:
+
+```
+Question 1 of 1 (rename_column_notes_title_to_heading)
+notes: Column "title" appears renamed to "heading".
+
+  1) Rename title -> heading
+  2) Drop old, add new independently
+  3) Keep title, add heading (default)
+Answer [3]:
+```
+
+A rename keeps the values. The other two answers add `heading` without them. If you keep `title`, its values stay there, and the next run asks whether to drop it.
+
+If several old columns match, you can't pick a rename. You drop all of them or keep all of them, and the new column is added either way.
+
+If an old column is `NOT NULL` and has no default, the question warns you that every insert into the table fails while the column stays.
+
+#### A primary key that changes
+
+The only change Behemoth can make to an existing table's primary key is to rename one of its columns. When the declared key column has the same type and length as the old one, `generate` asks whether you renamed it. The rename is the only answer, and there is no default:
+
+```
+Question 1 of 1 (rename_column_badges_id_to_badge_id)
+badges: Column "id" appears renamed to "badge_id". It is in the primary key, where a rename is the only change behemoth can make.
+
+  1) Rename id -> badge_id
+Answer:
+```
+
+For any other change, `generate` and `migrate` stop with the error code `primary_key_change` before they write or apply anything:
+
+```
+badges: the primary key changes from "id" to "badge_no". The only change to a primary key that behemoth can make is to rename one of its columns, one at a time. For another key, declare a table with a new name and copy the rows into it
+```
+
+To give a table another key:
+
+1. Declare a table with a new name and the new key, next to the old one.
+2. Generate and apply the migration that creates it.
+3. Copy the rows with your own SQL, and change your code to use the new table.
+4. Remove the declaration of the old table. Behemoth never drops a table, so drop it yourself.
+
+If you apply scripts with your own tool (`migration.PathGenerateOnly`), you can also change the key in the database yourself. `generate` compares your declarations with the database, and accepts the key once they match.
+
 #### Without a terminal
 
 The command asks only when its input is a terminal. In CI, in a script, or in a container started without a TTY, a run with a question that has no answer stops with exit code 1 and lists the question:
@@ -206,7 +253,7 @@ A value without `=`, or an id given twice, is a usage error, with exit code 2.
 
 #### The draft file
 
-The draft file holds each question, its options, and its answer. `chosen` is the position of the answer in `options`, counted from 0. It is `null` until the question is answered. `default` is the answer Behemoth suggests, the one Enter picks:
+The draft file holds each question, its options, and its answer. `chosen` is the position of the answer in `options`, counted from 0. It is `null` until the question is answered. `default` is the answer Behemoth suggests, the one Enter picks, or `-1` when it suggests none:
 
 ```json
 {
@@ -245,21 +292,66 @@ A later change to the same column is a new question. A "Leave as-is" answer stay
 
 ```bash
 behemoth generate -confirm   # write the next migration, for you to review
-behemoth migrate             # show the migration that is waiting
-behemoth migrate -confirm    # apply it
+behemoth migrate             # show the migrations that are waiting
+behemoth migrate -confirm    # apply them, in order
 ```
 
 `generate` works as described above, with one difference: while a written migration is unapplied, it generates no further one and tells you to run `migrate` first.
 
 The `.sql` file is there for you to read. `migrate` applies the migration from the `.json` file, so editing the script changes nothing. If you run the script yourself, Behemoth's record does not include it, and the next `migrate` tries to apply the migration again.
 
-`migrate` never writes a migration. It applies the one that is waiting, and answers `Nothing to apply` when there is none.
+`migrate` never writes a migration. It applies those that are waiting, and answers `Nothing to apply` when there is none.
 
-On SQLite, MySQL, and SQL Server, some statements depend on the database as it is when they run. If the database changed since you generated the migration, `migrate` applies nothing, writes the script again, and asks you to review it and run `migrate` once more. On PostgreSQL, the script depends on the migration alone, so this does not happen.
+On SQLite, MySQL, and SQL Server, some statements depend on the database as it is when they run. Before `migrate` applies a migration, it compares the script with the database. If the two no longer match, it writes the script again and stops before that migration. Review the script, then run `migrate` once more. On PostgreSQL, the script depends on the migration alone, so this does not happen.
+
+On the default path, `migrate` fails with an error that names the path. There you apply the files with your own tool.
+
+### Use one folder for every database
+
+Commit the migrations folder. The same files set up every database of your application, such as a developer's, the one of a CI run, and the one in production. One run applies every migration that the database lacks:
+
+```
+3 migrations applied: 0002, 0003, 0004.
+```
+
+Behemoth applies and records each migration on its own. If one fails, those before it stay, and the error names the one that failed. The next run starts with it.
+
+On MySQL, a migration that fails partway needs a repair before the next run. See [Repair a MySQL migration that stopped partway](#repair-a-mysql-migration-that-stopped-partway).
+
+On PostgreSQL, MySQL, and SQL Server, several runs can start at the same time, for example one for each replica of your service. Each migration is still applied once.
+
+`migrate` stops with an error, and changes nothing, in these cases:
+
+- Tables without a record: the database has tables that the files create, but no migration is recorded in it. This happens when somebody runs a script by hand, or when a first run stops partway on MySQL. No command records a migration as applied, so create the database again.
+- A gap: the database has a later migration, such as `0003`, and lacks an earlier one, such as `0002`.
+- Two files with one number: see [Merge branches that each have a migration](#merge-branches-that-each-have-a-migration).
+
+### Repair a MySQL migration that stopped partway
+
+MySQL can't undo the statements that a failed migration already ran. The migration is not recorded, so the next `migrate` starts it from its first statement and fails there, for example with "Table 'accounts' already exists". To repair the database, follow these steps:
+
+1. Find the operations that stay applied. The error of the failed run lists them. If the run was killed before it could print the error, compare the database with the migration's script, whose statements run in order.
+2. Undo these operations by hand. If the database was empty before the run, you can create it again instead.
+3. Remove the cause of the failure.
+4. Run `migrate -confirm`.
+
+A run that Kubernetes stops at the deadline of its Job can leave the database in this state too. Set a deadline longer than your slowest migration takes.
+
+### Merge branches that each have a migration
+
+`generate` numbers a migration after the last file in the folder. When two branches each generate one, both get the same number, and Git merges the two files without a conflict. `generate` and `migrate` then fail with an error that names both files. To resolve it, follow these steps:
+
+1. Choose the migration to keep. If one of the two is already applied to a shared database, keep that one.
+2. Delete the `.json` file and the script of the other migration.
+3. If your development database has the deleted migration, create the database again.
+4. Run `behemoth migrate -confirm`.
+5. Run `behemoth generate -confirm`. It writes the changes of the deleted migration under the next number.
+
+### Start with a database that has tables
 
 If your database already holds some of the declared tables when you start, the first migration `generate` writes is a baseline, `0000_baseline.json`. It describes those tables as they are. `migrate -confirm` records it without changing the database. If the database changes between `generate` and `migrate`, `migrate` refuses the baseline and asks you to generate and review it again.
 
-On the default path, `migrate` fails with an error that names the path. There you apply the files with your own tool.
+A baseline doesn't create its tables. To set up another database, first create them with the tool that made them, then run `migrate -confirm`. It records the baseline and applies the migrations after it. If one of the tables is missing or differs from the baseline, `migrate` names it and changes nothing.
 
 ### Migrate without a migrations folder
 
@@ -312,8 +404,7 @@ This mode has these limits:
 - The preview isn't pinned. If your declarations or the database change after you read the output of `migrate`, `migrate -confirm` runs other SQL.
 - No custom migrations: `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
 - No existing tables: if the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
-- A first run that stops partway on MySQL needs a repair. MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
-- A later run that stops partway on MySQL needs one too. The error lists the operations that stay applied. Undo them by hand, then run `migrate` again.
+- A run that stops partway on MySQL needs a [repair](#repair-a-mysql-migration-that-stopped-partway). Without a folder there is no script to compare the database with, so keep the output of `migrate`. After a first run that stopped, the next `migrate` finds the tables it created and stops.
 - No way back to a folder: you can move a database from a folder to `NoFolder`. A folder can't take over again, since it lacks the migrations that ran without it.
 
 ## `secret generate`
@@ -427,7 +518,7 @@ The commands exit with one of these codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | The command ran. It found changes or it found none, or `secret generate` printed a secret. |
-| 1 | It failed: `Prepare` returned an error, the database could not be reached, a question has no answer and nobody could be asked, an `-answer` was refused, or the migration could not be built. `secret generate` fails when it can't read random bytes or write the secret. |
+| 1 | It failed: `Prepare` returned an error, the database could not be reached, a question has no answer and nobody could be asked, an `-answer` was refused, or the migration could not be built. `migrate -confirm` also returns 1 when it leaves a migration for you to review again. `secret generate` fails when it can't read random bytes or write the secret. |
 | 2 | Unknown command, unknown flag, a malformed `-answer`, or an argument it did not expect. |
 
 The launcher returns the command's own exit code. It returns 1 itself when it cannot find or build your setup.

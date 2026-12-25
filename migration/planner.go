@@ -1,8 +1,10 @@
 package migration
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -20,17 +22,27 @@ type ResolutionOption struct {
 	Operations []SchemaOperation
 }
 
+// NoDefault is the Default of a question that suggests no answer.
+const NoDefault = -1
+
 type PlanIssue struct {
 	ID          string
 	Table       string
 	Description string
 	Options     []ResolutionOption
-	Default     int
+	Default     int // an index into Options, or NoDefault
 }
 
+// BuildPlan turns the differences in report into operations, and into
+// questions where a difference has more than one answer or can lose data.
+//
+// It returns an error when a declared table exists as another kind of object,
+// or when the primary key of an existing table changes other than by renaming
+// one of its columns (keyChange). The second error names every such table.
 func BuildPlan(report *IntrospectionReport, current schema.Registry) (*MigrationPlan, []PlanIssue, error) {
 	plan := &MigrationPlan{}
 	var issues []PlanIssue
+	var changedKeys []string
 
 	for table, ti := range report.Tables {
 		if !ti.ExistsLive {
@@ -82,6 +94,12 @@ func BuildPlan(report *IntrospectionReport, current schema.Registry) (*Migration
 				fmt.Errorf("table %q exists live as a non-table object; resolve manually before continuing", table))
 		}
 
+		declared, _ := current.Lookup(table)
+		if change := keyChange(ti, declared); change != "" {
+			changedKeys = append(changedKeys, change)
+			continue
+		}
+
 		colOps, colIssues := planColumns(table, ti.Columns)
 		renameIssues := planRenames(table, ti.Renames)
 		plan.Operations = append(plan.Operations, colOps...)
@@ -91,7 +109,78 @@ func BuildPlan(report *IntrospectionReport, current schema.Registry) (*Migration
 		plan.Operations = append(plan.Operations, planForeignKeys(table, ti.ForeignKeys)...)
 	}
 
+	if len(changedKeys) > 0 {
+		sort.Strings(changedKeys) // report.Tables is a map
+		return nil, nil, errs.NewMigrationError("Planning.BuildPlan", errs.CodeMigrationPrimaryKeyChange,
+			fmt.Errorf("%s. The only change to a primary key that behemoth can make is to rename one of its columns, one at a time. For another key, declare a table with a new name and copy the rows into it", strings.Join(changedKeys, "; ")))
+	}
 	return plan, issues, nil
+}
+
+// keyColumns returns the names of the primary key's columns among columns.
+func keyColumns(columns []schema.Column) []string {
+	var key []string
+	for _, c := range columns {
+		if c.PrimaryKey {
+			key = append(key, c.Name)
+		}
+	}
+	return key
+}
+
+// keyChange returns a phrase that names the old and the new primary key of
+// the table in ti when declared changes the key, or "" when the key stays or
+// one of its columns may have been renamed.
+//
+// No driver can change a key. A new key column is added as PRIMARY KEY, which
+// every database but SQLite refuses while the table has a key. An alter leaves
+// the key as it was, and on SQLite it leaves the table without one.
+//
+// Two differences are not a change:
+//
+//   - A table without a key gains one with a new column, which works.
+//   - The existing key has a column that report doesn't track because nothing
+//     declares it (the generate-only path). It is the application's own.
+func keyChange(ti TableIntrospection, declared schema.Table) string {
+	key := slices.Clone(ti.Key) // with the renames made
+	for _, r := range ti.Renames {
+		// In an ambiguous group, To is empty: the column leaves the key.
+		if i := slices.Index(key, r.From.Name); i >= 0 {
+			key[i] = r.To.Name
+		}
+	}
+	want := keyColumns(declared.Columns)
+
+	changed := false
+	for _, c := range declared.Columns {
+		if c.PrimaryKey != slices.Contains(key, c.Name) {
+			changed = true
+		}
+	}
+	for _, f := range ti.Columns {
+		switch {
+		case f.Kind == ColExtraLive && f.Live.PrimaryKey && len(want) > 0:
+			changed = true
+		case f.Kind == ColMissingLive && len(ti.Key) == 0 && len(want) == 1 && f.Name == want[0]:
+			return ""
+		}
+	}
+	if !changed {
+		return ""
+	}
+	return fmt.Sprintf("%s: the primary key changes from %s to %s", ti.Table, quotedColumns(ti.Key), quotedColumns(want))
+}
+
+// quotedColumns returns names for a message, or "none".
+func quotedColumns(names []string) string {
+	if len(names) == 0 {
+		return "none"
+	}
+	quoted := make([]string, len(names))
+	for i, name := range names {
+		quoted[i] = strconv.Quote(name)
+	}
+	return strings.Join(quoted, ", ")
 }
 
 func planColumns(table string, findings []ColumnFinding) ([]PlannedOperation, []PlanIssue) {
@@ -203,7 +292,7 @@ func dropColumnIssue(table string, column schema.Column) PlanIssue {
 	id := dropColumnID(table, column.Name)
 	return PlanIssue{
 		ID: id, Table: table,
-		Description: fmt.Sprintf("Column %q exists in the database but is no longer declared.", column.Name),
+		Description: fmt.Sprintf("Column %q exists in the database but is no longer declared.", column.Name) + blockedInserts(table, column),
 		Options: []ResolutionOption{
 			{
 				Label: "Drop column " + column.Name,
@@ -227,6 +316,16 @@ func dropColumnIssue(table string, column schema.Column) PlanIssue {
 	}
 }
 
+// planRenames returns the questions about the columns of table that may be
+// renamed: one for each pair, and one for each group of columns with several
+// possible pairs.
+//
+// Every option gives the table the declared columns, since each query for
+// them fails otherwise. The last option, the default, also keeps the existing
+// columns, so it loses nothing.
+//
+// A column of the primary key can only be renamed (keyChange), so its
+// question has that one option, and no default.
 func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 	var issues []PlanIssue
 	byGroup := map[string][]RenameCandidate{}
@@ -237,23 +336,42 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 			continue
 		}
 		opID := renameColumnID(table, r.From.Name, r.To.Name)
+		rename := ResolutionOption{
+			Label: fmt.Sprintf("Rename %s -> %s", r.From.Name, r.To.Name),
+			Operations: []SchemaOperation{
+				{
+					ID:            opID,
+					Kind:          OpRenameColumn,
+					Table:         table,
+					ColumnName:    r.From.Name,
+					NewColumnName: r.To.Name,
+					Confirmed:     true,
+				},
+			},
+		}
+		if r.From.PrimaryKey {
+			issues = append(issues, PlanIssue{
+				ID:          opID,
+				Table:       table,
+				Description: fmt.Sprintf("Column %q appears renamed to %q. It is in the primary key, where a rename is the only change behemoth can make.", r.From.Name, r.To.Name),
+				Options:     []ResolutionOption{rename},
+				Default:     NoDefault,
+			})
+			continue
+		}
+		add := SchemaOperation{
+			ID:        renameFallbackAddID(opID),
+			Kind:      OpAddColumn,
+			Table:     table,
+			Column:    &r.To,
+			Confirmed: true,
+		}
 		issues = append(issues, PlanIssue{
 			ID:          opID,
 			Table:       table,
-			Description: fmt.Sprintf("Column %q appears renamed to %q.", r.From.Name, r.To.Name),
+			Description: fmt.Sprintf("Column %q appears renamed to %q.", r.From.Name, r.To.Name) + blockedInserts(table, r.From),
 			Options: []ResolutionOption{
-				{
-					Label: fmt.Sprintf("Rename %s -> %s", r.From.Name, r.To.Name),
-					Operations: []SchemaOperation{
-						{
-							ID:            opID,
-							Kind:          OpRenameColumn,
-							Table:         table,
-							ColumnName:    r.From.Name,
-							NewColumnName: r.To.Name,
-							Confirmed:     true},
-					},
-				},
+				rename,
 				{
 					Label: "Drop old, add new independently",
 					Operations: []SchemaOperation{
@@ -265,17 +383,11 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 							Column:     &r.From,
 							Confirmed:  true,
 						},
-						{
-							ID:        renameFallbackAddID(opID),
-							Kind:      OpAddColumn,
-							Table:     table,
-							Column:    &r.To,
-							Confirmed: true,
-						},
+						add,
 					}},
 				{
-					Label:      "Leave as-is",
-					Operations: nil,
+					Label:      fmt.Sprintf("Keep %s, add %s", r.From.Name, r.To.Name),
+					Operations: []SchemaOperation{add},
 				},
 			},
 			Default: 2,
@@ -284,22 +396,33 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 
 	for groupID, members := range byGroup {
 		var names []string
+		var blocked string
 		for _, m := range members {
 			if m.To.Name != "" {
 				names = append(names, m.To.Name)
 			}
+			if m.From.Name != "" {
+				blocked += blockedInserts(table, m.From)
+			}
+		}
+		fallback := buildFallbackOps(table, members)
+		var adds []SchemaOperation
+		for _, op := range fallback {
+			if op.Kind == OpAddColumn {
+				adds = append(adds, op)
+			}
 		}
 		issues = append(issues, PlanIssue{
 			ID: renameGroupIssueID(table, groupID), Table: table,
-			Description: fmt.Sprintf("Multiple equally-plausible rename candidates found among columns: %s.", strings.Join(names, ", ")),
+			Description: fmt.Sprintf("Multiple equally-plausible rename candidates found among columns: %s.", strings.Join(names, ", ")) + blocked,
 			Options: []ResolutionOption{
 				{
 					Label:      "Fall back to independent add/drop for all involved",
-					Operations: buildFallbackOps(table, members),
+					Operations: fallback,
 				},
 				{
-					Label:      "Leave as-is",
-					Operations: nil,
+					Label:      "Keep the old columns, add the new ones",
+					Operations: adds,
 				},
 			},
 			Default: 1,
@@ -307,6 +430,30 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 	}
 
 	return issues
+}
+
+// blocksInserts reports whether an insert that doesn't name column fails. No
+// insert names a column that nothing declares.
+func blocksInserts(column schema.Column) bool {
+	if column.Nullable || column.AutoInc || hasDefault(column) {
+		return false
+	}
+	for _, override := range column.Overrides {
+		if override.AutoInc != nil && *override.AutoInc {
+			return false
+		}
+	}
+	return true
+}
+
+// blockedInserts returns the sentence for a question whose answer can keep
+// column in table while nothing declares it, or "" when inserts work without
+// it (blocksInserts).
+func blockedInserts(table string, column schema.Column) string {
+	if !blocksInserts(column) {
+		return ""
+	}
+	return fmt.Sprintf(" %q is NOT NULL and has no default, so every insert into %s fails while it stays.", column.Name, table)
 }
 
 // planIndexes converts IndexFinding entries into operations.
@@ -601,11 +748,17 @@ func indexesEqual(a, b schema.Index) bool {
 
 }
 
+// fkEqual reports whether a database would hold a and b as the same foreign
+// key. An empty OnDelete is FKRestrict: the drivers create the key that way,
+// and read it back as FKRestrict.
 func fkEqual(a, b schema.ForeignKey) bool {
+	onDelete := func(fk schema.ForeignKey) schema.ForeignKeyAction {
+		return cmp.Or(fk.OnDelete, schema.FKRestrict)
+	}
 	return a.Name == b.Name &&
 		a.RefTable == b.RefTable &&
 		slices.Equal(a.RefColumns, b.RefColumns) &&
-		a.OnDelete == b.OnDelete &&
+		onDelete(a) == onDelete(b) &&
 		slices.Equal(a.Columns, b.Columns)
 }
 

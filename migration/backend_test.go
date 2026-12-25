@@ -323,6 +323,56 @@ func newManagedRun(t *testing.T, db *memoryDatabase, tables ...schema.Table) man
 	}
 }
 
+// A draft can hold "Leave as-is" for a rename, an option the question no
+// longer has. The answer doesn't count, and the question is asked again.
+// Afterwards, an answer that keeps the old column is used once, and the next
+// run asks about that column alone.
+func TestManagedRenameAnsweredBeforeItsOptionsChanged(t *testing.T) {
+	const rename, drop = "rename_column_users_nickname_to_handle", "drop_column_users_nickname"
+	nickname := schema.Column{Name: "nickname", Type: schema.ColTypeString, Length: 64, Nullable: true}
+	r := newManagedRun(t, newMemoryDatabase(), withColumns(runUsers, nickname))
+	r.generate(true)
+	r.migrate(true)
+	r.declared = Declared{Schemas: declaredRegistry(t, withColumns(runUsers, named("handle", nickname)))}
+
+	file := NewFilePresenter(DraftPath(r.cfg))
+	leave := 2
+	if err := file.writeDraft(draftFile{Entries: []draftEntry{{
+		ID: rename, Table: "users", Options: []string{"Rename nickname -> handle", "Drop old, add new independently", "Leave as-is"}, Default: 2, Chosen: &leave,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	generate := func(given map[string]string) (*RunResult, error) {
+		file := NewFilePresenter(DraftPath(r.cfg))
+		file.Given = given
+		return Generate(context.Background(), r.cfg, r.declared, r.db.backend(), RunOptions{Confirm: true, Presenter: file})
+	}
+	if _, err := generate(nil); !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || !draftQuestions(t, file)[rename].Stale {
+		t.Fatalf("err = %v, question = %+v; want the answer stale and the question open", err, draftQuestions(t, file)[rename])
+	}
+
+	res, err := generate(map[string]string{rename: "Keep nickname, add handle"})
+	if err != nil || res.Status != StatusGenerated {
+		t.Fatalf("keep and add: result = %+v, err = %v", res, err)
+	}
+	r.migrate(true)
+	if got := columnNames(r.db.live["users"]); got != "id email nickname handle" {
+		t.Errorf("columns = %s, want both nickname and handle", got)
+	}
+	if _, used := draftQuestions(t, file)[rename]; used {
+		t.Error("the answer is still in the draft after the migration that used it")
+	}
+
+	if _, err := generate(nil); !errs.IsCode(err, errs.CodeMigrationUnresolvedIssues) || !draftQuestions(t, file)[drop].Open() {
+		t.Fatalf("next run: err = %v, questions = %+v; want one about nickname", err, draftQuestions(t, file))
+	}
+	for _, given := range []map[string]string{{drop: "Leave as-is"}, nil} {
+		if res, err := generate(given); err != nil || res.Status != StatusNoChanges {
+			t.Errorf("answers %v: result = %+v, err = %v; want no changes", given, res, err)
+		}
+	}
+}
+
 // A new database, from the first migration to a database that matches.
 func TestManagedNewDatabase(t *testing.T) {
 	db := newMemoryDatabase()
@@ -483,29 +533,5 @@ func TestManagedScriptThatWentStale(t *testing.T) {
 	}
 	if _, err := os.Stat(second); err != nil {
 		t.Errorf("the script was not written at apply: %v", err)
-	}
-}
-
-// Several files without a ledger are not what generate leaves behind, and
-// both entry points refuse them.
-func TestManagedRefusesSeveralFilesWithoutALedger(t *testing.T) {
-	db := newMemoryDatabase()
-	r := newManagedRun(t, db, runUsers)
-	r.cfg = NewMigrationConfig(r.cfg)
-	if err := EnsureMigrationFolder(r.cfg); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"0001", "0002"} {
-		if err := writeMigrationFile(r.cfg, Migration{ID: id, Name: id}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for name, call := range map[string]func(context.Context, MigrationConfig, Declared, Backend, RunOptions) (*RunResult, error){
-		"Generate": Generate, "Migrate": Migrate,
-	} {
-		_, err := call(context.Background(), r.cfg, r.declared, db.backend(), RunOptions{Confirm: true})
-		if !errs.IsCode(err, errs.CodeMigrationUnappliedNoLedger) || len(db.applied) != 0 {
-			t.Errorf("%s: err = %v, applied = %v; want the run refused", name, err, db.applied)
-		}
 	}
 }

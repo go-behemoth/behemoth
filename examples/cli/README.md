@@ -20,8 +20,11 @@ You need Docker with Compose. You don't need Go or a local PostgreSQL.
 
 ```bash
 cd examples/cli
+echo "BEHEMOTH_SECRET=$(openssl rand -hex 32)" > .env   # the master secret, once
 docker compose up --build -d
 ```
+
+Behemoth derives every key it uses from the master secret. Keep `.env` for as long as you keep the database: with a different secret, the server refuses to start.
 
 Compose starts three services:
 
@@ -50,10 +53,10 @@ docker compose down      # keeps the database and the migrations
 docker compose down -v   # also deletes them
 ```
 
-Two settings are read from your environment, or from a `.env` file next to `compose.yaml`:
+Compose reads two settings from your environment, or from the `.env` file next to `compose.yaml`:
 
+- `BEHEMOTH_SECRET` is the master secret. It has no default.
 - `PORT` is the port on your machine. The default is `8080`.
-- `BEHEMOTH_SECRET` keeps sessions valid across restarts. Without it, the server makes a random secret each time it starts. Create one with `echo "BEHEMOTH_SECRET=$(openssl rand -hex 32)" > .env`.
 
 The migrations are in a Docker volume, not in the `migrations` folder on your machine. To read them:
 
@@ -72,6 +75,7 @@ cd examples/cli
 behemoth generate             # show the first migration
 behemoth generate -confirm    # write it to ./migrations
 psql "$DATABASE_URL" -f migrations/0001_create_accounts_and_9_more.sql
+export BEHEMOTH_SECRET=$(openssl rand -hex 32)   # keep it as long as the database
 go run .                      # the server, on :8080
 ```
 
@@ -216,8 +220,8 @@ docker compose run --rm --entrypoint sed migrate -i 's/"chosen": null/"chosen": 
 | --- | --- |
 | `behemoth generate` | Compares your declarations with the database and shows the next migration. It writes only the draft file. |
 | `behemoth generate -confirm` | Writes the migration to `migrations`: a `.json` file that Behemoth reads, and a `.sql` script. |
-| `behemoth migrate` | Shows the migration that is waiting to be applied. Managed path only. |
-| `behemoth migrate -confirm` | Applies that migration and records it. Managed path only. |
+| `behemoth migrate` | Shows the migrations that are waiting to be applied. Managed path only. |
+| `behemoth migrate -confirm` | Applies those migrations in order and records them. Managed path only. |
 
 `generate` never changes the database. In a terminal, it asks the questions a change raises, and `-no-input` turns that off. `-answer ID=LABEL` answers a question on the command line. In Docker, run a command with `docker compose run --rm --entrypoint behemoth migrate COMMAND`, where `COMMAND` is `generate`, `migrate`, and their flags.
 

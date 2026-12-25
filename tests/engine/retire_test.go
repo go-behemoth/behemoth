@@ -119,7 +119,7 @@ func TestRetireVersionRefuses(t *testing.T) {
 // line and one audit event record the counts, with the caller in the
 // context as the event's actor. Retiring it again keeps the first mark. A
 // version the key manager doesn't hold and that has no row gets one,
-// marked.
+// marked, without a fingerprint.
 func TestRetireVersionMarksAVersionWithNothingLeft(t *testing.T) {
 	var calls []string
 	inst, rec, _ := bootResealing(t, &resealer{name: "a", calls: &calls})
@@ -155,6 +155,11 @@ func TestRetireVersionMarksAVersionWithNothingLeft(t *testing.T) {
 	mark, recorded := retiredAt(t, inst, 4)
 	assert.True(t, recorded)
 	assert.NotNil(t, mark)
+	rows, err := inst.Auth.Store.ListSecretVersions(t.Context())
+	require.NoError(t, err)
+	last := rows[len(rows)-1]
+	assert.Equal(t, 4, last.Version)
+	assert.Empty(t, last.Fingerprint, "the instance doesn't know the version's secret")
 }
 
 // With Drop, RetireVersion ends the sessions under the version through the

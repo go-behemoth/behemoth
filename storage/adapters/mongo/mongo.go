@@ -76,11 +76,11 @@ func NewMongoAdapter(client *mongo.Client, dbName string, resolver behemoth.Sche
 // apply wherever the driver decodes, nested documents and arrays included,
 // so no read path converts values itself.
 //
-// Other BSON types still arrive as driver types: a nested document as
-// primitive.M (declared as a named type, so a "case map[string]any" does not
-// match it), an array as primitive.A, binary data as primitive.Binary, an
-// ObjectID as primitive.ObjectID. Behemoth's models store none of them. A
-// model that does needs another RegisterTypeMapEntry here; see
+// A nested document arrives as a map[string]any, like the map it is decoded
+// into. Other BSON types still arrive as driver types: an array as
+// primitive.A, binary data as primitive.Binary, an ObjectID as
+// primitive.ObjectID. Behemoth's models store none of them. A model that
+// does needs another RegisterTypeMapEntry here; see
 // docs/internal/database/adapters/mongo.md.
 func newRegistry() *bsoncodec.Registry {
 	registry := bson.NewRegistry()

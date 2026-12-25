@@ -220,7 +220,7 @@ With `Env`, each change is a restart of every replica. First add `2:<hex>` to `B
 
 A deployment with a single replica can make both changes without waiting between them. To undo a rotation, make the previous version current again, and keep the new one: what was produced under it still needs it.
 
-Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change loads the new secret, and can't check or open what the others produced under that version. Add a new version instead.
+Never give an existing version a new secret. A running process that reads the change refuses it, keeps the secret it holds, and logs `rejected invalid secret rotation update` at Error at every read until the file is back as it was. A process that starts after the change refuses to start, as [The check at start](#the-check-at-start) describes. Add a new version instead.
 
 ## Retire a version
 
@@ -283,9 +283,16 @@ A reseal doesn't protect a copy of the database taken while the version was comp
 
 ### The check at start
 
-Behemoth records each version a process holds in the core table `secret_versions`, at every start and after each rotation the process applies. The table needs a migration: see [Secret versions](core-tables.md#secret-versions).
+Behemoth records each version a process holds, with a fingerprint of its secret, in the core table `secret_versions`, at every start and after each rotation the process applies. The secret can't be computed from the fingerprint. The table needs a migration: see [Secret versions](core-tables.md#secret-versions).
 
-At every start, `Boot` compares the table with the source. It refuses to start while a version that the table records, and that isn't retired, is missing from the source, and its error names every such version (see [Errors](#errors)). The refused start writes nothing. Put the version back, and retire it before you remove it.
+At every start, `Boot` compares the table with the source, and refuses to start in two cases. Its error names every version concerned (see [Errors](#errors)), and the refused start writes nothing:
+
+- A version that the table records, and that isn't retired, is missing from the source. Put the version back, and retire it before you remove it.
+- A version, retired or not, has a different secret than when the table recorded it. Put the recorded secret back, and give the new secret a new version.
+
+The second case happens when a secret was edited in place, or when the database comes from another deployment, such as a copy of production in a test environment. Don't give the test environment production's secrets. Give its own secret a version number that the table doesn't record, and list the recorded versions in `AllowMissingSecretVersions`, as shown below.
+
+The first start with the table records a fingerprint of each secret it finds. `Boot` can't tell that a secret changed before that.
 
 To run this check without starting the application, set `engine.BootConfig.CheckOnly`. `Boot` then makes every check, records no version, and starts no secret watch, no purges, and no background work of a plugin. Close the instance afterwards. A version that you only tried stays out of the table, so you can remove it again.
 
@@ -300,7 +307,7 @@ inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
 })
 ```
 
-The values that depended on the version are lost, as [What a missing version takes with it](#what-a-missing-version-takes-with-it) describes. Retire the version with `RetireVersion`, then remove it from the list. `RetireVersion` refuses the version while values are still sealed under it, and they can't be resealed without its secret, so keep the version in the list until then. `Boot` logs a warning at every start while the list isn't empty, and fails on a version under 1.
+Leave the version out of the source, and give a new secret a new number. The values that depended on the version are lost, as [What a missing version takes with it](#what-a-missing-version-takes-with-it) describes. Retire the version with `RetireVersion`, then remove it from the list. `RetireVersion` refuses the version while values are still sealed under it, and they can't be resealed without its secret, so keep the version in the list until then. `Boot` logs a warning at every start while the list isn't empty, and fails on a version under 1.
 
 ## Reseal, count, and retire a version
 
@@ -364,7 +371,8 @@ Last, it marks the version retired in `secret_versions`. With `PrepareConfig.Ski
 - `the watch of a service's keys stopped; a change to them will require a restart` (Warn), with `service` and the error, when a source of your own stops reporting changes.
 - `the current version of the master secret was retired; its mark is removed, since new values depend on it` (Warn) when a version that `secret_versions` marks retired is current at a start, or becomes current at a rotation, with the version in `version`. Keep that version in the source.
 - `BootConfig.AllowMissingSecretVersions is set; Boot starts without the versions of the master secret it lists, although values may still depend on them. Retire each with Instance.RetireVersion, then remove it from the setting` (Warn), at every start while the list isn't empty, with the listed versions in `versions` and those missing from the source at this start in `missing`. Remove a version from the list once it is retired.
-- `PrepareConfig.SkipSecretVersions is set; Boot records no version of the master secret, and a start without a version that values still depend on goes unnoticed` (Warn), at every start with the table off.
+- `PrepareConfig.SkipSecretVersions is set; Boot records no version of the master secret, and a start without a version that values still depend on, or with a different secret for it, goes unnoticed` (Warn), at every start with the table off.
+- `versions of the master secret have a different secret here than in the process that recorded them first, so other replicas can't open or check what this process makes under them. Put the recorded secret back in this process's source, then restart it` (Error), with `versions` and `current`, after a rotation in which the replicas got different secrets for a new version. If you see it after the first change of a [rotation](#rotate-the-master-secret), correct the source before you make the version current.
 - `recording the versions of the master secret after a rotation failed; the next start records the versions it holds` (Error), with `versions`, `added`, `current`, and the error. The rotation stays in place.
 - `a rotation made a version of the master secret current, and removing its retired mark failed` (Error), with `version` and the error.
 - `values sealed under a version of the master secret were resealed` (Info), for each run of `Reseal`, with `version`, `current`, `dryRun`, `resealed`, `changed`, `failed`, and `left`. A run that an owner's error stopped logs `the reseal of a version of the master secret stopped on an error; running it again is safe` (Error) instead, with `stoppedAt` and the error.
@@ -401,6 +409,12 @@ When the source lacks a version that `secret_versions` records and that isn't re
 
 ```text
 Boot: the secret source lacks versions of the master secret that the table secret_versions records and that aren't retired: 1. Values sealed, hashed, or signed under them may still depend on them. Put each back in the source, and retire it with Instance.RetireVersion before you remove it. To start without one, such as one whose secret is lost, list it in BootConfig.AllowMissingSecretVersions, then retire it
+```
+
+When a version has a different secret than when `secret_versions` recorded it, `Boot` stops with a configuration error that names every such version:
+
+```text
+Boot: these versions of the master secret have a different secret than when the table secret_versions recorded them: 1. Values sealed, hashed, or signed with the recorded secret can't be opened or checked with this one. Put the recorded secret back, and add a new secret as a new version. If you don't have the recorded secret, as with a copy of another deployment's database, take its version out of the source, and list it in BootConfig.AllowMissingSecretVersions
 ```
 
 See [The check at start](#the-check-at-start).

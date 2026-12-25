@@ -17,6 +17,7 @@ Every symmetric key Behemoth uses comes from one master secret per version, thro
 | `HMACSigner` | `crypto/signer.go` | signs internal JWTs (`jwt_sign`). `Services.CookieSign` (`cookie_sign`) is built, and no flow uses it yet |
 | `AESGCMEncryptor` | `crypto/encryptor.go` | seals OAuth tokens, the OAuth code verifier, and two-factor secrets, through `store.Seal`, each bound to what it is and what it belongs to |
 | `DefaultRandomizer` | `crypto/randomizer.go` | random bytes and base64url strings from `crypto/rand` |
+| `SecretFingerprint` | `crypto/fingerprint.go` | a fingerprint of the secret under a version; see *A changed secret at a start* |
 | `New` | `crypto/config.go` | builds all of them over one key manager, as `Services` |
 
 ## Keys
@@ -27,7 +28,7 @@ A master secret is hex in the source, at least 32 bytes once decoded, the size o
 HKDF-SHA256(secret of the version, no salt, info = the purpose string), 32 bytes
 ```
 
-The purpose strings are `password_hash`, `token_hash`, `cookie_sign`, `encrypt_at_rest`, `jwt_sign`, and `jwt_external`. Each purpose has its own key, so a signature made for a cookie does not verify as a JWT, and the key that hashes tokens can't open a sealed value. Derived keys are cached per version and purpose.
+The purpose strings are `password_hash`, `token_hash`, `cookie_sign`, `encrypt_at_rest`, `jwt_sign`, `jwt_external`, and `secret_fingerprint`. Each purpose has its own key, so a signature made for a cookie does not verify as a JWT, and the key that hashes tokens can't open a sealed value. Derived keys are cached per version and purpose.
 
 ## What each service computes
 
@@ -50,11 +51,23 @@ A source that implements `WatchableSecretSource` reports new secrets to the key 
 2. Refuses an update that gives a version it holds another secret, whatever else the update holds. It is logged at Error like an invalid update, and nothing of it is applied. See *A version's secret never changes*.
 3. Ignores an update that changes nothing: the same current version, and no version it lacks. A polling watcher reports every load, so this is what keeps a poll from counting as a rotation.
 4. Adds the new versions, sets the current version, logs `secret rotation applied` at Info, and records a `crypto.secret.rotated` audit event.
-5. Releases its lock, then calls each function given to `OnRotation`, in the order given, with the versions the update added and the current version. `Boot` gives it one that records the versions in `secret_versions` ([Recording on each rotation](../models/models.md#recording-on-each-rotation)).
+5. Releases its lock, then calls each function given to `OnRotation`, in the order given, with the versions the update added and the current version. `Boot` gives it one that records the versions and their fingerprints in `secret_versions` ([Recording on each rotation](../models/models.md#recording-on-each-rotation)).
 
 An update never removes a version: what was signed or sealed under an old version stays readable. `RemoveVersion` removes one explicitly, and refuses the current one.
 
 `Current` reads the current version once, under the lock, and derives the key of that version. Reading it twice would let a rotation in between return one version's key with the other's number.
+
+### A changed secret at a start
+
+A process that starts holds no secret yet, so step 2 has nothing to compare. `Boot` finds a changed secret through `secret_versions`, which records a fingerprint of each version's secret (ADR-0016):
+
+```
+hex(SHA-256(key of the purpose secret_fingerprint for the version)): 64 lowercase hex characters
+```
+
+`SecretFingerprint` computes it from `KeyManager.GetByVersion`, so any `KeyManager` has one. The key is used for nothing else, and neither it nor the secret can be computed from the fingerprint. `Boot` refuses to start when a version's fingerprint differs from the recorded one. [Recording at `Boot`](../models/models.md#recording-at-boot) describes the check.
+
+### Loading and watching
 
 `NewDefaultKeyManager` loads the source once and starts nothing. `DefaultKeyManager.Watch` runs the source's `Watch` with `applyUpdate`. Over a source that can't be watched, it returns at once, and `Watchable` reports false. When the source's watch stops with an error, it logs a warning and returns the error: rotation then needs a restart.
 
@@ -116,14 +129,15 @@ These formats are stored, in rows and in clients, so changing any of them breaks
 - **The signature**: HMAC-SHA256. A change makes every internal JWT fail to verify, and any value signed with the cookie signer.
 - **The ciphertext layout**: the nonce first, then the GCM output over the plaintext and the associated data. A change makes every sealed value unreadable.
 - **The store's associated data**: `behemoth.seal.v1`, then the binding's purpose and owner, each after its length as four big-endian bytes, and the purposes the callers bind with (`accounts.<column>`, `twofactor.totp_secret`, `oauth.pkce_verifier`). A change makes every sealed value unreadable. `docs/internal/models/models.md` describes the binding.
-- **A version's secret never changes.** A key version names one secret; a new secret gets a new version. The key manager refuses an update that breaks this, so the keys it has derived always belong to the secrets it holds.
+- **A version's secret never changes.** A key version names one secret; a new secret gets a new version. The key manager refuses an update that breaks this, so the keys it has derived always belong to the secrets it holds. `Boot` refuses a start that breaks it.
+- **The fingerprint**: SHA-256 as lowercase hex, over the key of `secret_fingerprint`. A change makes every application refuse to start, since each recorded version then seems to have a different secret.
 
 The tests pin each of them with known answers computed outside the code under test.
 
 ## Limits
 
 - **A sealed value is bound to its owner, not to its age.** A value copied into another user's row does not open, but an older value of the same user, written back, does. A password hash is not sealed, and can still be copied between rows.
-- **A changed secret is caught only by a process that is running.** Nothing records what a version's secret was, so a replica that starts after the change loads the new secret, and disagrees with the replicas that refused it. Their Error line is the sign. A fingerprint of each version, stored and checked at startup, would catch it.
+- **A changed secret goes unnoticed at a start in two cases:** with `PrepareConfig.SkipSecretVersions` set, and when the secret changed before `Boot` first recorded its fingerprint. The process then can't check or open what the replicas with the other secret made, and they can't check or open what it makes.
 - **A refused update or a failed load is logged at every poll** until the source is fixed. A refused or invalid update is an Error line, and a polling watcher's failed load a Warn line.
 - **A version removed while the source still lists it comes back** at the next update, which counts as a rotation.
 - **`Decode` can't tell a name from a secret made of letters, digits and underscores** that starts with a letter, such as a GitHub client secret, in hex, whose first character is a letter. Written under `env`, such a secret passes, and the first load's error shows it as the name of a variable that is not set.
@@ -139,7 +153,7 @@ The tests pin each of them with known answers computed outside the code under te
 - *Apply it, and remove the version's derived keys from the cache.* Every replica that gets the update agrees. But a new secret for a version in use makes everything under it unusable: sealed two-factor secrets and OAuth tokens can't be decrypted, token, session, and code hashes stop verifying, and passwords hashed with the old pepper fail.
 - *Refuse it.* A key version names one secret, as in key management systems (Vault's transit engine, Google Tink, AWS KMS), and as a JWK `kid` names one key. Behemoth publishes its external keys under the version, so a changed secret would also change a published key under the same `kid`.
 
-**Decision:** Refuse it, and the whole update with it. A changed secret for a version in use is almost always a mistake: a secret edited in place, or a store that returns its latest value under a fixed version. Refusing keeps the process serving with the keys it has, and the Error line tells the operator.
+**Decision:** Refuse it, and the whole update with it. A changed secret for a version in use is almost always a mistake: a secret edited in place, or a store that returns its latest value under a fixed version. Refusing keeps the process serving with the keys it has, and the Error line tells the operator. `Boot` follows the same rule for a process that starts ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)).
 
 **Revisit if:** a deployment needs to replace a compromised secret without a new version. Then the data under it is lost anyway, and a forced apply that clears the cache would fit.
 

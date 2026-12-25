@@ -427,4 +427,7 @@ The rule per email counts requests for unknown emails too, so a `429` does not s
 
 ## Limits
 
-The plugin has no password change for a signed-in user. To add one, write a plugin that depends on `emailpassword`, checks the caller and the current password itself, and calls `SetPasswordUnchecked`, so that the password rules stay in one place.
+The plugin has these limits:
+
+- No password change for a signed-in user. To add one, write a plugin that depends on `emailpassword`, checks the caller and the current password itself, and calls `SetPasswordUnchecked`, so that the password rules stay in one place.
+- The time of `POST /password-reset/request` can show whether an email has an account. The response is the same, but a known email takes longer, because the plugin stores a token and queues the message. `WaitForSend` makes the difference larger. The [rate limit per client address](#rate-limits) bounds how many emails one client can try.

@@ -20,7 +20,7 @@ type draftEntry struct {
 	Table       string   `json:"table"`
 	Description string   `json:"description"`
 	Options     []string `json:"options"`         // labels only — the actual Operations stay in-process, never serialized to the draft, per the "developer picks an option, never hand-authors an operation" boundary
-	Default     int      `json:"default"`         // the planner's suggestion, an index into Options; a hint for whoever answers, never read as an answer
+	Default     int      `json:"default"`         // the planner's suggestion, an index into Options, or NoDefault; a hint for whoever answers, never read as an answer
 	Chosen      *int     `json:"chosen"`          // null = open: no answer yet
 	Stale       bool     `json:"stale,omitempty"` // set when a recorded decision's options have since changed; the decision is not applied until the developer removes it — see Identity Stability
 	StaleNote   string   `json:"stale_note,omitempty"`
@@ -226,7 +226,7 @@ type Question struct {
 	Table       string
 	Description string
 	Options     []string // the labels, in the order Default and Chosen count
-	Default     int      // the planner's suggestion, an index into Options
+	Default     int      // the planner's suggestion, an index into Options, or NoDefault
 	Chosen      *int     // the answer, an index into Options; nil while there is none
 	Stale       bool     // the answer was given for options that have changed since
 }

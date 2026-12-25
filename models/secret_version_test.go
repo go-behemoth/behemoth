@@ -6,14 +6,15 @@ import (
 	"time"
 )
 
-// A SecretVersion comes back as it went in, with a nil RetiredAt stored as
-// NULL. The version reads from each integer type the adapters return.
+// A SecretVersion comes back as it went in, with an empty Fingerprint and a
+// nil RetiredAt stored as NULL. The version reads from each integer type
+// the adapters return.
 func TestSecretVersionRoundTrip(t *testing.T) {
 	recorded := time.Date(2026, 12, 15, 9, 0, 0, 0, time.UTC)
 	retired := recorded.Add(24 * time.Hour)
 	for _, in := range []*SecretVersion{
 		{Version: 2, RecordedAt: recorded},
-		{Version: 1, RecordedAt: recorded, RetiredAt: &retired},
+		{Version: 1, Fingerprint: "f1", RecordedAt: recorded, RetiredAt: &retired},
 	} {
 		row, err := in.ToMap()
 		if err != nil {
@@ -22,7 +23,10 @@ func TestSecretVersionRoundTrip(t *testing.T) {
 		if in.RetiredAt == nil && row[SecretVersionRetiredAt] != nil {
 			t.Errorf("a nil RetiredAt must be stored as NULL: %v", row)
 		}
-		out := &SecretVersion{RetiredAt: &retired}
+		if in.Fingerprint == "" && row[SecretVersionFingerprint] != nil {
+			t.Errorf("an empty Fingerprint must be stored as NULL: %v", row)
+		}
+		out := &SecretVersion{Fingerprint: "old", RetiredAt: &retired}
 		if err := out.FromMap(row); err != nil {
 			t.Fatal(err)
 		}

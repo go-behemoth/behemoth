@@ -141,7 +141,10 @@ func (i *Instance) retire(ctx context.Context, version int, drop bool) (string, 
 	if i.skipSecretVersions {
 		return "", nil
 	}
-	if err := i.Auth.Store.RecordSecretVersions(ctx, []int{version}); err != nil {
+	// Boot and each rotation recorded the versions this instance holds, with
+	// their fingerprints. A version without a row is one it doesn't hold, or
+	// one whose write failed, which gets its fingerprint at the next start.
+	if _, err := i.Auth.Store.RecordSecretVersions(ctx, map[int]string{version: ""}); err != nil {
 		return "the store", err
 	}
 	if err := i.Auth.Store.MarkSecretVersionRetired(ctx, version); err != nil {

@@ -66,8 +66,9 @@ type PrepareConfig struct {
 	// SkipSecretVersions turns off the secret_versions table, which records
 	// each version of the master secret the application held, and whether
 	// it retired (ADR-0016). With it set, Prepare declares no such table, so
-	// migrations create none. Leave it false unless the application never
-	// retires a version.
+	// migrations create none, and Boot can't tell when a version is missing
+	// or has a different secret than before. Leave it false unless the
+	// application never retires a version.
 	SkipSecretVersions bool
 }
 
@@ -685,7 +686,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 	if !app.SkipSecretVersions && !cfg.CheckOnly {
 		// After the check, so that a start it refuses records nothing.
-		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, bootLog); err != nil {
+		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, bootLog); err != nil {
 			return nil, err
 		}
 		// Before the watch starts, so that no rotation goes unrecorded. Its
@@ -834,7 +835,7 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order, background
 	// for, so it warns as one that serves.
 	if (cfg.HTTP != nil || cfg.CheckOnly) && cfg.Router.Carrier.WithDefaults().Delivery.ReadsCookie() {
 		if cfg.Router.BaseURL == "" {
-			log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host", nil)
+			log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host. If browsers reach behemoth over plain HTTP, set BaseURL to that http address and set RouterConfig.Carrier.CookieInsecure; otherwise a browser drops the Secure session cookie, Safari on localhost too, and a sign-in leaves no session", nil)
 		}
 		// CookieInsecure is for development over plain HTTP, so every start
 		// says it is on.

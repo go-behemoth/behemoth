@@ -305,6 +305,13 @@ func validate(t *testing.T, ctx context.Context, dialect dialect, dsn string) {
 	assert.Equal(t, 1, code)
 	assert.Contains(t, stderr, "that aren't retired: 1.")
 
+	// The running service has a different secret as version 2.
+	_, err = db.ExecContext(ctx, "INSERT INTO secret_versions (version, fingerprint, recorded_at) VALUES (2, 'another', CURRENT_TIMESTAMP)")
+	require.NoError(t, err)
+	code, _, stderr = check()
+	assert.Equal(t, 1, code)
+	assert.Contains(t, stderr, "have a different secret than when the table secret_versions recorded them: 2.")
+
 	// The connection is read-only, or the checks above show nothing.
 	readOnly := openDatabase(t, dialect.driver, dsn+dialect.readOnly)
 	_, err = readOnly.ExecContext(ctx, "DELETE FROM secret_versions")

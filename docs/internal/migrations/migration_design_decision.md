@@ -174,7 +174,7 @@ Mirrors Column Level exactly:
 
 Same four sub-cases as Index Level: 
 **Declared Foreign Key found live** → no action; 
-**Declared Foreign Key found live, definition differs** (RefTable/RefColumns/OnDelete disagree ) → divergence; 
+**Declared Foreign Key found live, definition differs** (RefTable/RefColumns/OnDelete disagree; an empty OnDelete is `FKRestrict`, as the drivers create it) → divergence; 
 **Declared Foreign Key missing live** → add candidate (additive, safe); 
 **Non-declared extra Foreign Key found live** → no action, 
 
@@ -472,7 +472,7 @@ The MySQL workflow has these steps:
 
 The SQL Server workflow has these steps:
 
-1. **Render** (`renderDefaultExpr`): the sqlserver override expression as written, otherwise the literal: `N'it''s'`, `7`, and `1`/`0` for a boolean (T-SQL has no `TRUE`). A default is a constraint; it is written inline (`DEFAULT expr`) on `CREATE TABLE` and `ADD`, and as `ALTER TABLE ... ADD DEFAULT expr FOR column` on an alter. The constraint is left unnamed, so SQL Server names it (`DF__table__column__hash`), and the driver finds it in `sys.default_constraints` when it has to drop it. An identity column gets no default.
+1. **Render** (`renderDefaultExpr`): the sqlserver override expression as written, otherwise the literal: `N'it''s'`, `7`, and `1`/`0` for a boolean (T-SQL has no `TRUE`). A default is a constraint; it is written inline (`DEFAULT expr`) on `CREATE TABLE` and `ADD`, and as `ALTER TABLE ... ADD DEFAULT expr FOR column` on an alter. The constraint is left unnamed, so SQL Server names it (`DF__table__column__hash`). The statement that drops it looks the name up in `sys.default_constraints` where it runs. An identity column gets no default.
 2. **Store**: observed with a probe against SQL Server 2019 (`sys.default_constraints.definition`):
 
 | Written | Stored |
@@ -604,6 +604,13 @@ Every operation is one statement, and MySQL 8 runs a single DDL statement atomic
 
 **Decision:** the named key (`uniqueKeyName`, from physical names). A name over 64 characters, which MySQL rejects, is cut and ends in a hash of the full name. `classifyKeys` reads a single-column unique key as `Column.Unique` when it has that name or the column's own name (what an inline `UNIQUE` on an existing table produced); any other unique key is an `Index`. `MODIFY COLUMN` never mentions uniqueness, so an alter without `PrevColumn` leaves it alone, as on Postgres.
 
+`[Known limitation]` `RENAME COLUMN` leaves the key under the old column's name, because the builder can't tell whether the column is unique. Two things follow:
+
+- The column reads back as not unique with an extra index, so a generate-only run plans an alter that adds a second key.
+- An alter that makes the column not unique fails with error 1091, because it drops `<table>_<new column>_key`. A managed migration then stays pending. The same happens to a key named after the column, from an inline `UNIQUE`.
+
+`ALTER TABLE ... RENAME INDEX` repairs both. The SQL Server driver renames the index together with the column.
+
 ### Adding a `NOT NULL` column without a default
 
 **Context:** Postgres and SQLite reject adding such a column to a table with rows, and the driver suite expects that. MySQL fills the rows with the type's implicit value (`''`, `0`) instead, even in strict mode (observed).
@@ -667,7 +674,11 @@ Observed behavior behind that table (probe, SQL Server 2019): `ALTER COLUMN` acc
 - *Pure builders with dynamic T-SQL* (`DECLARE @n sysname; SELECT @n = name FROM sys.default_constraints ...; EXEC(...)`). The script stays independent of the database, but it becomes procedural code nobody can read, and a table rebuild can't be written that way at all.
 - *Read the catalog in Go while applying.* Each statement is plain DDL. The statements then depend on the database the migration runs against.
 
-**Decision:** read the catalog (`readTable`, `liveIndexes`, `nullableColumns`, `dropDefault`), inside the migration's transaction so an operation sees what the operations before it did. `RenderMigration` follows SQLite's approach: it applies `Up` in a transaction that is always rolled back and prints the statements that ran (`run.exec` records every one). A baseline's tables already exist, so its `Up` is built without being executed (`run.dry`). Rendering therefore takes schema locks on the tables involved for its duration and has to run against the database the migration will be applied to.
+**Decision:** read the catalog (`readTable`, `liveIndexes`, `nullableColumns`), inside the migration's transaction so an operation sees what the operations before it did. `RenderMigration` follows SQLite's approach: it applies `Up` in a transaction that is always rolled back and prints the statements that ran (`run.exec` records every one). A baseline's tables already exist, so its `Up` is built without being executed (`run.dry`). Rendering therefore takes schema locks on the tables involved for its duration and has to run against the database the migration will be applied to.
+
+`[Convention, important]` `dropDefault` is the exception, and renders dynamic T-SQL: `EXEC (N'DECLARE @drop ...; EXEC (@drop)')`. The name that SQL Server generates for a default constraint differs between databases. With the name in it, a script ran on one database only, and `migrate` found it out of date on all the others (see *The managed path writes the script at generate, and checks it at migrate*). The outer `EXEC` gives the variable its own scope, so a script with several of these statements still runs as one batch. Whether the column has a default is read in Go.
+
+`[Known limitation]` A `UNIQUE` constraint or a foreign key that another tool made without a name also has a generated one, and `liveIndex.dropSQL` and `rebuildTable` write it into the script. The driver names its own indexes and foreign keys.
 
 **Revisit if:** rendering against a busy production database turns out to block for too long.
 
@@ -703,7 +714,7 @@ Observed behavior behind that table (probe, SQL Server 2019): `ALTER COLUMN` acc
 
 **Revisit if:** check constraints come back into the canonical model.
 
-`[Known limitation]` `text`, `json`, `bytes`, and `blob` columns are `MAX` types, which SQL Server can't index, make unique or use in a key at all; there is no prefix index as on MySQL. Give such a column the override `Overrides["sqlserver"].Type = string` (with a `Length`) when it has to be indexed. The driver suite does this for the text columns it indexes (`indexableText`).
+`[Known limitation]` `text`, `json`, `bytes`, and `blob` columns are `MAX` types, which SQL Server can't index, make unique or use in a key at all; there is no prefix index as on MySQL. Give such a column the override `Overrides["sqlserver"].Type = string` when it has to be indexed, and a `Length` of at most 850 on the column itself, since an override has no length. An index entry holds 1,700 bytes, and SQL Server refuses a longer value at the write (error 1946). The driver suite does this for the text columns it indexes (`indexableText`).
 
 
 ## Planning stage
@@ -748,6 +759,11 @@ A column-level divergence is planned as follows:
 
 	- **Widening** (nullable→true, length increases, a default is added or changed) → `[Tier: Auto]`
 	- **Narrowing** (any type change, nullable→false, length decreases, auto-increment added or removed, a default is removed) → `[Tier: Data Dependent]`, raised as a `PlanIssue`. Judged on the normalized declaration (`ColumnFinding.Normalized`), so a type the driver stores identically (uuid in SQLite's BLOB) is not a change, and a string declared without a length is 255, not 0.
+
+- **A changed primary key** → blocking, unless it is a rename of one column. `keyChange` compares the declared key with the key of the existing table (`TableIntrospection.Key`), and `BuildPlan` returns `CodeMigrationPrimaryKeyChange` with every table whose key changes. `[Convention, important]` No driver can change a key. `OpAddColumn` writes `PRIMARY KEY`, which every database but SQLite refuses while the table has a key. `OpAlterColumn` succeeds and leaves the old key in place, or no key at all on SQLite, while the snapshot records the new one. Two differences pass:
+
+	- A table without a key gains one with a single new column.
+	- On Path II, the existing key has a column that nothing declares. It belongs to the application, like any other column that isn't tracked there.
 
 - **Defaults**: compared in the shape introspectors report them, after normalization; adding or changing one is widening, removing one is narrowing. Details, per-driver behavior and the known limitation are in *Column Comparison → Defaults*.
 
@@ -803,14 +819,20 @@ type PlanIssue struct {
 
 | Issue                                                             | Options offered                                                                                   |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Rename candidate (single structural match)                        | Rename · Drop old + Add new independently · Leave as-is                                           |
-| Ambiguous rename (multiple equally-plausible candidates)          | Manually pair specific columns · Fall back to independent add/drop for all involved · Leave as-is |
+| Rename candidate (single structural match)                        | Rename · Drop old + Add new independently · Keep `<old>`, add `<new>`                              |
+| Ambiguous rename (multiple equally-plausible candidates)          | Fall back to independent add/drop for all involved · Keep the old columns, add the new ones (`[Deferred]` Manually pair specific columns) |
+| Rename candidate in the primary key                               | Rename (no default)                                                                               |
+| Column in the database that is no longer declared                 | Drop column `<name>` · Leave as-is                                                                |
 | Narrowing alter (type change, nullable→false, length shrinks, auto-increment added or removed, default removed) | Apply alter · Leave as-is (`[Deferred]` Apply alter with a specified default for existing rows) |
 | ~~Type reverse-mapping ambiguity~~                                | ~~Accept Planning's guessed canonical type · Override with a specified type · Leave as-is~~       |
 | Table found live as an incompatible object (for example a view)           | _(no automated option: blocking; message directs to manual resolution outside the tool)_         |
 | Extra live column, never behemoth-declared                        | _(no options: not an issue since it's never surfaced)_                                           |
 
 `[Convention]` "Leave as-is" is a first-class option everywhere it applies. It produces zero operations and is recorded as a real decision. It is the mechanism by which a developer who resolves something manually, directly against the database, tells the system not to ask again.
+
+`[Convention, important]` A question about a rename has no "Leave as-is". That answer would add no operation, so the declared column would never exist, and every query for it would fail while `generate` reports no changes. Its last option adds the declared column and keeps the old one. The next run then asks about the old column alone, as about any column that is no longer declared, and "Leave as-is" settles that for good.
+
+`[Convention]` A question that can keep an undeclared column says so when the column blocks inserts: it is NOT NULL, has no default, and isn't numbered by the database (`blocksInserts`, `blockedInserts`).
 
 #### Output of this stage
 
@@ -908,7 +930,7 @@ A confirmed decision whose option set changes is handled as follows:
 How it is built (2026-10-24):
 
 - `ResolveIssues` lists in `ResolvedOperationSet.Consumed` the issues whose chosen option produced operations. After the migration's files are written, `consumeAnswers` passes them to the presenter's `Consume` (`ResolutionConsumer`, which `FilePresenter` implements), and the run's message says how many were removed. A preview removes nothing.
-- "Leave as-is" answers stay. They produce no operation, and the convention above makes them the way to say "don't ask again". Every issue's default is "Leave as-is", so a kept answer, or a question that starts over, never changes the database.
+- "Leave as-is" answers stay. They produce no operation, and the convention above makes them the way to say "don't ask again". No issue's default drops, renames, or alters a column: it is "Leave as-is", or for a rename the option that adds the declared column and keeps the old one. The question about a renamed key column has only the rename, so it has no default (`NoDefault`). A kept answer never changes the database, and a question that starts over loses nothing.
 - Why it matters: an issue's ID names only its artifact (`alter_column_users_plan`). Before this, an "Apply alter" answer stayed in the draft until a run in which the issue was absent, and a second narrowing of the same column, with no run in between, was altered without a question.
 - `[Limit]` If a written migration is deleted before it is applied and generated again, its questions come back with their defaults and have to be answered again.
 - `[Limit]` A kept "Leave as-is" answer also answers a later, different change to the same column. It changes nothing, but the developer is not told that the change differs. Storing a fingerprint of the divergence with each answer would flag it.
@@ -1122,18 +1144,21 @@ type MigrationDeps struct {
 
 ### Path I: managed
 
-Both commands start by reading the run state (`DetermineRunState`): whether the ledger table exists, and which files are in the folder.
+Both commands start by reading the run state (`DetermineRunState`): whether a migration is recorded, and which files are in the folder. The snapshot's version tells whether one is recorded. The ledger table can exist without a row: MySQL creates it before the first statement of a migration, which can fail.
 
 | State | `generate` (`RunManagedGenerate`) | `migrate` (`RunManagedApply`) |
 | --- | --- | --- |
-| No ledger, empty folder, no declared table exists | Plans the first migration from scratch. Writes it with `--confirm`. | Nothing to apply. |
-| No ledger, empty folder, declared tables exist | Builds the baseline from the live tables (`PartitionForBaseline`, `buildBaselineMigrationOnly`). Writes it with `--confirm`. | Nothing to apply. |
-| No ledger, one baseline file | Builds the baseline again and compares. Unchanged: reports that it is waiting. Changed: writes it again with `--confirm`, to be reviewed again. | Builds the baseline again and compares. Unchanged: records it with `--confirm` (`RecordBaseline`, no DDL). Changed: refuses, and points to `generate`. |
-| No ledger, one file that is not a baseline | Reports that it is waiting to be applied. | Applies it with `--confirm`. The driver creates the ledger with it. |
-| No ledger, several files | Error, `unapplied_migrations_no_ledger`. | The same error. |
-| Ledger, no files | Error, `ledger_without_files`. | The same error. |
-| Ledger and files, one unapplied | Reports that it is waiting. Generates nothing: the snapshot the next migration is compared with would be out of date. | Applies it with `--confirm`, after the script check below. |
-| Ledger and files, all applied | Plans the next migration from the snapshot. Writes it with `--confirm`, or reports no changes. | Nothing to apply. |
+| Nothing recorded, empty folder, no declared table exists | Plans the first migration from scratch. Writes it with `--confirm`. | Nothing to apply. |
+| Nothing recorded, empty folder, declared tables exist | Builds the baseline from the live tables (`PartitionForBaseline`, `buildBaselineMigrationOnly`). Writes it with `--confirm`. | Nothing to apply. |
+| Nothing recorded, a baseline alone | Builds the baseline again and compares. Unchanged: reports that it is waiting. Changed: writes it again with `--confirm`, to be reviewed again. | Builds the baseline again and compares. Unchanged: records it with `--confirm` (`RecordBaseline`, no DDL). Changed: refuses, and points to `generate`. |
+| Nothing recorded, a baseline and more files | Reports that they are waiting. Never writes the baseline again: the files after it build on it. | Compares the live tables with the baseline (`checkBaselineTables`). With `--confirm`, records it and applies the others. A missing or different table: error, `baseline_mismatch`. |
+| Nothing recorded, files without a baseline | Reports that they are waiting to be applied. | Applies them in order with `--confirm`. The driver creates the ledger with the first one. |
+| Nothing recorded, and a table that the files create exists | Error, `unapplied_migrations_no_ledger`, which names the tables. | The same error. |
+| Two files with one number | Error, `duplicate_migration_number`. | The same error. |
+| Ledger table, no files | Error, `ledger_without_files`. | The same error. |
+| Recorded, some files unapplied | Reports that they are waiting. Generates nothing: the snapshot the next migration is compared with would be out of date. | Applies them in order with `--confirm`, each after the script check below. |
+| Recorded, and the unapplied files don't follow the applied ones | Error, `migration_history_mismatch`. | The same error. |
+| Recorded, all files applied | Plans the next migration from the snapshot. Writes it with `--confirm`, or reports no changes. | Nothing to apply. |
 
 `[Convention, important]` A stale baseline is never recorded. Both commands build the baseline again from the live database and compare it with the file on disk, because the file is a record of the database as it was reviewed. Only `generate` writes the new one.
 
@@ -1147,11 +1172,31 @@ Both commands start by reading the run state (`DetermineRunState`): whether the 
 - *Write it at generate and overwrite it at migrate.* The file ends up as what ran, but what ran was never reviewed.
 - *Write it at generate, and have migrate compare.* `migrate` renders again against the database as it is and applies only when the result equals the script on disk.
 
-**Decision:** the third. `RunManagedGenerate` writes the `.json` and the script together (`writeForReview`), rendering first so that a failure writes neither, as `RunGenerateCLI` does. `RunManagedApply` renders again and compares byte for byte (`scriptWentStale`). The header carries the migration's `CreatedAt`, which is in the file, so an unchanged migration renders identically. On a difference it writes the new script, applies nothing and reports it; the next `migrate` finds them equal. This is the baseline's rule applied to scripts: what is applied is what was reviewed. On PostgreSQL the script is built from the operations alone and cannot differ.
+**Decision:** the third. `RunManagedGenerate` writes the `.json` and the script together (`writeForReview`), rendering first so that a failure writes neither, as `RunGenerateCLI` does. `RunManagedApply` renders again and compares byte for byte (`compareScript`). The header carries the migration's `CreatedAt`, which is in the file, so an unchanged migration renders identically. On a difference it writes the new script, stops before that migration and reports it; the next `migrate` finds them equal. This is the baseline's rule applied to scripts: what is applied is what was reviewed. On PostgreSQL the script is built from the operations alone and cannot differ.
 `[Convention]` A migration without a script on disk is applied without the check and gets its script then: a driver that does not render, a file from before this change, or a script someone deleted. A render failure at `migrate` is a warning, as before.
 `[Convention, important]` The script on this path is a rendering for review. `migrate` applies the operations in the `.json`. Running the script by hand leaves the ledger without the migration, and the next `migrate` applies it again.
 
-`[Convention]` The fourth row is a new database after its first `generate`: no ledger table exists yet because drivers create it with the first migration they record. `DetermineRunState` returns the ongoing state for it. Several files without a ledger are still refused: the tool never leaves that state behind. `[Known limitation]` A single file that was applied by hand, before the application moved to this path, is taken for unapplied too. Applying it fails in the database because its tables exist, and on a driver with full atomicity nothing is recorded.
+#### One run applies every migration that waits
+
+**Context:** one folder serves several databases: each developer's, a CI run's, and production. `migrate` used to apply one migration at most. It refused a new database when the folder had two or more files, and a database that was two or more behind. The committed folder could only update the database it was generated against.
+
+**Options considered:**
+
+- *A flag that says the database is new.* A run without the flag fails, and the flag doesn't help a database that skipped a release.
+- *Apply one migration per run, and let the caller repeat it.* A deployment then needs a loop, and has to tell "applied one" from "nothing left".
+- *Apply every migration that waits, in order.* This is what other migration tools do. A folder with several files is then normal, so the refusal needs other checks.
+
+**Decision:** the third. `RunManagedApply` applies one migration at a time and reads `Pending` again after each. Each is compared with its script just before it is applied, because the ones before it change the database that the script is rendered against. `RunResult.Applied` lists what a run applied, and `RunResult.Waiting` what a run without `--confirm` would apply.
+
+`[Convention, important]` Each migration is applied and recorded on its own. A failure keeps those before it, and the next run starts with the one that failed. The error names it and what the run had applied (`afterApplying`).
+
+`[Convention, important]` These checks replace the old refusal:
+
+- `existingTables`: with nothing recorded, no table that the files create may exist. Another tool made it, somebody ran a script by hand, or a first run stopped partway on MySQL. The check runs before the first migration, so a refused run changes nothing. No command records a migration that somebody ran by hand, so such a database has to be created again. A table that a migration drops before it creates it doesn't count, and neither do the baseline's tables.
+- `checkOrder`, in `Pending`: the applied migrations have to be the first ones in the folder. With nothing pending it accepts any ledger, since a rolled-back release has fewer files than the database has rows. It also accepts a folder whose oldest files were deleted.
+- `checkNumbers`: no two files have one number. The ledger and `Pending` go by number, so one of the two would be skipped without an error.
+
+`[Convention]` Several runs can start at once. The driver's lock lets one apply at a time, and the ledger refuses a migration that is recorded already. When `Apply` fails and the ledger has the migration by then, the run goes on with the next one. A script that differs because another run applied the migration in between is not written again. On MySQL, another run's tables are visible before its ledger row, so `DetermineRunState` waits once for that run (`waitForMigration`) before it refuses them.
 
 ### The managed path without a folder
 
@@ -1161,7 +1206,7 @@ With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`mi
 
 1. `startingSnapshot` reads the ledger and the snapshot, and decides where the run starts (the table below).
 2. `RunIntrospectionFromSnapshotDiff` and `BuildPlan` plan the difference between the snapshot and the declaration, as `generateNext` does with a folder.
-3. `keepUndeclaredColumns` changes the questions about columns that nothing declares anymore, and `ResolveIssues` settles them with `givenAnswers`, a presenter that keeps nothing. An open question stops the run.
+3. `keepRules` says which questions can be settled without an answer for the run, and `ResolveIssues` settles them with `givenAnswers`, a presenter that keeps nothing. An open question stops the run.
 4. `renderMigrationDDL` renders the script into `RunResult.Script`. A failure stops the run, because no file shows the SQL.
 5. With `Confirm`, `Runner.Apply` applies the migration and records it.
 
@@ -1189,6 +1234,7 @@ When step 4 or 5 fails, the run reads the snapshot again. If its version has mov
 | Narrowing change | the run stops | leaves the column as it is, and lists it in `RunResult.Left` |
 | Possible rename of one column | the run stops | keeps the old column and adds the new one, unless the old one blocks inserts |
 | Possible rename within a group | the run stops | refused, since the ID doesn't name the columns |
+| Possible rename of a primary key column | the run stops | refused, since its only option is the rename |
 
 `[Convention, important]` `Leave` never drops, renames, or narrows. Its values can live in a configuration file, where they outlast the change they were written for.
 

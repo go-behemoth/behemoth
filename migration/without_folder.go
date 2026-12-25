@@ -111,7 +111,7 @@ func planWithoutFolder(ctx context.Context, snapshot SchemaSnapshot, current sch
 	if err != nil {
 		return nil, err
 	}
-	answers.keep = keepUndeclaredColumns(report, issues)
+	answers.keep = keepRules(report, issues)
 	resolved, err := ResolveIssues(ctx, plan, issues, answers, false)
 	if err != nil {
 		if len(answers.open) == 0 {
@@ -162,6 +162,7 @@ func runWithoutFolder(ctx context.Context, res *RunResult, runner *DefaultMigrat
 		return err
 	}
 	res.Status = StatusApplied
+	res.Applied = []Migration{*res.Migration}
 	res.Message = fmt.Sprintf("Migration %s applied.", res.Migration.ID)
 	return nil
 }
@@ -180,10 +181,8 @@ func runWithoutFolder(ctx context.Context, res *RunResult, runner *DefaultMigrat
 func startingSnapshot(ctx context.Context, current schema.Registry, introspector SchemaIntrospector, runner *DefaultMigrationRunner) (SchemaSnapshot, error) {
 	seen, refused, err := readState(ctx, current, introspector, runner)
 	for err == nil && refused != nil {
-		if waiter, ok := runner.driver.(MigrationWaiter); ok {
-			if err := waiter.WaitForMigration(ctx, runner.cfg.TableName); err != nil {
-				return SchemaSnapshot{}, err
-			}
+		if err := runner.waitForMigration(ctx); err != nil {
+			return SchemaSnapshot{}, err
 		}
 		before := seen
 		seen, refused, err = readState(ctx, current, introspector, runner)
@@ -241,20 +240,20 @@ func orNone(id string) string {
 	return id
 }
 
-// keepUndeclaredColumns changes the questions (issues) about columns that
-// exist and that nothing declares anymore, so that each of them has an option
-// that keeps the column. It returns what RunOptions.Leave may do with each
-// question, by ID.
+// keepRules returns what RunOptions.Leave may do with each question in
+// issues, by ID.
 //
-// The planner asks about every such column. Without a folder most of them
-// stay without a question: a rollback to a release without the column would
-// otherwise stop on it, and leaving a column loses nothing. See ADR-0018.
-func keepUndeclaredColumns(report *IntrospectionReport, issues []PlanIssue) map[string]keepRule {
+// The planner asks about every column that exists and that nothing declares
+// anymore. Without a folder most of them stay without a question: a rollback
+// to a release without the column would otherwise stop on it, and leaving a
+// column loses nothing. See ADR-0018.
+func keepRules(report *IntrospectionReport, issues []PlanIssue) map[string]keepRule {
 	rules := make(map[string]keepRule, len(issues))
-	byID := make(map[string]*PlanIssue, len(issues))
-	for i := range issues {
-		rules[issues[i].ID] = keepWhenListed
-		byID[issues[i].ID] = &issues[i]
+	for _, issue := range issues {
+		rules[issue.ID] = keepWhenListed
+		if issue.Default == NoDefault { // nothing that Leave could pick
+			rules[issue.ID] = keepNever
+		}
 	}
 
 	for table, found := range report.Tables {
@@ -266,22 +265,15 @@ func keepUndeclaredColumns(report *IntrospectionReport, issues []PlanIssue) map[
 			rules[id] = keepAlways
 			if blocksInserts(*f.Live) {
 				rules[id] = keepNever
-				byID[id].Description += blockedInserts(table, f.Name)
 			}
 		}
 
 		for _, r := range found.Renames {
-			id := renameColumnID(table, r.From.Name, r.To.Name)
-			label := fmt.Sprintf("Keep %s, add %s", r.From.Name, r.To.Name)
-			if r.Ambiguous {
-				id = renameGroupIssueID(table, r.GroupID)
-				label = "Keep the old columns, add the new ones"
-				rules[id] = keepNever
-			}
-			addInsteadOfLeaving(byID[id], label)
-			if r.From.Name != "" && blocksInserts(r.From) {
-				rules[id] = keepNever
-				byID[id].Description += blockedInserts(table, r.From.Name)
+			switch {
+			case r.Ambiguous: // the ID doesn't name the columns
+				rules[renameGroupIssueID(table, r.GroupID)] = keepNever
+			case blocksInserts(r.From):
+				rules[renameColumnID(table, r.From.Name, r.To.Name)] = keepNever
 			}
 		}
 	}
@@ -297,42 +289,6 @@ const (
 	keepWhenListed                 // when RunOptions.Leave lists it
 	keepAlways
 )
-
-// addInsteadOfLeaving replaces the last option of a question about a rename,
-// "Leave as-is", by one with the given label that adds the declared columns
-// and keeps the existing ones. Leaving all of it would leave a declared
-// column out of the database, and every query for it would fail.
-//
-// The option before it drops the existing columns and adds the declared
-// ones, so it holds the operations to take over.
-func addInsteadOfLeaving(issue *PlanIssue, label string) {
-	last := len(issue.Options) - 1
-	var add []SchemaOperation
-	for _, op := range issue.Options[last-1].Operations {
-		if op.Kind == OpAddColumn {
-			add = append(add, op)
-		}
-	}
-	issue.Options[last] = ResolutionOption{Label: label, Operations: add}
-}
-
-// blocksInserts reports whether an insert that doesn't name column fails. No
-// insert names a column that nothing declares.
-func blocksInserts(column schema.Column) bool {
-	if column.Nullable || column.AutoInc || hasDefault(column) {
-		return false
-	}
-	for _, override := range column.Overrides {
-		if override.AutoInc != nil && *override.AutoInc {
-			return false
-		}
-	}
-	return true
-}
-
-func blockedInserts(table, column string) string {
-	return fmt.Sprintf(" %q is NOT NULL and has no default, so every insert into %s fails while it stays.", column, table)
-}
 
 // undeclaredColumns returns the question about each column in report that
 // exists, that nothing declares, and that is still there after ops. They are

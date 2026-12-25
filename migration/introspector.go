@@ -45,6 +45,7 @@ func RunIntrospection(
 		report.Tables[declared.Name] = TableIntrospection{
 			Table:       declared.Name,
 			ExistsLive:  true,
+			Key:         keyColumns(live.Schema.Columns),
 			Columns:     cols,
 			Renames:     renames,
 			Indexes:     diffIndexes(declared.Indexes, live.Schema.Indexes, trackExtraColumns),
@@ -179,7 +180,7 @@ func RunIntrospectionFromSnapshotDiff(previous, current schema.Registry) *Intros
 		}
 		cols, renames := diffColumns(declared.Columns, prevTable.Columns, nil, true, nil) // trackExtraColumns=true for behemoth owned migration flow; both sides are declarations, nothing to normalize
 		report.Tables[declared.Name] = TableIntrospection{
-			Table: declared.Name, ExistsLive: true,
+			Table: declared.Name, ExistsLive: true, Key: keyColumns(prevTable.Columns),
 			Columns: cols, Renames: renames,
 			Indexes:     diffIndexes(declared.Indexes, prevTable.Indexes, true),
 			ForeignKeys: diffForeignKeys(declared.ForeignKeys, prevTable.ForeignKeys, true),

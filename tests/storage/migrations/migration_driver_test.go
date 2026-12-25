@@ -20,10 +20,14 @@ import (
 // TestSQLiteDriver runs the database-agnostic suite against SQLite.
 func TestSQLiteDriver(t *testing.T) {
 	db := openSQLite(t)
+	tm := NewSQLiteTestManager(db)
 	RunDriverTests(t,
 		func(r migration.SchemaResolver) migration.SchemaDriver { return sqlite.NewSQLiteDriver(db, r) },
-		NewSQLiteTestManager(db),
+		tm,
 	)
+	t.Run("OneFolder", func(t *testing.T) {
+		oneFolderForSeveralDatabases(t, db, sqliteDialect, tm.DropAllTables)
+	})
 }
 
 // TestPostgreSQLDriver runs the database-agnostic suite, then the
@@ -73,6 +77,12 @@ func TestPostgreSQLDriver(t *testing.T) {
 	})
 	t.Run("RunsAtOnce", func(t *testing.T) {
 		runsAtOnce(t, db, postgresDialect, tm.DropAllTables)
+	})
+	t.Run("OneFolder", func(t *testing.T) {
+		oneFolderForSeveralDatabases(t, db, postgresDialect, tm.DropAllTables)
+	})
+	t.Run("OneFolderAtOnce", func(t *testing.T) {
+		foldersAtOnce(t, db, postgresDialect, tm.DropAllTables)
 	})
 	t.Run("WaitsForAMigration", func(t *testing.T) {
 		require.NoError(t, tm.DropAllTables(ctx))
@@ -125,6 +135,12 @@ func TestMySQLDriver(t *testing.T) {
 	t.Run("RunsAtOnce", func(t *testing.T) {
 		runsAtOnce(t, db, mysqlDialect, tm.DropAllTables)
 	})
+	t.Run("OneFolder", func(t *testing.T) {
+		oneFolderForSeveralDatabases(t, db, mysqlDialect, tm.DropAllTables)
+	})
+	t.Run("OneFolderAtOnce", func(t *testing.T) {
+		foldersAtOnce(t, db, mysqlDialect, tm.DropAllTables)
+	})
 	t.Run("WaitsForAMigration", func(t *testing.T) {
 		require.NoError(t, tm.DropAllTables(ctx))
 		waitsForAMigration(t, db, mysql.NewMySQLDriver(db, nil), "SELECT * FROM zz_gate")
@@ -172,5 +188,12 @@ func TestSQLServerDriver(t *testing.T) {
 	t.Run("WaitsForAMigration", func(t *testing.T) {
 		require.NoError(t, tm.DropAllTables(ctx))
 		waitsForAMigration(t, db, sqlserver.NewSQLServerDriver(db, nil), "SELECT * FROM zz_gate WITH (TABLOCKX, HOLDLOCK)")
+	})
+
+	t.Run("OneFolder", func(t *testing.T) {
+		oneFolderForSeveralDatabases(t, db, sqlserverDialect, tm.DropAllTables)
+	})
+	t.Run("OneFolderAtOnce", func(t *testing.T) {
+		foldersAtOnce(t, db, sqlserverDialect, tm.DropAllTables)
 	})
 }

@@ -208,4 +208,4 @@ CREATE TABLE audit_log (
 // and boot over them. Boot records the versions of the master secret to it,
 // and fails without it unless PrepareConfig.SkipSecretVersions is set.
 var SecretVersionsSQLiteSchema = `
-CREATE TABLE secret_versions (version INTEGER PRIMARY KEY, recorded_at TIMESTAMP NOT NULL, retired_at TIMESTAMP);`
+CREATE TABLE secret_versions (version INTEGER PRIMARY KEY, fingerprint VARCHAR(64), recorded_at TIMESTAMP NOT NULL, retired_at TIMESTAMP);`

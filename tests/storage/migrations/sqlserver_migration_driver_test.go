@@ -750,6 +750,62 @@ func runSQLServerDriverTests(t *testing.T, db *sql.DB, tm *SQLServerTestManager)
 		assert.Len(t, cols, 3)
 	})
 
+	// The name that SQL Server generates for a default constraint differs
+	// between databases. The script has to be the same for all of them, and
+	// it has to run as one batch, which is how some tools send it.
+	t.Run("ScriptWithoutGeneratedNames", func(t *testing.T) {
+		text := func(name string, value any) schema.Column {
+			return schema.Column{Name: name, Type: schema.ColTypeString, Length: 20, Default: value}
+		}
+		create := createTableOp(schema.Table{Name: "it's [a] table", Columns: []schema.Column{
+			{Name: "id", Type: schema.ColTypeInteger, PrimaryKey: true},
+			text("status", "new"), text("owner's [name]", "none"), text("kind", "a"), text("plain", nil),
+		}})
+		wider := text("kind", "b")
+		wider.Length = 40
+		m := migration.Migration{ID: "0002", Up: []migration.SchemaOperation{
+			dropColumnOp("it's [a] table", "status"),
+			dropColumnOp("it's [a] table", "owner's [name]"),
+			dropColumnOp("it's [a] table", "plain"),
+			alterColumnOp("it's [a] table", wider),
+		}}
+		defaults := func() (names []string) {
+			t.Helper()
+			rows, err := db.QueryContext(ctx, "SELECT name FROM sys.default_constraints WHERE parent_object_id = OBJECT_ID(N'[it''s [a]] table]') ORDER BY name")
+			require.NoError(t, err)
+			defer rows.Close()
+			for rows.Next() {
+				var name string
+				require.NoError(t, rows.Scan(&name))
+				names = append(names, name)
+			}
+			require.NoError(t, rows.Err())
+			return names
+		}
+
+		var scripts []string
+		var generated [][]string
+		for range 2 {
+			require.NoError(t, tm.DropAllTables(ctx))
+			require.NoError(t, apply(t, driver, "0001_test", create))
+			script, err := driver.RenderMigration(ctx, m)
+			require.NoError(t, err)
+			scripts, generated = append(scripts, script), append(generated, defaults())
+		}
+		require.Len(t, generated[0], 3)
+		require.NotEqual(t, generated[0], generated[1], "SQL Server generated the same names twice, so this test shows nothing")
+		require.Equal(t, scripts[0], scripts[1])
+		require.Equal(t, 3, strings.Count(scripts[0], "DROP CONSTRAINT"), "the column plain has no default\n%s", scripts[0])
+
+		exec(t, scripts[0])
+		left := defaults()
+		require.Len(t, left, 1, "the new default of kind")
+		require.NotContains(t, generated[1], left[0])
+		cols, err := tm.Columns(ctx, "it's [a] table")
+		require.NoError(t, err)
+		require.Len(t, cols, 2)
+	})
+
 	// IDENTITY can only change through a rebuild. Everything the migration
 	// doesn't touch must come out of it as it went in.
 	t.Run("RebuildPreservesTheRestOfTheTable", func(t *testing.T) {

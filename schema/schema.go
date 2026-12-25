@@ -77,12 +77,17 @@ type Index struct {
 	Unique  bool
 }
 
+// ForeignKeyAction says what happens to a row when the row it refers to is
+// deleted.
 type ForeignKeyAction string
 
 const (
-	FKCascade  ForeignKeyAction = "cascade"
+	// FKCascade deletes the row too.
+	FKCascade ForeignKeyAction = "cascade"
+	// FKRestrict refuses the delete. An empty ForeignKeyAction means the same.
 	FKRestrict ForeignKeyAction = "restrict"
-	FKSetNull  ForeignKeyAction = "set_null"
+	// FKSetNull sets the row's foreign key columns to NULL.
+	FKSetNull ForeignKeyAction = "set_null"
 )
 
 type ForeignKey struct {
@@ -90,7 +95,7 @@ type ForeignKey struct {
 	Columns    []string
 	RefTable   string
 	RefColumns []string
-	OnDelete   ForeignKeyAction
+	OnDelete   ForeignKeyAction // empty = FKRestrict
 }
 
 // ColumnOverride is used to override the default column property interpretations for a specific database.

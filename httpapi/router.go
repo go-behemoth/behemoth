@@ -44,6 +44,9 @@ type RouterConfig struct {
 	// without Carrier.CookieInsecure, and on an https one with it. Empty =
 	// the check compares a request's Origin with its Host header instead,
 	// which fails behind a proxy that rewrites Host; set it in production.
+	// Set it for plain HTTP too, together with Carrier.CookieInsecure: a
+	// browser drops the Secure session cookie there, and with an empty
+	// BaseURL Boot can't tell and only logs a warning.
 	BaseURL string `config:"base_url"`
 	// TrustedOrigins are the origins a browser may be redirected to, such as
 	// "https://app.example.com": a scheme, a host and an optional port,

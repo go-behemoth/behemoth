@@ -68,7 +68,7 @@ In your code, setup takes two calls. `Prepare` collects what your plugins and sc
    export BEHEMOTH_SECRET=$(openssl rand -hex 32)
    ```
 
-   `BEHEMOTH_SECRET` is the master secret, and Behemoth derives every key from it. Keep the same value between runs, or sessions stop working. If the server stops with `BEHEMOTH_SECRET is not set`, export the variable in the terminal that runs the server. To read the secret from a mounted file instead, or to rotate it, see [Secrets](./docs/api/secrets.md).
+   `BEHEMOTH_SECRET` is the master secret, and Behemoth derives every key from it. Keep the same value as long as you keep the database: with a different one, the server refuses to start. If the server stops with `BEHEMOTH_SECRET is not set`, export the variable in the terminal that runs the server. To read the secret from a mounted file instead, or to rotate it, see [Secrets](./docs/api/secrets.md).
 
 2. Create a module:
 

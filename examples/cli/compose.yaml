@@ -1,12 +1,14 @@
 # Runs the cli example with PostgreSQL:
 #
+#   echo "BEHEMOTH_SECRET=$(openssl rand -hex 32)" > .env   # the master secret, once
 #   docker compose up --build   # the database, the migration, then the server on :8080
 #   docker compose down         # stop; add -v to drop the database and the migrations
 #
 # migrate is a job: it writes the next migration, applies it with psql, and
-# exits. The server starts once it has succeeded. Set BEHEMOTH_SECRET (hex,
-# 32 bytes or more) in the environment or in a .env file next to this one
-# to keep sessions across restarts; without it the server uses a random one.
+# exits. The server starts once it has succeeded. BEHEMOTH_SECRET (hex, 32
+# bytes or more) comes from the environment or from a .env file next to this
+# one. Keep the same one as long as the database: the server refuses to
+# start with a different one.
 name: behemoth-cli
 
 x-database-url: &database-url postgres://postgres:postgres@db:5432/behemoth?sslmode=disable
@@ -50,7 +52,7 @@ services:
       target: server
     environment:
       DATABASE_URL: *database-url
-      BEHEMOTH_SECRET: ${BEHEMOTH_SECRET:-}
+      BEHEMOTH_SECRET: ${BEHEMOTH_SECRET:?create it as the top of this file shows}
     ports:
       - "${PORT:-8080}:8080"
     depends_on:
