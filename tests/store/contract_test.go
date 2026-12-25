@@ -130,6 +130,7 @@ func TestStoreContract(t *testing.T) {
 			t.Run("Sessions", func(t *testing.T) { sessionsContract(t, st) })
 			t.Run("Tokens", func(t *testing.T) { tokensContract(t, st) })
 			t.Run("Accounts", func(t *testing.T) { accountsContract(t, st, db) })
+			t.Run("DeleteAccountIf", func(t *testing.T) { deleteAccountIfContract(t, name, st) })
 			t.Run("RateLimits", func(t *testing.T) { rateLimitsContract(t, db, resolver) })
 			t.Run("AuditLog", func(t *testing.T) { auditLogContract(t, st) })
 			t.Run("VerificationCodes", func(t *testing.T) { verificationCodesContract(t, st) })

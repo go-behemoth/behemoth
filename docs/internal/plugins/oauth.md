@@ -221,13 +221,11 @@ Invariants:
 | Step | What | On failure |
 | --- | --- | --- |
 | 1 | find the user's account at the provider (`accountAt`) | `Fail(auth.oauth.unlinkFailed)` with `provider_not_linked`, and a conflict with that code |
-| 2 | in one transaction, delete the account, then list the user's accounts left | a `NotFound` from the delete is `provider_not_linked`: a concurrent unlink removed it |
-| 3 | `canSignInWith` on what is left: a credential account with a password hash, or an account at a configured provider | roll back, and `Fail` with `last_sign_in_method` |
+| 2 | `Store.DeleteAccountIf`: in one transaction, lock the user's accounts, delete this one, and list the others | a `NotFound` is `provider_not_linked`: a concurrent unlink removed the account |
+| 3 | in the same transaction, `canSignInWith` on what is left: a credential account with a password hash, or an account at a configured provider | roll back, and `Fail` with `last_sign_in_method` |
 | 4 | return an `*UnlinkResult` | |
 
-The delete comes before the check, so that the transaction holds a write from its first statement. On SQLite that takes the write lock: a second unlink of the same user waits for the first, and then counts without the account the first removed. A transaction that read first and wrote second would instead fail at its upgrade with "database is locked", as the entry "A data hook that reads before the write can fail with "database is locked" on SQLite" in `docs/ongoing.md` describes.
-
-`[Limit]` The other databases don't make two deletes of different rows wait on each other. Two unlinks of one user at the same moment can each count the other's account as the one that remains, and both commit. `docs/ongoing.md` has the entry, with the write to the user's row that would close it.
+Two unlinks of one user at the same moment run one after the other, so they can't remove the user's last two accounts together. [`../models/models.md`](../models/models.md#what-each-store-operation-does) explains the lock.
 
 `[Limit]` `canSignInWith` sees accounts only. A magic link signs in any user by email, and the phone number plugin signs in by a code to a verified number, without an account row, so a user who can sign in that way is still refused the unlink of their last provider account.
 
@@ -781,7 +779,6 @@ The settings have since moved with the HTTP side of the session manager to the t
 
 The items that remain:
 
-- `Deferred:` two unlinks of one user at the same moment, on a database other than SQLite. See [Unlinking](#unlinking).
 - `Deferred:` one refresh per account across replicas. See [Handing out an access token](#handing-out-an-access-token).
 - `Deferred:` revoking the tokens of a user that `Store.DeleteUser` deletes. See [Revoking at an unlink](#revoking-at-an-unlink).
 - `Deferred:` renewing the tokens of a linked provider without a sign-in. A user whose tokens can't be used any more signs in with the provider again, and a link of a provider the user has an account at is refused.
