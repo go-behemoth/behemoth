@@ -164,17 +164,17 @@ func (d Database) OpenWithFaults(dsn string, resolver behemoth.SchemaResolver, f
 // open it.
 func (d Database) IsSQL() bool { return strings.Contains(d.Name, "/") }
 
-// BehindProxy starts a Proxy in front of the database at dsn, and returns the
-// connection string that leads through it. For SQLite, which has no server, it
-// returns dsn and a nil Proxy.
-func (d Database) BehindProxy(t testing.TB, dsn string) (string, *Proxy, error) {
+// BehindProxy starts a Proxy on host in front of the database at dsn, and
+// returns the connection string that leads through it. For SQLite, which has no
+// server, it returns dsn and a nil Proxy. host is as in NewProxyOn.
+func (d Database) BehindProxy(t testing.TB, host, dsn string) (string, *Proxy, error) {
 	t.Helper()
 	if d.move == nil {
 		return dsn, nil, nil
 	}
 	var proxy *Proxy
 	moved, err := d.move(dsn, func(address string) string {
-		proxy = NewProxy(t, address)
+		proxy = NewProxyOn(t, host, address)
 		return proxy.Address()
 	})
 	return moved, proxy, err

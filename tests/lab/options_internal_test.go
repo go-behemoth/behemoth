@@ -2,11 +2,15 @@ package lab
 
 import (
 	"flag"
+	"os"
+	"runtime"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/go-behemoth/behemoth/tests/testutils"
 )
 
 // choose returns the names of the combinations that the arguments choose.
@@ -39,13 +43,19 @@ func TestNeeds(t *testing.T) {
 	assert.Equal(t, time.Minute, met[0].sessions)
 	assert.Equal(t, 5, met[0].connections)
 
+	small := meeting([]Need{NeedsMemoryLimit(280), DefaultHashCost}, both)
+	require.Len(t, small, 2)
+	assert.Equal(t, "sql/sqlite,gin,none,container", small[0].name())
+	assert.Equal(t, limits{memory: 280}, small[0].limits, "every processor")
+	assert.True(t, small[0].hashCost)
+
 	both[0].replicas, both[1].replicas = 3, 3
 	assert.Equal(t, 3, meeting([]Need{NeedsReplicas(2)}, both)[0].replicas, "more than it needs")
 	assert.Equal(t, kvNone, both[0].kv, "the flags' own combinations stay as they were")
 }
 
 func TestOptions(t *testing.T) {
-	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV", variableReplicas} {
+	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV", "BEHEMOTH_LAB_IN", variableReplicas} {
 		t.Setenv(name, "") // a run may have them set
 	}
 	names, err := choose(t)
@@ -73,6 +83,12 @@ func TestOptions(t *testing.T) {
 		assert.ErrorContains(t, err, "it takes a number from 1", given)
 	}
 
+	if runtime.GOOS == "linux" {
+		names, err = choose(t, "-in", "container")
+		require.NoError(t, err)
+		assert.Equal(t, []string{"sql/sqlite,nethttp,none,container"}, names)
+	}
+
 	t.Setenv("BEHEMOTH_LAB_DB", "gorm/mysql")
 	names, err = choose(t)
 	require.NoError(t, err)
@@ -84,4 +100,13 @@ func TestOptions(t *testing.T) {
 	names, err = choose(t)
 	require.NoError(t, err)
 	assert.Equal(t, []string{"gorm/mysql,nethttp,none,replicas=2"}, names)
+}
+
+// The nightly workflow names every database, since a matrix can't ask for them.
+func TestNightlyRunHasEveryDatabase(t *testing.T) {
+	workflow, err := os.ReadFile("../../.github/workflows/scenarios.yml")
+	require.NoError(t, err)
+	for _, database := range testutils.Databases() {
+		assert.Contains(t, string(workflow), "\n        - "+database.Name+"\n")
+	}
 }

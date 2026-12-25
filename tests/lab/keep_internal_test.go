@@ -1,0 +1,52 @@
+package lab
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// The desk causes and ends faults for someone who tries things by hand.
+func TestDesk(t *testing.T) {
+	l := &Lab{TB: t, t: t, running: newRunning()}
+	components := chosen.combinations[0]
+	components.kv, components.replicas = kvNone, 1
+	l.start(components)
+	desk := l.desk()
+	ask := func(method, path string) (int, string) {
+		answer := httptest.NewRecorder()
+		desk.ServeHTTP(answer, httptest.NewRequest(method, path, nil))
+		return answer.Code, answer.Body.String()
+	}
+	do := func(path string, want int, text string) {
+		t.Helper()
+		status, body := ask(http.MethodPost, path)
+		assert.Equal(t, want, status)
+		assert.Contains(t, body, text)
+	}
+	do("/database/refuse", 200, "done")
+	l.Client().SignUp(l.NewUser()).MustFail()
+	do("/restore", 200, "done")
+	u := l.SignUp()
+	do("/database/delay?for=5ms", 200, "done")
+	do("/database/delay", 409, "for: ")
+	do("/redis/hang", 409, "there is no Redis")
+	do("/restore", 200, "done")
+	assert.False(t, t.Skipped())
+
+	l.Client().Mail(u, MailVerification) // it has arrived
+	_, inbox := ask(http.MethodGet, "/inbox")
+	assert.Contains(t, inbox, u.Email)
+	_, log := ask(http.MethodGet, "/log/1")
+	assert.Contains(t, log, logServing)
+	status, _ := ask(http.MethodGet, "/log/2")
+	assert.Equal(t, 404, status)
+	for _, fault := range faultsByHand() {
+		assert.Equal(t, l.redis != nil || fault.path[:7] != "/redis/", strings.Contains(l.instructions("http://desk"), "http://desk"+fault.path), fault.path)
+	}
+	require.NoError(t, l.replicas[0].stop())
+}

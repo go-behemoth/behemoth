@@ -249,3 +249,22 @@ func TestSlowDatabaseUnderLoad(t *testing.T) {
 		assert.NotZero(l, load.Answers(200))
 	}, lab.MaxConnections(5))
 }
+
+// TestSignInBurst sends more sign-ins than small replicas can hash passwords
+// for. A hash holds 64 MiB while it runs, and with 280 MiB a replica may run one
+// at a time. The other sign-ins have to wait or be refused, and no replica may
+// run out of memory. Requests that hash no password go on meanwhile.
+func TestSignInBurst(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		users := l.SignUpMany(10)
+		reader, u := l.SignedIn()
+		burst := l.Load(100*l.Replicas(), 2*time.Second, func(c *lab.Client) { c.SignIn(users.Any()) })
+		for start := time.Now(); time.Since(start) < 3*time.Second; time.Sleep(100 * time.Millisecond) {
+			reader.MustBe(u)
+		}
+		burst.Wait()
+		assert.NotZero(l, burst.Answers(200))
+		assert.NotZero(l, burst.Answers(503), "the burst was too small to show anything")
+		l.Client().SignIn(u).MustBeDone()
+	}, lab.NeedsMemoryLimit(280), lab.DefaultHashCost)
+}

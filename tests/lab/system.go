@@ -139,10 +139,12 @@ type systemConfig struct {
 	Secrets  map[int]string // the master secrets, by version
 	Current  int            // the version in use
 	Outside  string         // the address of the fake outside services
+	Clients  string         // the address that the requests of the lab's clients come from
 	NoEvents bool           // whether the webhooks plugin sends no events
 
 	SessionLife time.Duration // see SessionsLast, or 0 for the default
 	Connections int           // see MaxConnections, or 0 for the default
+	HashCost    bool          // see DefaultHashCost
 }
 
 // system is one Behemoth with every plugin, as a replica runs it.
@@ -160,7 +162,7 @@ type system struct {
 // It keeps Behemoth's defaults, with these exceptions:
 //
 //   - Password hashing runs at its lowest cost, so that a scenario doesn't
-//     spend its time there.
+//     spend its time there. DefaultHashCost keeps the default.
 //   - A session that is used in its last day is extended, and old rows are
 //     purged every hour. Both are off by default.
 //   - A SQL database gets at most 20 connections from each replica, unless
@@ -217,10 +219,14 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 	if cfg.SessionLife > 0 {
 		session = core.SessionConfig{ExpiresIn: cfg.SessionLife}
 	}
+	password := &crypto.Params{Memory: 8, Iterations: 1, Parallelism: 1}
+	if cfg.HashCost {
+		password = nil
+	}
 	boot := engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets:  crypto.StaticSecretSource{Secrets: cfg.Secrets, Current: cfg.Current},
-			Password: &crypto.Params{Memory: 8, Iterations: 1, Parallelism: 1},
+			Password: password,
 		},
 		Session:   session,
 		Purge:     engine.PurgeConfig{Interval: time.Hour},
@@ -232,7 +238,7 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 			BasePath:       basePath,
 			BaseURL:        authURL,
 			TrustedOrigins: []string{appURL},
-			TrustedProxies: []string{"127.0.0.0/8", "::1/128"}, // the lab's clients, which name their own address
+			TrustedProxies: []string{cfg.Clients + "/32"}, // the lab's clients, which name their own address
 		},
 		JWT: crypto.JWTConfig{Audiences: map[crypto.JWTKind][]string{crypto.JWTExternal: {jwtAudience}}},
 		Services: map[string]core.ServiceConfig{

@@ -4,13 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
 	"net/url"
 	"time"
+
+	"github.com/go-behemoth/behemoth/errs"
 )
 
 // answerLimit is how long a client waits for an answer, and for a message.
@@ -51,16 +52,20 @@ func (l *Lab) Client() *Client {
 	return c
 }
 
+// askedReplica is the context key of a *string. toReplica sets the string to the
+// name of the replica that gets the request, for the timeline.
+type askedReplica struct{}
+
 // toReplica sends each request of a client to the replica whose turn it is, or
 // to the client's only one.
 type toReplica struct{ *Client }
 
 func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
 	replica := t.lab.next(t.only)
-	if replica.public == nil {
-		return nil, errors.New("lab: the replica does not run")
+	if asked, ok := req.Context().Value(askedReplica{}).(*string); ok {
+		*asked = replica.name
 	}
-	return replica.public.RoundTrip(req)
+	return replica.send(replica.public, req)
 }
 
 // On makes replica n take the client's requests from now on, and returns the
@@ -120,6 +125,12 @@ func (a *Answer) Refused() bool { return a.Status >= 400 && a.Status < 500 }
 // Unknown reports whether the change may or may not have happened: the
 // request failed, or the answer was a 5xx.
 func (a *Answer) Unknown() bool { return !a.Done() && !a.Refused() }
+
+// Busy reports whether Behemoth refused because too much runs at once, such as
+// password hashes. Nothing has changed then, and the client may try again.
+func (a *Answer) Busy() bool {
+	return a.Status == http.StatusServiceUnavailable && a.Code == errs.CodeServerBusy
+}
 
 func (a *Answer) String() string {
 	if a.err != nil {
@@ -187,12 +198,15 @@ func (c *Client) post(path string, body fields) *Answer {
 
 func (c *Client) send(method, path string, body fields) *Answer {
 	a := &Answer{client: c, request: method + " " + path}
+	var asked string
 	start := time.Now()
 	defer func() {
+		took := time.Since(start)
+		c.lab.timeline.note("%s asked %s: %s, after %s", c.address, asked, a, took.Round(time.Millisecond))
 		if c.load != nil {
-			c.load.count(a, time.Since(start))
+			c.load.count(a, took)
 		}
-		if a.Unknown() && !c.lab.excused(start, time.Now()) {
+		if a.Unknown() && !(c.lab.mayBusy && a.Busy()) && !c.lab.excused(start, time.Now()) {
 			c.lab.Errorf("nothing was wrong, and a request had no clear answer: %s", a)
 		}
 	}()
@@ -209,7 +223,8 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	req, err := http.NewRequestWithContext(c.lab.Context(), method, authURL+path, reader)
+	ctx := context.WithValue(c.lab.Context(), askedReplica{}, &asked)
+	req, err := http.NewRequestWithContext(ctx, method, authURL+path, reader)
 	if err != nil {
 		a.err = err
 		return a

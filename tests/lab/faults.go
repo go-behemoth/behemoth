@@ -77,21 +77,21 @@ func (d Database) Product() string {
 // Delay makes every reply of the database wait for d.
 func (d Database) Delay(delay time.Duration) {
 	d.l.Helper()
-	d.network(func(p *testutils.Proxy) { p.Delay(delay) }, fault{Delay: delay})
+	d.network("answers "+delay.String()+" late", func(p *testutils.Proxy) { p.Delay(delay) }, fault{Delay: delay})
 }
 
 // Hang stops the database from answering until Restore. It keeps its connections
 // and accepts new ones, and afterwards goes on where it stopped.
 func (d Database) Hang() {
 	d.l.Helper()
-	d.network((*testutils.Proxy).Hang, fault{Hang: true})
+	d.network("hangs", (*testutils.Proxy).Hang, fault{Hang: true})
 }
 
 // Refuse makes the database unreachable: it closes its connections and refuses
 // new ones.
 func (d Database) Refuse() {
 	d.l.Helper()
-	d.network((*testutils.Proxy).Refuse, fault{Refuse: true})
+	d.network("is unreachable", (*testutils.Proxy).Refuse, fault{Refuse: true})
 }
 
 // Cut ends one connection in the middle of a reply, after n more bytes of
@@ -101,14 +101,14 @@ func (d Database) Cut(n int) {
 	if !d.l.bubble && d.l.database == nil {
 		d.l.Skip("lab: SQLite has no connection to cut")
 	}
-	d.network(func(p *testutils.Proxy) { p.Cut(n) }, fault{})
+	d.network(fmt.Sprintf("loses a connection after %d bytes", n), func(p *testutils.Proxy) { p.Cut(n) }, fault{})
 }
 
 // Break makes each query that names table fail after it has returned the given
 // number of rows.
 func (d Database) Break(table string, after int) {
 	d.l.Helper()
-	d.driver(fault{Table: table, After: after})
+	d.driver(fmt.Sprintf("fails after %d rows of %s", after, table), fault{Table: table, After: after})
 }
 
 // LoseCommit makes one commit succeed in the database and return an error to the
@@ -116,14 +116,14 @@ func (d Database) Break(table string, after int) {
 // commits that work before it.
 func (d Database) LoseCommit(after int) {
 	d.l.Helper()
-	d.driver(fault{LoseCommit: after + 1})
+	d.driver(fmt.Sprintf("loses the reply to commit %d", after+1), fault{LoseCommit: after + 1})
 }
 
 // FailCommit makes one commit fail in both: the connection ends before it, and
 // the database rolls back. after counts as it does for LoseCommit.
 func (d Database) FailCommit(after int) {
 	d.l.Helper()
-	d.driver(fault{FailCommit: after + 1})
+	d.driver(fmt.Sprintf("fails commit %d", after+1), fault{FailCommit: after + 1})
 }
 
 // Tables returns the names of Behemoth's tables in the database, for Break.
@@ -141,23 +141,23 @@ func (l *Lab) Tables() []string {
 }
 
 // network causes a fault of the network: in the proxy, or in the driver for a
-// database without one.
-func (d Database) network(inProxy func(*testutils.Proxy), inDriver fault) {
+// database without one. what describes it in the timeline, such as "hangs".
+func (d Database) network(what string, inProxy func(*testutils.Proxy), inDriver fault) {
 	d.l.Helper()
 	if d.l.database == nil {
-		d.driver(inDriver)
+		d.driver(what, inDriver)
 		return
 	}
-	d.l.breaks()
+	d.l.breaks("the database " + what)
 	if d.l.sql {
 		d.l.setDriverFault(fault{})
 	}
 	inProxy(d.l.database)
 }
 
-func (d Database) driver(f fault) {
+func (d Database) driver(what string, f fault) {
 	d.l.Helper()
-	d.l.breaks()
+	d.l.breaks("the database " + what)
 	if !d.l.sql {
 		d.l.Skip("lab: MongoDB has no database/sql driver, which causes this fault")
 	}
@@ -186,36 +186,40 @@ func (l *Lab) Redis() Redis { return Redis{l} }
 // Delay makes every reply of Redis wait for d.
 func (r Redis) Delay(delay time.Duration) {
 	r.l.Helper()
-	r.proxy().Delay(delay)
+	r.proxy("answers " + delay.String() + " late").Delay(delay)
 }
 
 // Hang stops Redis from answering, until Restore.
 func (r Redis) Hang() {
 	r.l.Helper()
-	r.proxy().Hang()
+	r.proxy("hangs").Hang()
 }
 
 // Refuse makes Redis unreachable.
 func (r Redis) Refuse() {
 	r.l.Helper()
-	r.proxy().Refuse()
+	r.proxy("is unreachable").Refuse()
 }
 
-func (r Redis) proxy() *testutils.Proxy {
+// proxy returns the proxy, for a method that causes a fault with it. what
+// describes the fault in the timeline, such as "hangs".
+func (r Redis) proxy(what string) *testutils.Proxy {
 	r.l.Helper()
 	if r.l.redis == nil {
-		r.l.Fatal("lab: there is no Redis: pass NeedsRedis to Run")
+		r.l.Fatal("lab: there is no Redis: pass NeedsRedis to Run, or run with -kv redis")
 	}
-	r.l.breaks()
+	r.l.breaks("Redis " + what)
 	return r.l.redis
 }
 
-// breaks records that something is broken from now on.
-func (l *Lab) breaks() {
+// breaks records that something is broken from now on. what describes it in the
+// timeline, such as "Redis hangs".
+func (l *Lab) breaks(what string) {
 	l.Helper()
 	if l.bubble {
 		l.Fatal("lab: a Bubble has no faults")
 	}
+	l.timeline.note("%s", what)
 	l.faultMu.Lock()
 	defer l.faultMu.Unlock()
 	if n := len(l.windows); n == 0 || !l.windows[n-1].to.IsZero() {
@@ -265,6 +269,7 @@ func (l *Lab) Restore() {
 	if l.sql {
 		l.setDriverFault(fault{})
 	}
+	l.timeline.note("the faults end")
 	start := time.Now()
 	for _, replica := range l.replicas {
 		err := succeeds(start, l.recoveryLimit, func() error { return l.works(replica) })

@@ -43,6 +43,7 @@ func (l *Lab) Load(rate int, d time.Duration, visit func(c *Client)) *Load {
 		l.Fatal("lab: a Bubble has no Load")
 	}
 	load := &Load{l: l, visits: int(d.Seconds() * float64(rate)), stop: make(chan struct{}), outcomes: map[string]int{}}
+	l.timeline.note("a load of %d visits a second starts, for %s", rate, d)
 	start := time.Now()
 	load.running.Go(func() {
 		for n := range load.visits {

@@ -3,7 +3,9 @@ package lab
 import (
 	"flag"
 	"fmt"
+	"math/rand/v2"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -21,9 +23,12 @@ type combination struct {
 	router   router
 	kv       string
 	replicas int
+	in       string // where a replica runs
+	limits   limits // of its container
 
 	sessions    time.Duration // how long a session lasts, or 0 for Behemoth's default
 	connections int           // the most connections of a replica to a SQL database, or 0 for the lab's default
+	hashCost    bool          // whether password hashing has its default cost
 }
 
 // name is the name of the subtest that runs on c.
@@ -31,6 +36,9 @@ func (c combination) name() string {
 	name := c.database.Name + "," + c.router.name + "," + c.kv
 	if c.replicas > 1 {
 		name += fmt.Sprintf(",replicas=%d", c.replicas)
+	}
+	if c.in == inContainer {
+		name += "," + c.in
 	}
 	return name
 }
@@ -40,6 +48,21 @@ const (
 	kvNone  = "none"
 	kvRedis = "redis"
 )
+
+// The values of -in.
+const (
+	inProcess   = "process"
+	inContainer = "container"
+)
+
+// defaultLimits are the limits of a replica in a container, unless the scenario
+// sets others. The race detector needs several times the memory.
+func defaultLimits() limits {
+	if raceDetector() {
+		return limits{memory: 2048, cpus: 2}
+	}
+	return limits{memory: 512, cpus: 1}
+}
 
 // choice is a flag that chooses components: one value, several with commas
 // between them, or all.
@@ -52,8 +75,17 @@ type choice struct {
 
 // options are the flags of the lab.
 type options struct {
-	database, router, kv choice
-	replicas             *string
+	database, router, kv, in choice
+	replicas                 *string
+	seed                     *uint64
+	keep                     *bool
+}
+
+// choices are what the flags say.
+type choices struct {
+	combinations []combination
+	seed         uint64 // of the random choices in every run
+	keep         bool   // whether Keep runs
 }
 
 // variableReplicas is the variable of the flag -replicas.
@@ -64,6 +96,7 @@ func newOptions() *options {
 		database: choice{flag: "db", variable: "BEHEMOTH_LAB_DB", usage: "the storage adapter and its database", fallback: "sql/sqlite"},
 		router:   choice{flag: "router", variable: "BEHEMOTH_LAB_ROUTER", usage: "the router", fallback: "nethttp"},
 		kv:       choice{flag: "kv", variable: "BEHEMOTH_LAB_KV", usage: "the key-value storage", fallback: kvNone, values: []string{kvNone, kvRedis}},
+		in:       choice{flag: "in", variable: "BEHEMOTH_LAB_IN", usage: "where a replica runs", fallback: inProcess, values: []string{inProcess, inContainer}},
 	}
 	for _, database := range testutils.Databases() {
 		o.database.values = append(o.database.values, database.Name)
@@ -78,7 +111,7 @@ func newOptions() *options {
 // from its variable, for a run of several packages: go test passes a flag to
 // all of them, and the others don't know it.
 func (o *options) register(flags *flag.FlagSet) {
-	for _, c := range []*choice{&o.database, &o.router, &o.kv} {
+	for _, c := range []*choice{&o.database, &o.router, &o.kv, &o.in} {
 		value := c.fallback
 		if set := os.Getenv(c.variable); set != "" {
 			value = set
@@ -91,6 +124,14 @@ func (o *options) register(flags *flag.FlagSet) {
 		replicas = set
 	}
 	o.replicas = flags.String("replicas", replicas, fmt.Sprintf("how many replicas run, at least 1 (variable %s)", variableReplicas))
+	o.seed = flags.Uint64("seed", rand.Uint64(), "the start of the random choices in a scenario, to make the same ones again")
+	o.keep = flags.Bool("keep", false, "make TestKeep start a system and leave it running until Ctrl+C")
+}
+
+// choices returns what the flags say.
+func (o *options) choices() (choices, error) {
+	found, err := o.combinations()
+	return choices{combinations: found, seed: *o.seed, keep: *o.keep}, err
 }
 
 // chosen returns the values that were given, in the order of c.values. It
@@ -122,6 +163,13 @@ func (o *options) combinations() ([]combination, error) {
 	if err != nil {
 		return nil, err
 	}
+	places, err := o.in.chosen()
+	if err != nil {
+		return nil, err
+	}
+	if slices.Contains(places, inContainer) && runtime.GOOS != "linux" {
+		return nil, fmt.Errorf("-in %s needs Linux: the container runs this binary", inContainer)
+	}
 	replicas, err := strconv.Atoi(*o.replicas)
 	if err != nil || replicas < 1 {
 		return nil, fmt.Errorf("-replicas is %q: it takes a number from 1", *o.replicas)
@@ -132,7 +180,9 @@ func (o *options) combinations() ([]combination, error) {
 		for _, name := range chosenRouters {
 			router, _ := routerNamed(name)
 			for _, kv := range kvs {
-				found = append(found, combination{database: database, router: router, kv: kv, replicas: replicas})
+				for _, in := range places {
+					found = append(found, combination{database: database, router: router, kv: kv, replicas: replicas, in: in, limits: defaultLimits()})
+				}
 			}
 		}
 	}

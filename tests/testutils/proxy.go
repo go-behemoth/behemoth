@@ -28,7 +28,14 @@ type Proxy struct {
 // stops it.
 func NewProxy(t testing.TB, target string) *Proxy {
 	t.Helper()
-	p := &Proxy{t: t, address: "127.0.0.1:0", target: target, conns: map[net.Conn]bool{}, cut: -1}
+	return NewProxyOn(t, "127.0.0.1", target)
+}
+
+// NewProxyOn does what NewProxy does, and listens on host, which is an address
+// of this machine. A client in a container can't reach 127.0.0.1.
+func NewProxyOn(t testing.TB, host, target string) *Proxy {
+	t.Helper()
+	p := &Proxy{t: t, address: net.JoinHostPort(host, "0"), target: target, conns: map[net.Conn]bool{}, cut: -1}
 	p.Restore()
 	t.Cleanup(p.Refuse)
 	return p
