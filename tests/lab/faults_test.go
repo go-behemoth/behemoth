@@ -101,7 +101,10 @@ func interrupted(l *lab.Lab, all []request, breakIt func()) {
 		if answers[i].Done() {
 			continue
 		}
-		if a := r.do(); !a.Done() {
+		// A sign-out that answers 503 because it couldn't write the session
+		// cache has still ended the session, so the second try gets
+		// session_revoked.
+		if a := r.do(); !a.Done() && !(r.name == "sign out" && a.Code == "session_revoked") {
 			l.Errorf("%s, after the fault: %v", r.name, a)
 		}
 	}
@@ -139,6 +142,26 @@ func TestRedisOutage(t *testing.T) {
 		})
 		l.Part("frozen", func(l *lab.Lab) {
 			interrupted(l, requests(l), func() { l.Redis().Hang() })
+		})
+		// Redis stays frozen during the lookup and the deletion. They take about
+		// 0.5 and 1 second, because CacheTimeout limits the wait for the session
+		// cache. Without that limit, go-redis holds each for at least 15 seconds.
+		l.Part("frozen for longer", func(l *lab.Lab) {
+			c, _ := l.SignedIn()
+			_, leaving := l.SignedIn()
+			for range 4 {
+				l.Client().SignIn(leaving).MustBeDone()
+			}
+			l.Redis().Hang()
+			start := time.Now()
+			c.Session().MustBeDone()
+			if err := l.DeleteUser(leaving); err != nil {
+				l.Errorf("delete a user while Redis is frozen: %v", err)
+			}
+			if waited := time.Since(start); waited > 5*time.Second {
+				l.Errorf("a lookup and a deletion waited for Redis for %s", waited)
+			}
+			l.Restore()
 		})
 		l.Part("gone", func(l *lab.Lab) {
 			interrupted(l, requests(l), func() { l.Redis().Refuse() })
