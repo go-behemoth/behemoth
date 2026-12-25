@@ -63,7 +63,7 @@ func (c *Client) SignUp(u *User) *Answer {
 	switch {
 	case a.Done():
 		u.created(a.userID())
-	case a.Unknown():
+	case a.unsure():
 		u.mayExist()
 	}
 	return a
@@ -162,7 +162,7 @@ func (c *Client) SignOut() *Answer {
 	switch {
 	case a.Done():
 		c.lab.record.end(token, "a sign-out")
-	case a.Unknown():
+	case a.unsure():
 		c.lab.record.mayEnd(token)
 	}
 	return a
@@ -204,7 +204,7 @@ func (c *Client) Introspect(other *Client) *Answer {
 func (c *Client) endsSessions(u *User, operation, keep string, send func() *Answer) *Answer {
 	before := c.lab.record.tokensOf(u)
 	a := send()
-	if !a.Refused() {
+	if a.Done() || a.unsure() {
 		c.lab.endedSessions(u, operation, keep, before, a.Done())
 	}
 	return a
@@ -246,7 +246,7 @@ func (a *Answer) setsPassword(u *User, password string) *Answer {
 	switch {
 	case a.Done():
 		u.setPassword(password)
-	case a.Unknown():
+	case a.unsure():
 		u.maySetPassword(password)
 	}
 	return a
@@ -257,7 +257,7 @@ func (a *Answer) setsEmail(u *User, email string) *Answer {
 	switch {
 	case a.Done():
 		u.Email = email
-	case a.Unknown():
+	case a.unsure():
 		u.mayChangeEmail()
 	}
 	return a
@@ -397,7 +397,7 @@ func (c *Client) ConfirmTwoFactor(u *User, method, code string) *Answer {
 // DisableTwoFactor turns a method off.
 func (c *Client) DisableTwoFactor(u *User, method string) *Answer {
 	a := c.post("/two-factor/disable", fields{"method": method})
-	if !a.Refused() {
+	if a.Done() || a.unsure() {
 		u.setFactor(method, false) // without a clear answer, the method may be off
 	}
 	return a
@@ -443,7 +443,7 @@ func (c *Client) FinishSignIn(method, code string) *Answer {
 	case a.Done():
 		c.lab.record.end(waiting, "the second factor")
 		c.began(a.token, c.user, false, start)
-	case a.Unknown():
+	case a.unsure():
 		c.lab.record.mayEnd(waiting)
 	}
 	return a

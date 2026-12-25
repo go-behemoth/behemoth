@@ -31,7 +31,8 @@
 // same to the fakes, in a Bubble too.
 //
 // On sends a client's requests, or an operation, to one of several replicas, and
-// Load sends many requests at once.
+// Load sends many requests at once. KillUnanswered ends a replica that has handled
+// requests, before it answers them.
 //
 // A run that fails prints the command that repeats it. go test -artifacts also
 // keeps the logs of the replicas and the gateway, and a timeline of the requests
@@ -39,7 +40,7 @@
 //
 // Keep starts a system and leaves it running, to try things by hand.
 //
-// docs/internal/plans/scenario_tests.md has the plan. Replicas that are killed or
+// docs/internal/plans/scenario_tests.md has the plan. Replicas that are frozen or
 // restarted, and a secret manager that fails, are not built yet.
 package lab
 
@@ -95,6 +96,8 @@ type Lab struct {
 	t *testing.T
 	*running
 	only *Replica // takes the requests and the operations of this Lab, or nil when the replicas take turns
+
+	failover bool // see Failover
 }
 
 // running is what the parts of one run share.
@@ -125,6 +128,7 @@ type running struct {
 
 	faultMu sync.Mutex
 	windows []window // when something was broken; the last one has no end until Restore
+	kills   []time.Time
 }
 
 // newRunning returns a run that has started nothing. Each one starts its random
@@ -245,15 +249,24 @@ func (l *Lab) Part(name string, part func(l *Lab)) {
 		l.Fatal("lab: a Bubble has no Part")
 	}
 	l.timeline.note("the part %q starts", name)
-	l.t.Run(name, func(t *testing.T) { part(&Lab{TB: t, t: t, running: l.running, only: l.only}) })
+	l.t.Run(name, func(t *testing.T) {
+		one := *l
+		one.TB, one.t = t, t
+		part(&one)
+	})
 }
 
 // On returns the lab with one replica: the requests of its new clients, and its
 // operations, go to replica n. The first replica is 1.
 func (l *Lab) On(n int) *Lab {
 	l.Helper()
+	return l.at(l.replica(n))
+}
+
+// at is On for a replica instead of its number.
+func (l *Lab) at(replica *Replica) *Lab {
 	one := *l
-	one.only = l.replica(n)
+	one.only, one.failover = replica, false
 	return &one
 }
 
@@ -274,7 +287,8 @@ func (l *Lab) next(only *Replica) *Replica {
 	if only != nil {
 		return only
 	}
-	return l.replicas[int(l.turn.Add(1))%len(l.replicas)]
+	living := l.living()
+	return living[int(l.turn.Add(1))%len(living)]
 }
 
 // start starts the components, with each replica in a process or a container of
@@ -408,7 +422,10 @@ func (l *Lab) add(replica *Replica) {
 func (l *Lab) finish() {
 	l.Helper()
 	l.checkSystem()
-	for _, replica := range l.replicas {
+	// The transport may have opened a connection that no request has used. A
+	// server that stops waits 5 seconds for one.
+	connections.CloseIdleConnections()
+	for _, replica := range l.living() {
 		if err := replica.stop(); err != nil {
 			l.Error(err)
 		}

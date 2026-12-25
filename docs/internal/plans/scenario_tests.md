@@ -278,6 +278,7 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | The system recovers | Within 10 seconds of the last fault, `Instance.Ready` and a sign-up on every replica |
 | A replica stops cleanly | Exit code 0 after `SIGTERM` within its limit, and no panic and no race in its log |
 | Secrets stay out of the logs and the webhooks | No password, token, or code of the record appears in a replica's or the gateway's log, or in a request of the webhooks plugin |
+| An email address has one user | The `data.user.created` events name one user for each address, apart from users who were deleted |
 | Behemoth knows the client's address | The callout of each sign-up names the address of the client that asked for it |
 | The session cookie stays protected | It is `Secure` and `HttpOnly` in every answer |
 
@@ -297,14 +298,20 @@ Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that
 
 Behind a gateway, the simulated clients can't set `X-Forwarded-For`, since the gateway writes it. They name their address with the PROXY protocol, which all three gateways read. Without a gateway, the lab writes the header itself. It adds a second line after the client's, as HAProxy does, so a pull request covers that case without Docker.
 
-The gateway runs in a container, on a Docker network of the lab. It has one port for all replicas, and one for each replica, so `On` also goes through it. `RouterConfig.TrustedProxies` is the network, because the gateway gets its address after the replicas have started.
+The gateway runs in a container, on a Docker network of the lab. It has one port for all replicas, and one for each replica, so `On` also goes through it. One more port leads to replica 1 while it runs, and to another replica afterwards. `RouterConfig.TrustedProxies` is the network, because the gateway gets its address after the replicas have started.
 
-Each gateway treats a forged header and a dead replica in its own way. This was tried on 2026-12-25 with nginx 1.31, Traefik 3.8, and HAProxy 3.2:
+Each gateway treats a forged header and a dead replica in its own way. This was tried on 2026-12-25 and 2026-12-26 with nginx 1.31, Traefik 3.8, and HAProxy 3.2:
 
 | | nginx | Traefik | HAProxy |
 | --- | --- | --- | --- |
 | An `X-Forwarded-For` that the client sent | adds the address to the same line, with `$proxy_add_x_forwarded_for` | replaces it | adds a second line, with `option forwardfor` |
-| A replica dies after it read a request | sends a GET to another replica, and a POST only with `proxy_next_upstream ... non_idempotent` | answers `502`, also with its `retry` middleware | not tried yet |
+| A replica dies after it read a request | sends a GET to another replica, and a POST only with `proxy_next_upstream ... non_idempotent` | answers `502`, also with its `retry` middleware | answers `502`. With `retry-on empty-response` and `option redispatch 1`, it sends a GET or a POST to another replica |
+
+In the lab, nginx and HAProxy have the settings that send a POST again, and Traefik answers `502`. Scenario 16 therefore meets both cases, and the client repeats the request itself after a `502`. Without a gateway, the lab sends the request again as nginx does.
+
+In scenario 16, the replica withholds its answers, and the lab kills it once it has handled every request that the scenario sent. The replica program withholds them in its listener, on the bytes of each connection, so this works under every router.
+
+A connection to the address of a container that was killed gets no answer. By default, Traefik waits 30 seconds for one and nginx waits 60, so the lab gives all three gateways one second.
 
 ## Secrets and key management
 
@@ -409,7 +416,7 @@ Scenario 23 runs on PostgreSQL, MySQL, and SQL Server, whose migration drivers h
 ## CI
 
 - **Pull requests:** the "other" group of the integration job runs every package of `tests/` that it finds, so it runs the lab with its defaults: SQLite, no Redis, `net/http`, and one replica as a process. The scenarios with the fake clock run there too. A scenario that needs a Redis or a second replica gets it there as well. The package has to stay under a minute there.
-- **Every night, and by hand:** a new workflow runs each database as a job of its own, with Redis and two replicas in containers. Two more jobs run on SQLite. One goes through the other four routers, and one has the race detector, which no other workflow uses. With step 7, one job per gateway runs on PostgreSQL. The other databases run without a gateway, because a gateway doesn't see the database. A failed job uploads the artifact folder.
+- **Every night, and by hand:** a new workflow runs each database as a job of its own, with Redis and two replicas in containers. Two more jobs run on SQLite. One goes through the other four routers, and one has the race detector, which no other workflow uses. One job per gateway runs on PostgreSQL. The other databases run without a gateway, because a gateway doesn't see the database. A failed job uploads the artifact folder.
 
 The nightly run doesn't block a merge. SQL Server 2025 and MongoDB 8 don't run on GitHub's runners (M31), so they stay out there too.
 
@@ -480,7 +487,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Done |
 | 7a | The faults of the fake services. Scenarios 13, 14, and 24. | Done |
 | 7b | `-gateway`, with nginx, Traefik, and HAProxy. Scenario 15. | Done |
-| 7c | Scenario 16, and a nightly job for each gateway on PostgreSQL. | Not started |
+| 7c | Scenario 16, and a nightly job for each gateway on PostgreSQL. | Done |
 | 8 | The fake secret manager. Killing, freezing, and restarting replicas, and migrations. Scenarios 17 to 23. | Not started |
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
 
@@ -493,6 +500,8 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - The load target of the performance plan can follow step 6.
 - Step 7a found M72 (2026-12-25). To check the scenarios themselves, eight things in Behemoth were broken one at a time, such as the ID of an event that is sent again, and each one made a scenario fail. With a trial fix of M72, the known issue didn't occur.
 - Step 7b found no bug (2026-12-26). To check the scenarios themselves, four things in Behemoth were broken one at a time, and each one made a scenario fail. With one of them, Behemoth read only the first line of `X-Forwarded-For`. Scenario 15 then fails behind HAProxy and without a gateway, and passes behind the other two.
+- Step 7c found no bug in Behemoth (2026-12-26). Scenario 16 is two tests: a replica that dies before it answers, and a request that reaches two replicas at the same time. To check them, seven things that make a link, a code, or an email address unique were broken one at a time. Six made a test fail, some of them only on PostgreSQL, because SQLite runs one transaction after the other. The seventh was the refusal of a mailed code that another request has just used. Each attempt first updates the code's count of attempts, which keeps two requests apart, so the lab doesn't catch it. `TestCodeUsedDuringAConsumeIsRefused` in `tests/store` does.
+- Step 7c first had two mistakes in the lab, which showed only with replicas in containers behind Traefik. The recovery check asked the replica that was gone, and Traefik waited 30 seconds for its address. The port of a process that was killed refuses a connection at once, and that hid both. Run a scenario that kills a replica with `-in container` too.
 
 ## Related entries
 

@@ -14,7 +14,9 @@ func (l *Lab) KnownIssue(entry, name string, part func(l *Lab)) {
 	l.Helper()
 	l.Part(name, func(l *Lab) {
 		known := &knownIssue{TB: l.TB, entry: entry}
-		part(&Lab{TB: known, t: l.t, running: l.running, only: l.only})
+		one := *l
+		one.TB = known
+		part(&one)
 		if known.Failed() {
 			known.skip()
 		}

@@ -94,6 +94,7 @@ Put each back into `newest` once it starts on `ubuntu-latest`, and into the imag
 - one job for each of the 13 combinations of adapter and database
 - one job on SQLite that runs the scenarios behind each of the other four routers in turn
 - one job on SQLite with the race detector
+- one job on PostgreSQL for each gateway: nginx, Traefik, and HAProxy
 
 It uses the newest Go release and the images of `newest`. To run it on a branch, use "Run workflow" on the Actions page.
 
@@ -350,7 +351,37 @@ go test ./lab -run ForgedAddress -gateway all
 - `c.Header(name, values...)` makes a client send a header of its own, such as a forged `X-Forwarded-For`, with one line per value.
 - The gateway spreads the requests in its own way, so two requests of a client can reach the same replica. A scenario that needs a certain one calls `On`.
 
-`gateways_test.go` has the scenarios of this kind. `TestGatewaysPassTheClientOn` checks how each gateway writes the header, so that a new release that changes this is noticed.
+`gateways_test.go` has the scenarios of this kind. `TestGatewaysPassTheClientOn` checks how each gateway writes the header and what it does when a replica dies, so that a new release that changes this is noticed.
+
+### Kill a replica, or send a request twice
+
+```go
+func TestSignUpAtADyingReplica(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		l = l.Failover()
+		c, u := l.Client(), l.NewUser()
+		var a *lab.Answer
+		l.KillUnanswered(func() { a = c.SignUp(u) })
+		l.Restore()
+		if a.Unknown() { // Traefik answers 502
+			a = c.SignUp(u)
+		}
+		a.MustBeRefused("email_taken")
+		c.SignIn(u).MustBeDone()
+	}, lab.NeedsReplicas(2))
+}
+```
+
+- The clients of `l.Failover()` use replica 1 while it runs, and another one afterwards.
+- `l.KillUnanswered` runs its functions at the same time, and each one sends a request. Replica 1 handles all of them, and is killed before it answers any.
+- nginx, HAProxy, and the lab without a gateway then send the request to the other replica. Traefik answers `502`, which is an unknown answer.
+- A refusal of a request that may have reached two replicas doesn't say that nothing changed. The checks at the end accept both results, so the scenario itself checks that the change is there.
+- The replica stays away for the rest of the run. The lab can't start one again yet.
+- `c.Twin()` returns a client that sends what `c` would. With `On`, two replicas get one request at the same time.
+
+`twice_test.go` has the scenarios of this kind. When you add something that works once, add a request for it to `repeats` there. Run it on a database server, because SQLite runs one transaction after the other and shows no race.
+
+Run a scenario that kills a replica with `-in container` too. The address of a killed container gives no answer, so a gateway waits for its connection limit. The port of a killed process refuses a connection at once.
 
 ### Let days pass
 
@@ -389,6 +420,7 @@ The lab compares the system with what the clients were told:
 - A user with a second factor never got a full session from one factor.
 - A session that ended or expired is refused on every replica and gives no JWT. Every other one still works.
 - A link that was used doesn't work again.
+- No email address has two users.
 - Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
 - No request ended without a clear answer, and no replica logged an error, except while something was broken.
 - The receiver of webhooks got an event for each user who was created or deleted. It got one twice only after a fault, and with the same ID. After a fault, this can take a minute longer, because a sender's claim on an event lasts that long.
@@ -456,6 +488,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: key management, a replica that dies behind a gateway, and replicas that are killed or restarted.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: key management, replicas that are killed under load, frozen, or restarted, and a deployment that runs already.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

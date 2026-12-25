@@ -42,7 +42,7 @@ func (l *Lab) checkSystem() {
 	for _, refusal := range l.outside.refusals() {
 		l.Errorf("a service outside Behemoth refused a request: %s", refusal)
 	}
-	for _, replica := range l.replicas {
+	for _, replica := range l.living() {
 		for token, s := range sessions {
 			l.checkSession(replica, token, s)
 		}
@@ -71,14 +71,14 @@ func (l *Lab) checkSystem() {
 	for _, user := range users {
 		l.checkEvents(ctx, user)
 	}
+	l.checkDuplicates()
 }
 
 // checkSession checks that a session that ended is refused, and that one that
 // did not still works, or still waits for the second factor.
 func (l *Lab) checkSession(replica *Replica, token string, s session) {
 	l.Helper()
-	c := l.Client()
-	c.only = replica
+	c := l.at(replica).Client()
 	c.hold(token)
 	a := c.Session()
 	if s.ended != "" {
@@ -199,6 +199,34 @@ func (l *Lab) checkEvents(ctx context.Context, u *User) {
 	}
 }
 
+// checkDuplicates checks that no email address has two users, such as after a
+// sign-up that was sent twice. The event of each user that was created names the
+// address. A user who was deleted may sign up again.
+func (l *Lab) checkDuplicates() {
+	l.Helper()
+	l.outside.receiver.mu.Lock()
+	events := slices.Clone(l.outside.receiver.events)
+	l.outside.receiver.mu.Unlock()
+	gone, holder := map[string]bool{}, map[string]string{}
+	for _, event := range events {
+		if event.Point == hooks.HookUserDeleted {
+			gone[event.userID()] = true
+		}
+	}
+	for _, event := range events {
+		id := event.userID()
+		user, _ := event.Data["user"].(map[string]any)
+		email, _ := user["email"].(string)
+		if event.Point != hooks.HookUserCreated || email == "" || gone[id] {
+			continue
+		}
+		if other := holder[email]; other != "" && other != id {
+			l.Errorf("%s has two users, %s and %s", email, other, id)
+		}
+		holder[email] = id
+	}
+}
+
 // excusedLine reports whether a log line was written while something was broken.
 func (l *Lab) excusedLine(entry map[string]any) bool {
 	text, _ := entry["time"].(string)
@@ -250,9 +278,12 @@ func (l *Lab) checkLogs() {
 		secrets[value] = what
 	}
 	for _, replica := range l.replicas {
-		for _, line := range replica.log() {
+		lines := replica.log()
+		for n, line := range lines {
 			var entry map[string]any
-			if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			// A replica may have been killed while it wrote its last line.
+			cut := replica.killed.Load() && n == len(lines)-1
+			if err := json.Unmarshal([]byte(line), &entry); err != nil && !cut {
 				l.Errorf("%s logged a line that is no JSON: %.300s", replica.name, line)
 				continue
 			}

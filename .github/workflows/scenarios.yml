@@ -5,13 +5,16 @@
 #
 # Two more jobs run on SQLite. One runs the scenarios behind each of the other
 # routers in turn, and one has the race detector in the tests and the replicas.
+# Three more run on PostgreSQL, each with a gateway in front of the replicas. The
+# other databases run without one, because a gateway doesn't see the database.
 #
 # The workflow runs every night, on the default branch, as every schedule does.
 # From the Actions page, it runs by hand on any branch.
 #
 # A job that fails uploads an artifact: for each scenario that failed, a
-# timeline of its requests and faults, and the logs of the replicas. The first
-# line of the timeline is the command that runs the scenario again.
+# timeline of its requests and faults, and the logs of the replicas and the
+# gateway. The first line of the timeline is the command that runs the scenario
+# again.
 #
 # The jobs are not among those that "Behemoth Test Suite" of go.yml needs, so
 # they don't block a merge.
@@ -65,6 +68,17 @@ jobs:
         - database: sql/sqlite
           with: " (race detector)"
           flags: -race
+        # The names in gateways() of tests/lab/gateway.go. A new one needs an
+        # entry here.
+        - database: sql/postgres
+          with: " (nginx)"
+          gateway: nginx
+        - database: sql/postgres
+          with: " (Traefik)"
+          gateway: traefik
+        - database: sql/postgres
+          with: " (HAProxy)"
+          gateway: haproxy
     env:
       # The newest releases that run on GitHub's runners, as in go.yml, which
       # tests the oldest ones too. Move the images in both.
@@ -89,7 +103,8 @@ jobs:
       working-directory: tests
       run: |
         go test ${{ matrix.flags }} -count=1 -timeout 40m -artifacts -outputdir "$RUNNER_TEMP" ./lab \
-          -db ${{ matrix.database }} -router ${{ matrix.router || 'nethttp' }} -kv redis -replicas 2 -in container
+          -db ${{ matrix.database }} -router ${{ matrix.router || 'nethttp' }} -kv redis -replicas 2 -in container \
+          -gateway ${{ matrix.gateway || 'none' }}
 
     - name: Upload the timelines and the logs
       if: failure()

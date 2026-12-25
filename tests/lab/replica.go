@@ -84,15 +84,16 @@ func replica(ctx context.Context, config string, logger telemetry.Logger) error 
 	if err != nil {
 		return err
 	}
-	public, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		return err
 	}
+	public := &withholding{Listener: listener}
 	private, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
 	if err != nil {
 		return err
 	}
-	control := serverOf(s.control())
+	control := serverOf(s.control(public))
 	failed := make(chan error, 2)
 	for _, serve := range []func() error{
 		func() error { return s.server.Serve(public) },

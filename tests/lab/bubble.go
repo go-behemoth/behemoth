@@ -89,7 +89,7 @@ func (l *Lab) startInside(components combination, dsn string) {
 	if err != nil {
 		l.Fatal(err)
 	}
-	replica := &Replica{name: "replica 1", public: inMemory{s.server}, control: inMemory{s.control()}, lines: lines}
+	replica := &Replica{name: "replica 1", public: inMemory{s.server}, control: inMemory{s.control(nil)}, lines: lines}
 	var stopped atomic.Bool
 	replica.stop = sync.OnceValue(func() error {
 		stopped.Store(true)
