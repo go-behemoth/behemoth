@@ -63,6 +63,9 @@ const (
 	// external key, and every token issued with one, depends on it
 	// (ADR-0002).
 	KeyPurposeJWTExternal KeyPurpose = "jwt_external"
+	// KeyPurposeFingerprint derives the key SecretFingerprint hashes. It
+	// signs, hashes, and encrypts nothing else, and must never change.
+	KeyPurposeFingerprint KeyPurpose = "secret_fingerprint"
 )
 
 // KeyManager is the interface for managing various cryptographic keys used by the system.

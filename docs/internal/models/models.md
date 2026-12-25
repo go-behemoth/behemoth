@@ -300,7 +300,7 @@ With `Drop`, it drops in this order, and the first error stops it:
 
 It selects the rows by version, so a row made under the version after the count goes too. A stopped run leaves the version unmarked, and what it dropped stays dropped. Running it again finishes the work.
 
-Last, it records a row for the version in `secret_versions` when it has none, and marks it retired. A version retired already keeps its first mark. With `SkipSecretVersions`, it marks nothing.
+Last, it records a row for the version in `secret_versions` when it has none, without a fingerprint, and marks it retired. A version retired already keeps its first mark. With `SkipSecretVersions`, it marks nothing.
 
 Each run that gets past the refusals and the count logs one line from the `crypto` component, with `version`, `current`, `drop`, `marked`, `sessions`, `tokens`, `codes`, and `hashes`: Info when it ends, Error with `stoppedAt` when an error stops it. It records the audit event `crypto.secret.retired` with the same counts, as `current_version`, `drop`, `marked`, and so on, and with the outcome failure, `stopped_at`, and `cause` when an error stopped it. The actor and the recording context are the same as for `Instance.Reseal`. A refusal or a failed count records nothing, since nothing changed.
 
@@ -349,25 +349,30 @@ These limits apply:
 
 | Operation | What it does |
 | --- | --- |
-| `RecordSecretVersions(ctx, versions)` | Writes a row, recorded at the store's time, for each version that has none. A row that exists stays as it is, retired or not. |
+| `RecordSecretVersions(ctx, fingerprints)` | Takes a map from version to fingerprint. Writes a row, recorded at the store's time, for each version that has none, and adds the fingerprint to a row that lacks one. Any other row stays as it is, retired or not. Returns every row, read after the writes. |
 | `ListSecretVersions(ctx)` | Returns every row, in the order of the versions. |
 | `MarkSecretVersionRetired(ctx, version)` | Sets `retired_at`, guarded on it being null, so a second call keeps the first mark. A version without a row is a NotFound error. |
 | `ClearSecretVersionRetired(ctx, version)` | Sets `retired_at` back to null, guarded on it being set, and reports whether it was. A version that isn't retired, or has no row, changes nothing. |
 
 Each one refuses a version under 1 with a validation error before it writes anything, as `ResealColumn` does. The key manager refuses such a version too, so none reaches the store from it.
 
-`RecordSecretVersions` reads the rows, then creates the ones that are missing. Another process can create the same row in between, since several replicas record their versions at each start. The create then fails with a duplicate key, which the store ignores, and the other process's row stays. Called inside a transaction, that duplicate would abort the transaction on PostgreSQL, so `Boot` calls it outside one.
+`RecordSecretVersions` reads the rows, then creates the ones that are missing. Another process can create the same row in between, since several replicas record their versions at each start. The create then fails with a duplicate key, which the store ignores, and the other process's row stays. A missing fingerprint is written with `UpdateOne`, guarded on it being null, so the first one stays there too. The caller compares the returned rows with the fingerprints it gave, so the second of two processes learns that its secret isn't the recorded one. Called inside a transaction, that duplicate would abort the transaction on PostgreSQL, so `Boot` calls it outside one.
 
-`secretVersionsContract` in `tests/store/secret_versions_contract_test.go` covers the operations on all 13 backends of `TestStoreContract`. A database wrapper (`firstWriter`) writes each row just before the store does, so the duplicate path runs every time. `secretVersionsTableContract` in the same file checks the table as a migration creates it.
+`secretVersionsContract` in `tests/store/secret_versions_contract_test.go` covers the operations on all 13 backends of `TestStoreContract`. A database wrapper (`firstWriter`) writes each row, and each missing fingerprint, just before the store does, so both paths run every time. Six processes with secrets of their own then record the same versions at once, and each has to read back the fingerprints that stayed. `secretVersionsTableContract` in the same file checks the table as a migration creates it.
 
 ### Recording at `Boot`
 
-Unless `PreparedApp.SkipSecretVersions` is set, `Boot` calls `recordSecretVersions` (`engine/secret_versions.go`) with `Instance.Auth.Store`:
+Unless `PreparedApp.SkipSecretVersions` is set, `Boot` calls `checkSecretVersions` (`engine/secret_versions.go`), which reads the table and writes nothing. It refuses to start in two cases, with a configuration error that names the versions:
 
-1. `RecordSecretVersions` with the versions the key manager holds (`KeyManager.Versions`).
+- A version the key manager holds has a different fingerprint than the recorded one (`crypto.SecretFingerprint`). A retired version counts too. A row without a fingerprint has nothing to compare.
+- A recorded version that isn't retired is missing from the key manager, and `BootConfig.AllowMissingSecretVersions` doesn't list it.
+
+Unless `BootConfig.CheckOnly` is set, `Boot` then calls `recordSecretVersions` with `Instance.Auth.Store`:
+
+1. `RecordSecretVersions` with the versions the key manager holds (`KeyManager.Versions`) and their fingerprints. It compares the returned rows as the check did, and fails with the same error: another process may have recorded its secret since the check.
 2. `ClearSecretVersionRetired` with the current version. When it removes a mark, a Warn line from the `boot` component names the version: new values depend on it, so it has to stay in the source. This happens after a rollback to a retired version, or when a source serves one again.
 
-It runs after every check of `Boot` that needs no database, before the `behemoth booted` line, so a configuration mistake writes no row. A `Boot` that fails after it leaves the rows, which name versions the process did hold.
+Both run after every check of `Boot` that needs no database, before the `behemoth booted` line, so a configuration mistake writes no row. A `Boot` that fails after the recording leaves the rows, which name versions the process did hold.
 
 A missing table fails `Boot` with a configuration error that names the table, as the database knows it, and says to apply the migration that creates it, or to set `PrepareConfig.SkipSecretVersions`. A `Boot` that went on without the table would record nothing, and a later start would have nothing to check against. The error keeps the database's error as its `Original`. It relies on the adapter reporting the missing table as `undefined_table`: every SQL adapter does, the GORM and bun ones through `adapters.MissingTable`. `missingTableContract` (`tests/store/secret_versions_contract_test.go`) checks it on all 13 backends. MongoDB creates a collection at its first write, so it has no missing table.
 
@@ -381,12 +386,17 @@ Tests in `tests/engine/secret_versions_test.go`:
 | `TestBootUnretiresTheCurrentVersion` | a current version marked retired loses its mark, with a Warn line |
 | `TestBootNeedsTheSecretVersionsTable` | the error for a missing table, and `SkipSecretVersions` over the same database |
 | `TestFailedBootRecordsNoVersion` | a `Boot` that fails on a configuration mistake writes no row |
+| `TestBootRefusesAnotherSecretUnderARecordedVersion` | the error that names each version with a different secret, retired or not, with `CheckOnly` and with `AllowMissingSecretVersions` too; the rows unchanged; a start with the recorded secrets back |
+| `TestBootStartsWithANewVersionForALostSecret` | the way out the error describes: a new version, and the lost one in `AllowMissingSecretVersions` |
+| `TestBootAddsAMissingFingerprint` | a row without a fingerprint gets one, and a different secret is refused from then on |
+| `TestBootRefusesTheSecondOfTwoFirstStarts` | a version that another process records between the check and the write |
+| `TestSkippedTableChecksNoSecret` | with `SkipSecretVersions`, a different secret goes unnoticed |
 
 ### Recording on each rotation
 
 Unless `PreparedApp.SkipSecretVersions` is set, `Boot` gives `KeyManager.OnRotation` the function `recordOnRotation` returns (`engine/secret_versions.go`). It does so right after the recording at `Boot`, before the watch starts, so that no rotation goes unrecorded. After each rotation the key manager applies, the function:
 
-1. Calls `RecordSecretVersions` with every version the key manager holds, so a version whose earlier write failed gets its row at the next rotation.
+1. Calls `RecordSecretVersions` with every version the key manager holds and its fingerprint, so a version whose earlier write failed gets its row at the next rotation. When the row of a version has a different fingerprint, it logs an Error line with the versions. The rotation is in place already, so the process keeps its secret until it restarts, and that start is refused if the source still has the wrong one.
 2. Removes the retired mark of the current version through `unretireCurrentVersion`, which the recording at `Boot` uses too. A rollback to a retired version gets its mark removed and a Warn line.
 
 The function runs on the watch's goroutine, with the instance's context, so `Instance.Close` cancels a write to a database that doesn't answer. It has no timeout of its own. While it waits, the next rotation waits too. Signing and verifying don't, since the key manager has released its lock.
@@ -398,6 +408,7 @@ Tests in the same file:
 | Test | What it checks |
 | --- | --- |
 | `TestRotationRecordsTheVersions` | a version added while the process runs gets its row |
+| `TestRotationReportsAnotherSecret` | a version that another process recorded with a different secret: the Error line, the rotation in place, and the next start refused |
 | `TestRotationUnretiresTheCurrentVersion` | a rollback to a retired version removes its mark with a Warn line, and another retired version keeps its mark |
 | `TestRotationRecordsWhatAFailedWriteMissed` | with the table dropped, the rotation stays in place and two Error lines are logged; with the table back, the next rotation records every version held |
 | `TestSkippedTableRecordsNoRotation` | with `SkipSecretVersions`, a rotation writes nothing |

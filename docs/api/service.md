@@ -85,7 +85,7 @@ Every other key keeps its default when you leave it out. The sections are:
 Two more keys sit at the top level:
 
 - `allow_missing_secret_versions`: a list of the versions of the master secret that the service may start without. It sets `engine.BootConfig.AllowMissingSecretVersions`, which [The check at start](secrets.md#the-check-at-start) explains.
-- `skip_secret_versions`: `true` leaves out the table that records the versions, and with it the check. It sets `engine.PrepareConfig.SkipSecretVersions`. A file can't set both keys.
+- `skip_secret_versions`: `true` leaves out the table that records the versions, and with it both checks. It sets `engine.PrepareConfig.SkipSecretVersions`. A file can't set both keys.
 
 Connection strings and secrets stay out of the file. A key such as `dsn` names a file, a directory, or an environment variable that holds the value, as it does for a [client secret](configuration-files.md#the-oauth-client-secret).
 

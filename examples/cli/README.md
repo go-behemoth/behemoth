@@ -20,8 +20,11 @@ You need Docker with Compose. You don't need Go or a local PostgreSQL.
 
 ```bash
 cd examples/cli
+echo "BEHEMOTH_SECRET=$(openssl rand -hex 32)" > .env   # the master secret, once
 docker compose up --build -d
 ```
+
+Behemoth derives every key it uses from the master secret. Keep `.env` for as long as you keep the database: with a different secret, the server refuses to start.
 
 Compose starts three services:
 
@@ -50,10 +53,10 @@ docker compose down      # keeps the database and the migrations
 docker compose down -v   # also deletes them
 ```
 
-Two settings are read from your environment, or from a `.env` file next to `compose.yaml`:
+Compose reads two settings from your environment, or from the `.env` file next to `compose.yaml`:
 
+- `BEHEMOTH_SECRET` is the master secret. It has no default.
 - `PORT` is the port on your machine. The default is `8080`.
-- `BEHEMOTH_SECRET` keeps sessions valid across restarts. Without it, the server makes a random secret each time it starts. Create one with `echo "BEHEMOTH_SECRET=$(openssl rand -hex 32)" > .env`.
 
 The migrations are in a Docker volume, not in the `migrations` folder on your machine. To read them:
 
@@ -72,6 +75,7 @@ cd examples/cli
 behemoth generate             # show the first migration
 behemoth generate -confirm    # write it to ./migrations
 psql "$DATABASE_URL" -f migrations/0001_create_accounts_and_9_more.sql
+export BEHEMOTH_SECRET=$(openssl rand -hex 32)   # keep it as long as the database
 go run .                      # the server, on :8080
 ```
 

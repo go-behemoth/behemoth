@@ -11,12 +11,14 @@ import (
 const (
 	SecretVersionTable = "secret_versions"
 
-	SecretVersionVersion    = "version"
-	SecretVersionRecordedAt = "recorded_at"
-	SecretVersionRetiredAt  = "retired_at"
+	SecretVersionVersion     = "version"
+	SecretVersionFingerprint = "fingerprint"
+	SecretVersionRecordedAt  = "recorded_at"
+	SecretVersionRetiredAt   = "retired_at"
 )
 
-var secretVersionColumns = columnSet(SecretVersionVersion, SecretVersionRecordedAt, SecretVersionRetiredAt)
+var secretVersionColumns = columnSet(SecretVersionVersion, SecretVersionFingerprint, SecretVersionRecordedAt,
+	SecretVersionRetiredAt)
 
 // SecretVersion records a version of the master secret that a process of
 // the application held. Values sealed, hashed, or signed under a version
@@ -25,6 +27,12 @@ var secretVersionColumns = columnSet(SecretVersionVersion, SecretVersionRecorded
 // PrepareConfig.SkipSecretVersions is set.
 type SecretVersion struct {
 	Version int
+	// Fingerprint identifies the version's secret without revealing it
+	// (crypto.SecretFingerprint), so that Boot can refuse to start with a
+	// different secret under the same number. It is empty, stored as NULL, for a version
+	// recorded by a process that didn't hold it, such as one retired after
+	// its secret was lost.
+	Fingerprint string
 	// RecordedAt is when a process first recorded the version.
 	RecordedAt time.Time
 	// RetiredAt is when the version retired, or nil.
@@ -38,14 +46,16 @@ func (v *SecretVersion) New() behemoth.Model    { return &SecretVersion{} }
 
 func (v *SecretVersion) ToMap() (map[string]any, error) {
 	return map[string]any{
-		SecretVersionVersion:    v.Version,
-		SecretVersionRecordedAt: v.RecordedAt,
-		SecretVersionRetiredAt:  nullIfNil(v.RetiredAt),
+		SecretVersionVersion:     v.Version,
+		SecretVersionFingerprint: nullIfEmpty(v.Fingerprint),
+		SecretVersionRecordedAt:  v.RecordedAt,
+		SecretVersionRetiredAt:   nullIfNil(v.RetiredAt),
 	}, nil
 }
 
 func (v *SecretVersion) FromMap(m map[string]any) error {
 	v.Version = intOf(m[SecretVersionVersion])
+	v.Fingerprint, _ = m[SecretVersionFingerprint].(string)
 	v.RecordedAt, _ = m[SecretVersionRecordedAt].(time.Time)
 	v.RetiredAt = nil
 	if t, ok := m[SecretVersionRetiredAt].(time.Time); ok {
@@ -62,6 +72,7 @@ func SecretVersionTableSchema() schema.Table {
 		Name: SecretVersionTable,
 		Columns: []schema.Column{
 			{Name: SecretVersionVersion, Type: schema.ColTypeInteger, PrimaryKey: true},
+			{Name: SecretVersionFingerprint, Type: schema.ColTypeString, Length: 64, Nullable: true},
 			{Name: SecretVersionRecordedAt, Type: schema.ColTypeTimestamp},
 			{Name: SecretVersionRetiredAt, Type: schema.ColTypeTimestamp, Nullable: true},
 		},

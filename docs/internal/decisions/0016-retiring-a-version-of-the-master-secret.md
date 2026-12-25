@@ -63,6 +63,14 @@ In priority order:
 - *A list of retired versions in the configuration, and a check that the source holds every version below the highest one.* A missing version above the highest one held goes unnoticed, such as the new version of a rotation that was rolled back by reverting both of its changes. A version is retired once the operator writes it in the list, whether or not values still depend on it. A number that was never a version has to be listed too, and the list grows with each retirement and stays in every replica's configuration.
 - *A table of versions.* Behemoth records each version a process holds, and retiring a version marks it. `Boot` refuses to start when a recorded version that isn't retired is missing.
 
+### A version that starts with a different secret
+
+A running key manager refuses an update that gives a version it holds another secret. A process that starts with that secret has nothing to compare it with. It refuses the credentials made under the recorded secret and can't open the values sealed under it. What it writes carries the same version, so once the recorded secret is back, those values are unusable instead.
+
+- *Leave it to operations.* The API guide says never to do it. Editing a secret in place, or starting over a copy of another deployment's database, looks to the application like wrong passwords and expired sessions.
+- *Store a fingerprint of each version, and log a warning when it differs.* The process goes on writing values under the wrong secret while the line waits to be read.
+- *Store a fingerprint, and refuse to start when it differs.* The mistake stops the start that makes it. In a rolling deployment, the replicas that run keep serving.
+
 ### Whether the table can be turned off
 
 - *Always on.* Every deployment gets the table and its migration, including one that never retires a version.
@@ -187,11 +195,14 @@ It counts any version from 1, the current one and one the key manager doesn't ho
 - Returns the counts of `VersionUsage` taken before the drops, also with a refusal, so the caller sees what blocked the version or what was dropped.
 - Leaves the key manager alone. The operator then removes the version from the source, and each replica drops it at its next start.
 
-`secret_versions` has a row per version: `version`, `recorded_at`, and `retired_at`, which stays null until the version retires. Versions are numbered from 1. The key manager refuses a version under 1, at the first load and in an update, since the store refuses one in `secret_versions` and in `ResealColumn`.
+`secret_versions` has a row per version: `version`, `fingerprint`, `recorded_at`, and `retired_at`, which stays null until the version retires. The fingerprint is `hex(SHA-256(key))`, where the key is derived from the version's secret for the purpose `secret_fingerprint`, which nothing else uses. It is null in a row written by a process that didn't hold the version, as `RetireVersion` can write one, and the next start that holds the version fills it in. Versions are numbered from 1. The key manager refuses a version under 1, at the first load and in an update, since the store refuses one in `secret_versions` and in `ResealColumn`.
 
 - `Boot` records each version the key manager holds. The key manager tells the engine about each rotation it applies through `KeyManager.OnRotation`, and the engine then records every version the key manager holds, the added ones among them, so that a version whose earlier write failed gets its row too. A failed write is logged at Error, and the rotation stays in place. A row that another replica wrote first stays as it is.
 - `Boot` fails with a configuration error when the table is missing. The error says to apply the migration that creates it, or to set `SkipSecretVersions`. A start that went on without the table would record nothing, and a later start would have nothing to check against. Every SQL adapter reports a missing table as `undefined_table`. The GORM and bun adapters run over the application's connection, whatever its driver, so they recognize one through `adapters.MissingTable`: by the SQLSTATE, by SQL Server's error number, or by the engine's text. MongoDB creates a collection at its first write, so it has no missing table.
 - `Boot` refuses to start when a recorded version that isn't retired is missing from the source. The error names every such version, and says to restore it and retire it before removing it, or to list it in `BootConfig.AllowMissingSecretVersions`. The check runs before `Boot` records anything, so a refused start writes nothing.
+- `Boot` refuses to start when the fingerprint of a version it holds differs from the recorded one, whether or not the version is retired. The error names every such version, and says to put the recorded secret back and to give a new secret a new version. `AllowMissingSecretVersions` doesn't let such a version through. When its secret is lost, or belongs to another deployment, the version leaves the source, and then the list applies to it.
+- `Boot` compares the fingerprints again after it records its versions. When two processes start for the first time with different secrets under one version, the one that records second is refused.
+- After a rotation, a version that another process recorded with a different secret gets an Error line. The rotation is in place by then, and the process keeps the secret until it restarts. Since a rotation adds a version before it makes it current, the line comes before new values depend on the version.
 - `BootConfig.AllowMissingSecretVersions` lists versions that `Boot` may start without, such as one whose secret is lost, so that an instance can start and `RetireVersion` can retire the version. Every other version stays checked. `Boot` logs a Warn line at every start while the list isn't empty, with the listed versions and those missing at that start, and refuses a version under 1. With `SkipSecretVersions` set, the list changes nothing.
 - `BootConfig.CheckOnly` makes the check and records nothing, so that a command can try a secret before a deployment. A version recorded there would have to stay in the source, although no value was ever made under it.
 - A retired version that becomes current again loses its mark, with a Warn line, because new values depend on it.
@@ -222,6 +233,10 @@ Methods on `Instance` let the application choose when the load lands, and which 
 
 The table costs a read and a few writes at each start (driver 7). Counting at `Boot` would scan every table that holds a version, at every start of every replica. A list in the configuration misses a version removed above the highest one held. The table catches it, because it records every version a process held (driver 5). Its mark also means something: only `RetireVersion` writes it, after it finds no sealed value left, where a list holds whatever the operator typed.
 
+The fingerprint is in this table because the table already has a row per version, so no deployment needs a second migration for it. A warning would leave the process running, and values made with two secrets under one number can't be told apart afterwards, so `Boot` refuses the start. The check covers retired versions too, so that a number names one secret for good. An external JWT key is published under its version, and a number used again would give a second key the same `kid`.
+
+An attacker who reads the database can test a guessed secret against the fingerprint. The hash of their own session token already allows that, and the 32-byte minimum is what protects a secret from guessing. The fingerprint comes from `GetByVersion`, so a `KeyManager` needs no new method.
+
 `OnRotation` is a method of `KeyManager`, not an optional interface. A key manager that left an optional one out would leave `secret_versions` behind without a word, and the check at `Boot` would miss a version added while the process ran. Every key manager has versions that can change, so reporting the change belongs with `Versions` and `CurrentVersion`. `crypto.New` always builds the key manager that `Boot` uses, so the method costs an application's code nothing beyond a test fake's empty method.
 
 `RetireVersion` runs on a booted instance, and the check is in `Boot`, so a version already removed from the source can't be retired without being put back. A version whose secret is lost can't be put back, and before `AllowMissingSecretVersions` the only start left was `SkipSecretVersions`, which drops the check for every version, or a hand edit of the table. The list names the versions it lets through, so the check stays on for the others, and its Warn line keeps the exception visible until the version retires. It is in `BootConfig` because it is about a start, and migration tooling never needs it.
@@ -243,6 +258,7 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
 - **Gains:**
   - A version can retire without losing a TOTP secret or a provider token.
   - A start without a version that values still depend on fails and names the version, before any user meets the loss.
+  - A start with a different secret under a recorded version fails before it writes a value that the other replicas can't read.
   - Each owner moves its own values, and the guarded write lives in one helper.
   - A compromised version leaves through calls that routine retirements have already exercised.
   - Sign-in moves passwords to the current version, and to current hash parameters that are stronger than the stored ones.
@@ -256,9 +272,12 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
   - The count misses a plugin that keeps keyed hashes without implementing `HashedValuesPlugin`. The purpose check covers sealed values only.
   - A password hasher without `KeyVersionMarker` can't count its hashes, so `VersionUsage` and `RetireVersion` return its error. Every hasher Behemoth builds today is `Argon2idHasher`, which implements it.
   - Listing a purpose doesn't prove that the plugin reseals it. A test in each plugin covers that: it seals a value through the plugin's flow, runs `Reseal`, removes the old version, and uses the value through the plugin again.
+  - An application that generates a random secret at each start fails its second start on the same database. A deployment that runs on a copy of another one's database fails to start while its secrets have the same numbers.
+  - `Boot` trusts the first secret it records for a version. A secret that changed before that goes unnoticed.
+  - A process refused after it recorded its versions, because another one started for the first time at the same moment, can leave rows for versions that only it held. Each has to retire like any other version.
   - When a rotation adds a version and the version leaves before any write to `secret_versions` succeeds, the check at `Boot` misses it.
   - `crypto.KeyManager` gains a method, `OnRotation`, so a `KeyManager` of an application's own, such as a test fake, has to implement it.
-  - With `SkipSecretVersions`, a start without a version that values depend on goes unnoticed, as before this record. Turning the table on later records only the versions held from then on.
+  - With `SkipSecretVersions`, a start without a version that values depend on, or with a different secret under its number, goes unnoticed, as before this record. Turning the table on later records only the versions held from then on.
   - A version whose secret is lost can't retire while sealed values depend on it: `Reseal` can't open them, and `RetireVersion` refuses. `Boot` then refuses every start until the version is restored or listed in `AllowMissingSecretVersions`. Listed, it still can't retire, so it stays in the list. Dropping such values needs a decision of its own, since dropping a TOTP secret takes away that user's second factor. A later record makes it.
   - While a replica still has the version as current, it can write values under it after the count. The guide says to retire a version only once the rotation has reached every replica.
   - Each sweep scans every table that holds sealed values. The sealed columns have no index.
@@ -275,7 +294,7 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
   4. The two plugin interfaces, `crypto.KeyVersionMarker`, the purpose check in `Store.Seal` and the two checks on the list at `Boot`, and the implementations in `twofactor`, `emailpassword`, and `oauth`.
   5. `secret_versions` and its store methods, `KeyManager.OnRotation`, the recording at `Boot` and on each rotation, `PrepareConfig.SkipSecretVersions`, `adapters.MissingTable` in the GORM and bun adapters, and the key manager's refusal of a version under 1.
   6. `Instance.Reseal`, `VersionUsage`, and `RetireVersion`, with their audit events. `RetireVersion` marks the version in the table of step 5.
-  7. The check in `Boot`, and the Warn line for `SkipSecretVersions`. It comes after `RetireVersion`, since its error asks the operator to retire a version before removing it.
+  7. The checks in `Boot`, and the Warn line for `SkipSecretVersions`. It comes after `RetireVersion`, since its error asks the operator to retire a version before removing it.
   8. Docs: *Retire a version* in `docs/api/secrets.md`, routine and compromised, in place of *Keep every version*; a page for plugin authors on the two interfaces; `keys.md`; `models.md`, whose note says that no sweep exists; `docs/internal/plugins/emailpassword.md`; `docs/internal/security/relaxed_settings.md`; and the CHANGELOG.
 
 ## Invariants
@@ -284,6 +303,8 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
 - Each write of a reseal is guarded by the old sealed value, so it never replaces a newer one.
 - A version retires only when it isn't current and no sealed value depends on it.
 - At every start with the table on, the source holds each recorded version that isn't retired.
+- At every start with the table on, each version has the secret whose fingerprint was recorded first.
+- The derivation of the fingerprint never changes.
 
 ## Revisit when
 
@@ -301,6 +322,7 @@ Every plugin runs under `Boot`, so checking the store that `Boot` builds covers 
 - `storage.go`: the contract of `UpdateOne`
 - `storage/adapters/clause_builder.go` and `storage/adapters/mongo/mongo.go`: the match operators
 - `plugins/emailpassword/email-and-password.go`: the password check in sign-in
+- `crypto/fingerprint.go`: `SecretFingerprint`
 - `crypto/password_hasher.go`: `NeedsRehash`, and the `kv` parameter of a hash
 - `auth/session.go`: a session moves to the current version when it is used
 - [`../crypto/keys.md`](../crypto/keys.md)

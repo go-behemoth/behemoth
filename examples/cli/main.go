@@ -13,11 +13,14 @@
 //
 // Without it, the same commands are "go run ./cmd/behemoth generate".
 //
-// DATABASE_URL defaults to postgres://postgres:postgres@localhost:5432/behemoth?sslmode=disable
+// DATABASE_URL defaults to postgres://postgres:postgres@localhost:5432/behemoth?sslmode=disable.
+// BEHEMOTH_SECRET holds the master secret, and has no default. Create one
+// with "openssl rand -hex 32", and keep it as long as the database.
 //
 // With Docker, compose.yaml runs PostgreSQL, the migration and the server,
 // with no Go toolchain or local database:
 //
+//	echo "BEHEMOTH_SECRET=$(openssl rand -hex 32)" > .env   # once
 //	docker compose up --build   # the server listens on :8080
 //	docker compose down -v      # stop, and drop the database
 //
@@ -34,7 +37,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"log"
 	"net/http"
 	"os"
@@ -48,6 +50,7 @@ import (
 	"github.com/go-behemoth/behemoth/examples/cli/auth"
 	"github.com/go-behemoth/behemoth/httpapi"
 	"github.com/go-behemoth/behemoth/plugins/adapters/nethttp"
+	"github.com/go-behemoth/behemoth/secretsource"
 	"github.com/go-behemoth/behemoth/storage/adapters/postgres"
 )
 
@@ -69,13 +72,14 @@ func main() {
 	db := postgres.NewPostgresAdapter(sqlDB, app.Resolver)
 
 	// 3. Runtime, with behemoth's routes on the application's mux.
-	cryptoCfg, err := cryptoConfig()
-	if err != nil {
-		log.Fatal(err)
-	}
 	mux := http.NewServeMux()
 	inst, err := engine.Boot(ctx, app, db, engine.BootConfig{
-		Crypto:  cryptoCfg,
+		Crypto: crypto.Config{
+			// The master secret, read from BEHEMOTH_SECRET: 64 hex
+			// characters, from `openssl rand -hex 32`. Every run on one
+			// database needs the same one.
+			Secrets: secretsource.Variable{Name: "BEHEMOTH_SECRET"},
+		},
 		HTTP:    nethttp.New(mux),
 		Session: core.SessionConfig{ExpiresIn: 24 * time.Hour},
 		Router:  httpapi.RouterConfig{Carrier: httpapi.TokenCarrierConfig{Delivery: httpapi.DeliveryHeader}},
@@ -107,22 +111,4 @@ func main() {
 	if err := inst.Close(ctx); err != nil {
 		log.Print(err)
 	}
-}
-
-// cryptoConfig reads the master secret (hex, at least 32 bytes) from
-// BEHEMOTH_SECRET. Without one it generates a throwaway secret, which is
-// fine locally but invalidates every session on restart.
-func cryptoConfig() (crypto.Config, error) {
-	secret := os.Getenv("BEHEMOTH_SECRET")
-	if secret == "" {
-		b, err := crypto.NewRandomizer().SecureRandomBytes(32)
-		if err != nil {
-			return crypto.Config{}, err
-		}
-		secret = hex.EncodeToString(b)
-		log.Print("BEHEMOTH_SECRET not set: using a random secret, sessions won't survive a restart")
-	}
-	return crypto.Config{
-		Secrets: crypto.StaticSecretSource{Secrets: map[int]string{1: secret}, Current: 1},
-	}, nil
 }

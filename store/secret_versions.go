@@ -3,6 +3,8 @@ package store
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	"github.com/go-behemoth/behemoth"
 	"github.com/go-behemoth/behemoth/clause"
@@ -21,41 +23,64 @@ import (
 // it is when PrepareConfig.SkipSecretVersions is set or the migration that
 // creates it hasn't run.
 
-// RecordSecretVersions records each of versions that has no row yet, with
-// the time of the call. A version that has a row keeps it as it is, retired
-// or not, including a row that another process wrote first. A version under 1
-// is a validation error, and then nothing is written.
+// RecordSecretVersions records the versions fingerprints lists, each with
+// the fingerprint of its secret (crypto.SecretFingerprint), and returns
+// every row as ListSecretVersions does. A version without a row gets one,
+// with the time of the call. A row without a fingerprint gets it. Any other
+// row stays as it is, retired or not, including one that another process
+// wrote first. An empty fingerprint records a version whose secret the
+// caller doesn't hold.
+//
+// The rows are read after the writes. Compare their fingerprints with those
+// given: when two processes record different secrets under one version, the
+// first fingerprint stays, and only the second process can tell.
+//
+// A version under 1 is a validation error, and then nothing is written.
 //
 // Call it outside a transaction: another process can write a version
 // between the read and the write, and on PostgreSQL the duplicate key that
 // follows aborts the transaction it happens in.
-func (s *Store) RecordSecretVersions(ctx context.Context, versions []int) error {
+func (s *Store) RecordSecretVersions(ctx context.Context, fingerprints map[int]string) ([]*models.SecretVersion, error) {
 	const op = "Store.RecordSecretVersions"
+	versions := slices.Sorted(maps.Keys(fingerprints))
 	for _, version := range versions {
 		if err := checkSecretVersion(op, version); err != nil {
-			return err
+			return nil, err
 		}
 	}
 	rows, err := s.ListSecretVersions(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	held := make(map[int]bool, len(rows)+len(versions))
+	recorded := make(map[int]*models.SecretVersion, len(rows))
 	for _, row := range rows {
-		held[row.Version] = true
+		recorded[row.Version] = row
 	}
 	now := s.now()
+	wrote := false
 	for _, version := range versions {
-		if held[version] {
+		row, fingerprint := recorded[version], fingerprints[version]
+		switch {
+		case row == nil:
+			err := s.db.Create(ctx, &models.SecretVersion{Version: version, Fingerprint: fingerprint, RecordedAt: now})
+			if err != nil && !errs.IsDuplicateKey(err) { // a duplicate: another process recorded it first
+				return nil, err
+			}
+		case row.Fingerprint == "" && fingerprint != "":
+			err := s.db.UpdateOne(ctx, &models.SecretVersion{}, secretVersionRow(version, models.SecretVersionFingerprint, clause.OpIsNull),
+				behemoth.M{models.SecretVersionFingerprint: fingerprint})
+			if err != nil && !errs.IsNotFound(err) { // not found: another process added it first
+				return nil, err
+			}
+		default:
 			continue
 		}
-		held[version] = true
-		err := s.db.Create(ctx, &models.SecretVersion{Version: version, RecordedAt: now})
-		if err != nil && !errs.IsDuplicateKey(err) { // a duplicate: another process recorded it first
-			return err
-		}
+		wrote = true
 	}
-	return nil
+	if !wrote {
+		return rows, nil
+	}
+	return s.ListSecretVersions(ctx)
 }
 
 // ListSecretVersions returns every row of secret_versions, in the order of
@@ -86,13 +111,13 @@ func (s *Store) MarkSecretVersionRetired(ctx context.Context, version int) error
 	if err := checkSecretVersion(op, version); err != nil {
 		return err
 	}
-	unretired := secretVersionRow(version, clause.OpIsNull)
+	unretired := secretVersionRow(version, models.SecretVersionRetiredAt, clause.OpIsNull)
 	err := s.db.UpdateOne(ctx, &models.SecretVersion{}, unretired, behemoth.M{models.SecretVersionRetiredAt: s.now()})
 	if !errs.IsNotFound(err) {
 		return err
 	}
 	// No row matched: the version is retired already, or has no row.
-	if _, err := s.db.FindOne(ctx, &models.SecretVersion{}, secretVersionRow(version, "")); err != nil {
+	if _, err := s.db.FindOne(ctx, &models.SecretVersion{}, secretVersionRow(version, "", "")); err != nil {
 		if errs.IsNotFound(err) {
 			return errs.NewNotFound(op, "secret_version", err)
 		}
@@ -112,7 +137,7 @@ func (s *Store) ClearSecretVersionRetired(ctx context.Context, version int) (boo
 	if err := checkSecretVersion(op, version); err != nil {
 		return false, err
 	}
-	retired := secretVersionRow(version, clause.OpNotNull)
+	retired := secretVersionRow(version, models.SecretVersionRetiredAt, clause.OpNotNull)
 	err := s.db.UpdateOne(ctx, &models.SecretVersion{}, retired, behemoth.M{models.SecretVersionRetiredAt: nil})
 	if errs.IsNotFound(err) {
 		return false, nil
@@ -123,13 +148,13 @@ func (s *Store) ClearSecretVersionRetired(ctx context.Context, version int) (boo
 	return true, nil
 }
 
-// secretVersionRow selects the row of version, and with retiredAt
-// (clause.OpIsNull or clause.OpNotNull) only when its retired_at is null or
-// set. An empty retiredAt selects the row either way.
-func secretVersionRow(version int, retiredAt clause.Operator) clause.Expression {
+// secretVersionRow selects the row of version, and with column only when
+// that column is null or set, as is says (clause.OpIsNull or
+// clause.OpNotNull). An empty column selects the row either way.
+func secretVersionRow(version int, column string, is clause.Operator) clause.Expression {
 	conditions := []clause.Condition{{Field: models.SecretVersionVersion, Operator: clause.OpEqual, Value: version}}
-	if retiredAt != "" {
-		conditions = append(conditions, clause.Condition{Field: models.SecretVersionRetiredAt, Operator: retiredAt})
+	if column != "" {
+		conditions = append(conditions, clause.Condition{Field: column, Operator: is})
 	}
 	return clause.Expression{Logic: clause.OpAnd, Conditions: conditions}
 }

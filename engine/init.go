@@ -66,8 +66,9 @@ type PrepareConfig struct {
 	// SkipSecretVersions turns off the secret_versions table, which records
 	// each version of the master secret the application held, and whether
 	// it retired (ADR-0016). With it set, Prepare declares no such table, so
-	// migrations create none. Leave it false unless the application never
-	// retires a version.
+	// migrations create none, and Boot can't tell when a version is missing
+	// or has a different secret than before. Leave it false unless the
+	// application never retires a version.
 	SkipSecretVersions bool
 }
 
@@ -685,7 +686,7 @@ func Boot(ctx context.Context, app *PreparedApp, db behemoth.Database, cfg BootC
 	}
 	if !app.SkipSecretVersions && !cfg.CheckOnly {
 		// After the check, so that a start it refuses records nothing.
-		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, bootLog); err != nil {
+		if err := recordSecretVersions(ctx, ac.Store, cryptoSuite.Keys, app.Resolver, bootLog); err != nil {
 			return nil, err
 		}
 		// Before the watch starts, so that no rotation goes unrecorded. Its
