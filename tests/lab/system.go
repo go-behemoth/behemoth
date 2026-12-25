@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -139,6 +140,9 @@ type systemConfig struct {
 	Current  int            // the version in use
 	Outside  string         // the address of the fake outside services
 	NoEvents bool           // whether the webhooks plugin sends no events
+
+	SessionLife time.Duration // see SessionsLast, or 0 for the default
+	Connections int           // see MaxConnections, or 0 for the default
 }
 
 // system is one Behemoth with every plugin, as a replica runs it.
@@ -159,6 +163,9 @@ type system struct {
 //     spend its time there.
 //   - A session that is used in its last day is extended, and old rows are
 //     purged every hour. Both are off by default.
+//   - A SQL database gets at most 20 connections from each replica, unless
+//     MaxConnections says otherwise. Without a limit, a burst of requests can
+//     need more than the server allows.
 func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper, logger telemetry.Logger) (_ *system, err error) {
 	s := &system{plugins: newPlugins(cfg.NoEvents)}
 	defer func() {
@@ -190,6 +197,7 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 		return nil, err
 	}
 	s.closers = append(s.closers, opened.Close)
+	opened.LimitConnections(cmp.Or(cfg.Connections, 20))
 
 	tel := telemetry.New(logger, nil, nil)
 	send := outbound.Options{Transport: outside}
@@ -205,12 +213,16 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 	if err != nil {
 		return nil, err
 	}
+	session := core.SessionConfig{UpdateAge: 24 * time.Hour}
+	if cfg.SessionLife > 0 {
+		session = core.SessionConfig{ExpiresIn: cfg.SessionLife}
+	}
 	boot := engine.BootConfig{
 		Crypto: crypto.Config{
 			Secrets:  crypto.StaticSecretSource{Secrets: cfg.Secrets, Current: cfg.Current},
 			Password: &crypto.Params{Memory: 8, Iterations: 1, Parallelism: 1},
 		},
-		Session:   core.SessionConfig{UpdateAge: 24 * time.Hour},
+		Session:   session,
 		Purge:     engine.PurgeConfig{Interval: time.Hour},
 		Telemetry: tel,
 		Mail:      core.MailConfig{Sender: mail},
@@ -265,6 +277,7 @@ const (
 	controlDeleteUser     = "/delete-user"      // Store.DeleteUser
 	controlAccessToken    = "/access-token"     // oauth.Plugin.AccessToken
 	controlResetTwoFactor = "/reset-two-factor" // twofactor.Plugin.Reset
+	controlRevokeSessions = "/revoke-sessions"  // SessionManager.RevokeAllForUser
 )
 
 // controlRequest is the body of a request to the control listener.
@@ -326,6 +339,9 @@ func (s *system) control() http.Handler {
 	handle(controlResetTwoFactor, func(ctx context.Context, in controlRequest) (controlAnswer, error) {
 		_, err := s.plugins.twoFactor.Reset(identity.WithCaller(ctx, system), twofactor.ResetRequest{UserID: in.UserID})
 		return controlAnswer{}, err
+	})
+	handle(controlRevokeSessions, func(ctx context.Context, in controlRequest) (controlAnswer, error) {
+		return controlAnswer{}, s.instance.Auth.SessionManager.RevokeAllForUser(identity.WithCaller(ctx, system), in.UserID, "signed out by an admin", "")
 	})
 	return mux
 }

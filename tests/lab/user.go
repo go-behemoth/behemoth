@@ -7,6 +7,7 @@ import (
 	"encoding/base32"
 	"encoding/binary"
 	"fmt"
+	mathrand "math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ type User struct {
 	totpSecret     string
 	totpStep       int64 // the last step whose code was used
 	recovery       []string
+	sessionsEnd    time.Time // when the last operation that ended all their sessions was answered
 }
 
 // presence is whether Behemoth has a user.
@@ -72,6 +74,35 @@ func (l *Lab) SignUp() *User {
 	return u
 }
 
+// Users are people with an account.
+type Users []*User
+
+// SignUpMany returns n new users who signed up, ten at a time.
+func (l *Lab) SignUpMany(n int) Users {
+	l.Helper()
+	users := make(Users, n)
+	for i := range users {
+		users[i] = l.NewUser()
+	}
+	answers := make([]*Answer, n)
+	var wg sync.WaitGroup
+	for first := range 10 {
+		wg.Go(func() {
+			for i := first; i < n; i += 10 {
+				answers[i] = l.Client().SignUp(users[i])
+			}
+		})
+	}
+	wg.Wait()
+	for _, a := range answers {
+		a.MustBeDone()
+	}
+	return users
+}
+
+// Any returns one of the users at random.
+func (u Users) Any() *User { return u[mathrand.IntN(len(u))] }
+
 // SignedIn returns a new user, and the client they are signed in at.
 func (l *Lab) SignedIn() (*Client, *User) {
 	l.Helper()
@@ -89,6 +120,29 @@ func (u *User) created(id string) {
 	if u.ID == "" {
 		u.ID = id
 	}
+}
+
+// signedIn records that u signed in, and so exists. A sign-in can be answered
+// after the user's deletion, when it was sent before.
+func (u *User) signedIn(id string) {
+	if deleted, _ := u.sessionsEnded(); !deleted {
+		u.created(id)
+	}
+}
+
+// sessionsEnded returns whether the user was deleted, and when the last
+// operation that ended all their sessions was answered.
+func (u *User) sessionsEnded() (deleted bool, last time.Time) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.state == absent && u.ID != "", u.sessionsEnd
+}
+
+// endedSessions records that such an operation has been answered now.
+func (u *User) endedSessions() {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.sessionsEnd = time.Now()
 }
 
 func (u *User) mayExist() {

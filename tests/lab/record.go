@@ -22,6 +22,7 @@ type session struct {
 	pending bool   // it waits for a second factor
 	ended   string // what ended it, or empty while it works
 	unsure  bool   // whether an operation without a clear answer may have ended it
+	known   string // the open entry that lets it work after it ended, or empty
 }
 
 // usedLink is a link of a message that did what it is for.

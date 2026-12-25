@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
@@ -18,11 +20,19 @@ type combination struct {
 	database testutils.Database
 	router   router
 	kv       string
+	replicas int
+
+	sessions    time.Duration // how long a session lasts, or 0 for Behemoth's default
+	connections int           // the most connections of a replica to a SQL database, or 0 for the lab's default
 }
 
 // name is the name of the subtest that runs on c.
 func (c combination) name() string {
-	return c.database.Name + "," + c.router.name + "," + c.kv
+	name := c.database.Name + "," + c.router.name + "," + c.kv
+	if c.replicas > 1 {
+		name += fmt.Sprintf(",replicas=%d", c.replicas)
+	}
+	return name
 }
 
 // The values of -kv.
@@ -41,7 +51,13 @@ type choice struct {
 }
 
 // options are the flags of the lab.
-type options struct{ database, router, kv choice }
+type options struct {
+	database, router, kv choice
+	replicas             *string
+}
+
+// variableReplicas is the variable of the flag -replicas.
+const variableReplicas = "BEHEMOTH_LAB_REPLICAS"
 
 func newOptions() *options {
 	o := &options{
@@ -70,6 +86,11 @@ func (o *options) register(flags *flag.FlagSet) {
 		c.given = flags.String(c.flag, value, fmt.Sprintf("%s: %s, several with commas between them, or all (variable %s)",
 			c.usage, strings.Join(c.values, ", "), c.variable))
 	}
+	replicas := "1"
+	if set := os.Getenv(variableReplicas); set != "" {
+		replicas = set
+	}
+	o.replicas = flags.String("replicas", replicas, fmt.Sprintf("how many replicas run, at least 1 (variable %s)", variableReplicas))
 }
 
 // chosen returns the values that were given, in the order of c.values. It
@@ -101,13 +122,17 @@ func (o *options) combinations() ([]combination, error) {
 	if err != nil {
 		return nil, err
 	}
+	replicas, err := strconv.Atoi(*o.replicas)
+	if err != nil || replicas < 1 {
+		return nil, fmt.Errorf("-replicas is %q: it takes a number from 1", *o.replicas)
+	}
 	var found []combination
 	for _, name := range databases {
 		database, _ := databaseNamed(name)
 		for _, name := range chosenRouters {
 			router, _ := routerNamed(name)
 			for _, kv := range kvs {
-				found = append(found, combination{database: database, router: router, kv: kv})
+				found = append(found, combination{database: database, router: router, kv: kv, replicas: replicas})
 			}
 		}
 	}

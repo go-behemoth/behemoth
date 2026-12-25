@@ -39,13 +39,14 @@ type Client struct {
 	// the replicas take turns.
 	only *Replica
 	user *User // who signed in here last
+	load *Load // counts the client's answers, or is nil
 }
 
 // Client returns a new client, with nobody signed in.
 func (l *Lab) Client() *Client {
 	n := l.clients.Add(1)
 	jar, _ := cookiejar.New(nil) // never fails
-	c := &Client{lab: l, address: fmt.Sprintf("10.%d.%d.%d", n>>16&0xff, n>>8&0xff, n&0xff), jar: jar}
+	c := &Client{lab: l, only: l.only, address: fmt.Sprintf("10.%d.%d.%d", n>>16&0xff, n>>8&0xff, n&0xff), jar: jar}
 	c.http = &http.Client{Jar: jar, Timeout: answerLimit, Transport: toReplica{c}}
 	return c
 }
@@ -55,14 +56,19 @@ func (l *Lab) Client() *Client {
 type toReplica struct{ *Client }
 
 func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
-	replica := t.only
-	if replica == nil {
-		replica = t.lab.replicas[int(t.lab.turn.Add(1))%len(t.lab.replicas)]
-	}
+	replica := t.lab.next(t.only)
 	if replica.public == nil {
 		return nil, errors.New("lab: the replica does not run")
 	}
 	return replica.public.RoundTrip(req)
+}
+
+// On makes replica n take the client's requests from now on, and returns the
+// client. The first replica is 1.
+func (c *Client) On(n int) *Client {
+	c.lab.Helper()
+	c.only = c.lab.replica(n)
+	return c
 }
 
 // Copy returns a client that holds the same session token, and keeps it as
@@ -70,9 +76,18 @@ func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
 // Behemoth removes it.
 func (c *Client) Copy() *Client {
 	other := c.lab.Client()
+	other.only = c.only
 	other.user, other.kept = c.user, c.token()
 	other.hold(other.kept)
 	return other
+}
+
+// SessionEnds returns the date of the cookie with the client's session. The
+// session ends within the second that follows.
+func (c *Client) SessionEnds() time.Time {
+	c.lab.record.mu.Lock()
+	defer c.lab.record.mu.Unlock()
+	return c.lab.record.until[c.token()]
 }
 
 // Service returns a client that is another service of the application's, with a
@@ -174,6 +189,9 @@ func (c *Client) send(method, path string, body fields) *Answer {
 	a := &Answer{client: c, request: method + " " + path}
 	start := time.Now()
 	defer func() {
+		if c.load != nil {
+			c.load.count(a, time.Since(start))
+		}
 		if a.Unknown() && !c.lab.excused(start, time.Now()) {
 			c.lab.Errorf("nothing was wrong, and a request had no clear answer: %s", a)
 		}

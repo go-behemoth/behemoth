@@ -18,8 +18,9 @@ import (
 // once. The clock starts on 1 January 2000, and stands still while anything
 // runs. See package testing/synctest.
 //
-// The clock covers one process, so the replica runs in the test's, and requests
-// reach it without a network. These things differ from Run:
+// The clock covers one process, so one replica runs in the test's, whatever
+// -replicas says, and requests reach it without a network. These things differ
+// from Run:
 //
 //   - MongoDB is skipped: its driver always waits on the network, and the clock
 //     then never moves. So is Redis, which has a clock of its own.
@@ -36,6 +37,7 @@ func Bubble(t *testing.T, scenario func(l *Lab)) {
 			if components.database.Name == "mongo" || components.kv != kvNone {
 				t.Skip("lab: the fake clock works with neither MongoDB nor Redis")
 			}
+			components.replicas = 1
 			dsn := startDatabase(t, components.database) // a container needs the real time
 			synctest.Test(t, func(t *testing.T) {
 				l := &Lab{TB: t, t: t, running: newRunning()}

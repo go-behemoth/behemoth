@@ -3,6 +3,8 @@ package lab
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 	"time"
 
 	"github.com/go-behemoth/behemoth/engine"
@@ -61,6 +63,16 @@ type Database struct{ l *Lab }
 
 // Database returns the database, to make it fail.
 func (l *Lab) Database() Database { return Database{l} }
+
+// Product returns which database it is, whatever the adapter: sqlite, postgres,
+// mysql, sqlserver, or mongo. It is for a KnownIssue that only one of them has.
+func (d Database) Product() string {
+	_, product, found := strings.Cut(d.l.name, "/")
+	if !found {
+		return d.l.name
+	}
+	return product
+}
 
 // Delay makes every reply of the database wait for d.
 func (d Database) Delay(delay time.Duration) {
@@ -255,21 +267,33 @@ func (l *Lab) Restore() {
 	}
 	start := time.Now()
 	for _, replica := range l.replicas {
-		for {
-			err := l.works(replica)
-			if err == nil {
-				break
-			}
-			if time.Since(start) > l.recoveryLimit {
-				l.Fatalf("%s does not work %s after the last fault: %v", replica.name, time.Since(start).Round(time.Millisecond), err)
-			}
-			time.Sleep(20 * time.Millisecond)
+		err := succeeds(start, l.recoveryLimit, func() error { return l.works(replica) })
+		if err != nil {
+			l.Fatalf("%s does not work %s after the last fault: %v", replica.name, l.recoveryLimit, err)
 		}
 	}
 	l.Logf("the system works again after %s", time.Since(start).Round(time.Millisecond))
 	l.faultMu.Lock()
 	defer l.faultMu.Unlock()
 	l.windows[len(l.windows)-1].to = time.Now()
+}
+
+// succeeds repeats try until it returns nil. It returns an error once limit has
+// passed since start, even if a slow try returned nil after that.
+func succeeds(start time.Time, limit time.Duration, try func() error) error {
+	for {
+		err := try()
+		took := time.Since(start).Round(time.Millisecond)
+		switch {
+		case took > limit && err == nil:
+			return fmt.Errorf("it took %s", took)
+		case took > limit:
+			return err
+		case err == nil:
+			return nil
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }
 
 // works returns an error unless the replica is ready and signs a new user up.

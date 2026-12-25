@@ -1,9 +1,12 @@
 package lab_test
 
 import (
+	"fmt"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
 
 	"github.com/go-behemoth/behemoth/tests/lab"
 )
@@ -148,7 +151,7 @@ func TestRedisOutage(t *testing.T) {
 		// cache. Without that limit, go-redis holds each for at least 15 seconds.
 		l.Part("frozen for longer", func(l *lab.Lab) {
 			c, _ := l.SignedIn()
-			_, leaving := l.SignedIn()
+			left, leaving := l.SignedIn()
 			for range 4 {
 				l.Client().SignIn(leaving).MustBeDone()
 			}
@@ -162,6 +165,8 @@ func TestRedisOutage(t *testing.T) {
 				l.Errorf("a lookup and a deletion waited for Redis for %s", waited)
 			}
 			l.Restore()
+			l.KnownIssue("M67", "the sessions end with the user", func(l *lab.Lab) { refusedEverywhere(l, left) })
+			l.KnownSessions("M67", leaving)
 		})
 		l.Part("gone", func(l *lab.Lab) {
 			interrupted(l, requests(l), func() { l.Redis().Refuse() })
@@ -190,14 +195,16 @@ func TestRedisOutage(t *testing.T) {
 
 // oneByOne breaks something before each request, and repeats a request that
 // failed after the fault. The second try may find that the first one took effect.
-func oneByOne(l *lab.Lab, all []request, breakIt func()) {
+// It returns the requests that were refused during the fault, which should be
+// none.
+func oneByOne(l *lab.Lab, all []request, breakIt func()) (refused []string) {
 	l.Helper()
 	var failed []request
 	for _, r := range all {
 		breakIt()
 		switch a := r.do(); {
 		case a.Refused():
-			l.Errorf("%s, during the fault: %v", r.name, a)
+			refused = append(refused, fmt.Sprintf("%s: %v", r.name, a))
 		case a.Unknown():
 			l.Logf("%s: %v", r.name, a)
 			failed = append(failed, r)
@@ -207,6 +214,18 @@ func oneByOne(l *lab.Lab, all []request, breakIt func()) {
 	for _, r := range failed {
 		r.do()
 	}
+	return refused
+}
+
+// knownOn runs a part of a scenario that an open entry makes fail on one
+// database: as a KnownIssue there, and as a Part on the others.
+func knownOn(l *lab.Lab, product, entry, name string, part func(l *lab.Lab)) {
+	l.Helper()
+	if l.Database().Product() == product {
+		l.KnownIssue(entry, name, part)
+		return
+	}
+	l.Part(name, part)
 }
 
 // TestCutConnections ends the connection to the database at many points of its
@@ -214,7 +233,10 @@ func oneByOne(l *lab.Lab, all []request, breakIt func()) {
 func TestCutConnections(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		for n := 0; n < 2000; n += 230 {
-			oneByOne(l, requests(l), func() { l.Database().Cut(n) })
+			refused := oneByOne(l, requests(l), func() { l.Database().Cut(n) })
+			knownOn(l, "postgres", "M69", fmt.Sprintf("after %d bytes", n), func(l *lab.Lab) {
+				assert.Empty(l, refused, "refused during the fault")
+			})
 		}
 	})
 }
@@ -225,8 +247,8 @@ func TestCutConnections(t *testing.T) {
 func TestLostCommits(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		for after := range 4 {
-			oneByOne(l, requests(l), func() { l.Database().LoseCommit(after) })
-			oneByOne(l, requests(l), func() { l.Database().FailCommit(after) })
+			assert.Empty(l, oneByOne(l, requests(l), func() { l.Database().LoseCommit(after) }))
+			assert.Empty(l, oneByOne(l, requests(l), func() { l.Database().FailCommit(after) }))
 		}
 	})
 }

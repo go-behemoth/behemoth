@@ -65,6 +65,7 @@ type OpenedDatabase struct {
 
 	createTables func(ctx context.Context, tables []schema.Table) error
 	close        func() error
+	limit        func(n int) // nil for MongoDB
 }
 
 // Databases returns every combination of adapter and database that Behemoth
@@ -213,6 +214,14 @@ func (o *OpenedDatabase) CreateTables(ctx context.Context, tables []schema.Table
 	return o.createTables(ctx, tables)
 }
 
+// LimitConnections limits how many connections the adapter opens at once. It
+// does nothing for MongoDB, whose driver opens 100 at most.
+func (o *OpenedDatabase) LimitConnections(n int) {
+	if o.limit != nil {
+		o.limit(n)
+	}
+}
+
 // Close closes the adapter's connections.
 func (o *OpenedDatabase) Close() error { return o.close() }
 
@@ -255,6 +264,7 @@ func (s sqlDatabase) with(adapter string, build func(*sql.DB, behemoth.SchemaRes
 					return CreateTables(ctx, s.schemaDriver(db, resolver), tables)
 				},
 				close: db.Close,
+				limit: db.SetMaxOpenConns,
 			}, nil
 		},
 	}
