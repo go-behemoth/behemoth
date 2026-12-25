@@ -10,6 +10,10 @@ import (
 	"github.com/go-behemoth/behemoth/models"
 )
 
+// deleteAccountAttempts is how many times DeleteAccountIf runs a transaction
+// that keeps losing deadlocks.
+const deleteAccountAttempts = 4
+
 // CreateAccount inserts a, assigning its ID and timestamps and sealing its
 // OAuth tokens (models.AccountSecretColumns): data hooks and the database
 // only ever see the sealed form, a keeps the plaintext. A second account
@@ -175,6 +179,47 @@ func credentialHashesWith(op, hashPart string) (clause.Expression, error) {
 
 func (s *Store) DeleteAccount(ctx context.Context, id string) error {
 	return s.db.DeleteOne(ctx, &models.Account{}, eq(models.AccountID, id))
+}
+
+// DeleteAccountIf deletes the account with id of the user userID if check
+// accepts the accounts the user has left, oldest first. An error from check
+// rolls the delete back and is returned as it is. A user without such an
+// account gets a NotFound error. Like DeleteAccount, it fires no data hooks.
+//
+// Of two calls for one user at the same moment, the second waits for the first,
+// and its check sees what the first left. To lock the accounts, the call writes
+// updated_at on all of them, so the remaining ones get a new value. It selects
+// them by user_id, as DeleteUser does. Other ways to select them, or a lock on
+// the user's row, deadlock with DeleteUser on MySQL.
+//
+// The call runs in a transaction, which starts again when it loses a deadlock or
+// MongoDB retries it. check then runs again, too. On a Store that is already
+// bound to a transaction, the call runs once. If that transaction read something
+// before, check can see an account on MySQL that another call has deleted.
+func (s *Store) DeleteAccountIf(ctx context.Context, userID, id string, check func(remaining []*models.Account) error) error {
+	remove := func(ctx context.Context, tx *Store) error {
+		if err := tx.db.UpdateMany(ctx, &models.Account{}, eq(models.AccountUserID, userID),
+			behemoth.M{models.AccountUpdatedAt: tx.now()}); err != nil {
+			return err
+		}
+		if err := tx.db.DeleteOne(ctx, &models.Account{}, clause.Expression{Logic: clause.OpAnd, Conditions: []clause.Condition{
+			{Field: models.AccountID, Operator: clause.OpEqual, Value: id},
+			{Field: models.AccountUserID, Operator: clause.OpEqual, Value: userID},
+		}}); err != nil {
+			return err
+		}
+		remaining, err := tx.ListAccountsForUser(ctx, userID)
+		if err != nil {
+			return err
+		}
+		return check(remaining)
+	}
+	for attempt := 1; ; attempt++ {
+		err := s.Transaction(ctx, remove)
+		if !s.lostDeadlock(err) || attempt == deleteAccountAttempts {
+			return err
+		}
+	}
 }
 
 func (s *Store) findAccount(ctx context.Context, where clause.Expression) (*models.Account, error) {

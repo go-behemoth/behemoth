@@ -276,7 +276,7 @@ A scenario can add checks of its own.
 
 ### Known issues
 
-Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that fails then runs with `l.KnownIssue("M33", name, part)`. It still runs, and the lab reports its failure as a skip with the entry's number. Whoever fixes the entry changes the call to `l.Part`.
+Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that fails then runs with `l.KnownIssue("M34", name, part)`. It still runs, and the lab reports its failure as a skip with the entry's number. Whoever fixes the entry changes the call to `l.Part`.
 
 ## Gateways
 
@@ -477,6 +477,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 These entries in `docs/ongoing.md` affect the plan:
 
 - H5, L57, M33, M34, M35, M45, and M54 each have a scenario in [The first scenarios](#the-first-scenarios).
+- M33 is fixed (2026-12-25). Its scenario, `TestUnlinksAtOnce`, runs as a normal part.
 - M67 came up in `TestRedisOutage`, and M69 in `TestCutConnections`. They run there as known issues.
 - M31, "MongoDB 8 and SQL Server 2025 run nowhere": the nightly run has the same limit.
 - L103, "CI turns Ryuk off until testcontainers handles one that is being removed": the nightly workflow needs the same variable.

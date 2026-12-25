@@ -43,24 +43,27 @@ func refusedEverywhere(l *lab.Lab, c *lab.Client) {
 // The user has no password, so one of the accounts has to stay.
 func TestUnlinksAtOnce(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
-		l.KnownIssue("M33", "the user keeps an account", func(l *lab.Lab) {
-			for range 5 {
-				u, c := l.NewUser(), l.Client().On(1)
-				u.Password = ""
-				c.SignInAt(u, lab.Acme, lab.Identity{Subject: "acme-" + u.Email, Email: u.Email}).MustBeDone()
-				c.LinkAt(lab.Globex, lab.Identity{Subject: "globex-" + u.Email, Email: u.Email}).MustBeDone()
-				other := c.Copy().On(2)
-				// On SQL Server, one of the two can lose a deadlock and get a
-				// 500 (M13). The lab accepts that while the database is slow.
-				l.Database().Delay(5 * time.Millisecond)
-				atOnce(
-					func() { l.Logf("one: %v", c.UnlinkOAuth(lab.Acme)) },
-					func() { l.Logf("the other: %v", other.UnlinkOAuth(lab.Globex)) },
-				)
-				l.Restore()
-				require.NotEmpty(l, c.OAuthAccounts(), "the user can't sign in any more")
+		for range 5 {
+			u, c := l.NewUser(), l.Client().On(1)
+			u.Password = ""
+			c.SignInAt(u, lab.Acme, lab.Identity{Subject: "acme-" + u.Email, Email: u.Email}).MustBeDone()
+			c.LinkAt(lab.Globex, lab.Identity{Subject: "globex-" + u.Email, Email: u.Email}).MustBeDone()
+			other := c.Copy().On(2)
+			var one, two *lab.Answer
+			l.Database().Delay(5 * time.Millisecond) // so that the two overlap
+			atOnce(
+				func() { one = c.UnlinkOAuth(lab.Acme) },
+				func() { two = other.UnlinkOAuth(lab.Globex) },
+			)
+			l.Restore()
+			left := lab.Globex
+			if two.Done() {
+				one, two, left = two, one, lab.Acme
 			}
-		})
+			one.MustBeDone()
+			two.MustBeRefused("last_sign_in_method")
+			require.Equal(l, left, c.OAuthAccounts())
+		}
 	}, lab.NeedsReplicas(2))
 }
 

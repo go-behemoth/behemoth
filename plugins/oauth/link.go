@@ -12,7 +12,6 @@ import (
 	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/identity"
 	"github.com/go-behemoth/behemoth/models"
-	"github.com/go-behemoth/behemoth/store"
 )
 
 // keyBy is the key of the auth.oauth.beforeLink payload that says how the
@@ -388,34 +387,16 @@ func (p *Plugin) unlinkBody(hctx *core.HookContext, in unlinkInput) (*UnlinkResu
 		return nil, notLinked()
 	}
 
-	// The delete comes first and the check after it, in one transaction. On
-	// SQLite the transaction holds the write lock from the delete on, so a
-	// second unlink of the same user waits for the first, and then counts
-	// without the account the first removed.
-	//
-	// Deferred: the other databases don't make two deletes of different
-	// rows wait on each other. Two unlinks of one user at the same moment
-	// can each count the other's account as the one that remains, and
-	// both pass. Closing that needs a write both transactions conflict on,
-	// such as one to the user's row.
-	last := false
-	err = ac.Store.Transaction(hctx.Ctx, func(ctx context.Context, tx *store.Store) error {
-		last = false // a database that retries the transaction runs this again
-		if err := tx.DeleteAccount(ctx, account.ID); err != nil {
-			return err
-		}
-		remaining, err := tx.ListAccountsForUser(ctx, in.userID)
-		if err != nil {
-			return err
-		}
+	// The store lets one unlink of a user run at a time, so two at the same
+	// moment can't each count the other's account as the one that remains.
+	err = ac.Store.DeleteAccountIf(hctx.Ctx, in.userID, account.ID, func(remaining []*models.Account) error {
 		if !p.canSignInWith(remaining) {
-			last = true
 			return errLastWay
 		}
 		return nil
 	})
 	switch {
-	case last:
+	case errors.Is(err, errLastWay):
 		return nil, refuse(ErrorCodeLastSignInMethod, conflict(op, ErrorCodeLastSignInMethod, "this account is the last way to sign in"))
 	case errs.IsNotFound(err):
 		// A concurrent unlink removed it first.

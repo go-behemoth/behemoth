@@ -583,7 +583,6 @@ The plugin has these limits:
 - Three kinds are built in. Another provider is a `KindOIDC` one when it follows OpenID Connect, or a `Provider` you write. A Microsoft endpoint for several tenants names a placeholder as its issuer and does not work as `KindOIDC`. Use the endpoint of one tenant.
 - One account per provider: a user can't link two accounts at the same provider.
 - Unlink counts accounts only: it keeps a password, or an account at another configured provider. A magic link or a code sent to a phone number signs a user in without either, so a user who signs in that way still can't unlink their last provider account.
-- Two unlinks at once: on databases other than SQLite, two unlinks of one user at the same moment can each remove one of the user's last two accounts.
 - One refresh per process: calls for one account share a refresh within a process, not across replicas. Two replicas can refresh one account's token at the same moment. A provider that rotates refresh tokens then refuses one of the two, and the caller gets the token the other stored, unless the provider also revokes the tokens of a refresh token used twice.
 - Renewing the tokens takes a sign-in. A user whose tokens can't be used any more signs in with the provider again, which also starts a new session. A link of a provider the user has an account at is refused.
 - Deleting a user revokes nothing. Its accounts go, with their tokens, and the grant stays at the provider.

@@ -177,7 +177,12 @@ Each store operation behaves as follows:
 - **`FindAccountByID`, `FindAccount`, `ListAccountsForUser`** open the tokens on a copy of the stored model and return the copy. The copy matters: the stored model may already have been handed to an after-hook, which must keep seeing the sealed form.
 - **`UpdateAccount`** takes token columns in plaintext in the changes map. It seals them before the before-update hook runs. A value of `""` or `nil` clears the column to `NULL`. A non-string value is a validation error. The caller's map is not modified.
 - **`DeleteAccount`** deletes by id.
+- **`DeleteAccountIf`** deletes one account of a user if a function accepts the accounts that are left. The OAuth plugin's unlink uses it to keep the user's last way to sign in. In one transaction, it writes `updated_at` on every account of the user, deletes the account, lists the others, and calls the function. An error from the function rolls everything back.
 - **`CountCredentialAccountsWithHash` and `DeleteCredentialAccountsWithHash`** select the credential accounts whose password hash contains a piece of text, with `OpContains`, which matches it literally. The email and password plugin counts and drops the hashes of a key version with them. An empty piece is a validation error, since it would match every hash. The delete fires no data hook, as `DeleteAccount` doesn't.
+
+`[Decision]` `DeleteAccountIf` locks the user's accounts, with the write to `updated_at`. Without a lock, two calls for one user can each count the account that the other one is deleting, because on PostgreSQL, MySQL, and MongoDB, two deletes of different rows don't wait on each other. A lock on the user's row can deadlock with `DeleteUser`, which deletes the accounts before it writes that row. A test ran each lock 60 times during a deletion of the user (2026-12-25). With the user's row, 55 runs deadlocked on PostgreSQL and 30 on MySQL. With the accounts, none did. The write selects the accounts by `user_id`, as `DeleteUser` does, because on MySQL a selection by primary key also deadlocked with the deletion.
+
+On SQL Server, two calls can still deadlock. The database then undoes the transaction of one, which can take it a few seconds, and `DeleteAccountIf` runs that transaction again.
 
 ### Reseal
 

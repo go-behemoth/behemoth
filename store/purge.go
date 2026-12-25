@@ -81,10 +81,11 @@ func (s *Store) purge(ctx context.Context, m behemoth.Model, where clause.Expres
 	}
 }
 
-// lostDeadlock reports whether err is a deadlock after which the statement
-// can run again. A purge can deadlock with another purge, and with a request
-// that writes a row the purge is deleting, such as an expired counter. The
-// database undoes the statement that lost. Inside a transaction it is false:
+// lostDeadlock reports whether err is a deadlock after which the statement, or
+// the transaction s opened for it, can run again. A purge can deadlock with
+// another purge, and with a request that writes a row the purge is deleting,
+// such as an expired counter. The database undoes what lost. When s is bound to
+// a transaction it is false:
 // the deadlock ended the transaction, and a statement that succeeded after it
 // would hide that the transaction's other writes are gone.
 func (s *Store) lostDeadlock(err error) bool { return !s.inTx && errs.IsDeadlock(err) }
