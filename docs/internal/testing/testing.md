@@ -146,15 +146,15 @@ To cover a new flow, add it to `faultFlows`: a function that prepares the applic
 
 ## Scenario tests
 
-A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and a replica: a process with Behemoth and every plugin, behind the chosen router. It also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
+A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and one or more replicas. A replica is a process with Behemoth and every plugin, behind the chosen router. It also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
 
 ### Run a scenario
 
 ```sh
 cd tests
 go test -short ./lab                                               # SQLite and net/http: needs no Docker
-go test ./lab                                                      # also starts a Redis for the test that needs one
-go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis
+go test ./lab                                                      # also starts a Redis for the tests that need one
+go test ./lab -run Flows -db bun/sqlserver -router gin -kv redis -replicas 2
 go test ./lab -run Flows -db all -timeout 30m                      # one database after the other
 ```
 
@@ -163,8 +163,9 @@ go test ./lab -run Flows -db all -timeout 30m                      # one databas
 | `-db` | `BEHEMOTH_LAB_DB` | the names of `testutils.Databases` | `sql/sqlite` |
 | `-router` | `BEHEMOTH_LAB_ROUTER` | `nethttp`, `chi`, `gin`, `echo`, `fiber` | `nethttp` |
 | `-kv` | `BEHEMOTH_LAB_KV` | `none`, `redis` | `none` |
+| `-replicas` | `BEHEMOTH_LAB_REPLICAS` | a number | `1` |
 
-A flag takes one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
+The first three flags take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
 
 ### Write a scenario
 
@@ -218,7 +219,51 @@ func TestSignOutDuringAnOutage(t *testing.T) {
 
 A request that fails during a fault may still have taken effect, and the lab accepts either result. After a failed sign-up, the user may exist or not. After a failed password change, the old or the new password may work, but not both.
 
-A part that fails because of an entry in `docs/ongoing.md` runs with `l.KnownIssue("M45", name, part)`. Its failure becomes a skip that names the entry. When you fix the entry, change the call to `l.Part(name, part)`.
+A part that fails because of an entry in `docs/ongoing.md` runs with `l.KnownIssue("M45", name, part)`. Its failure becomes a skip that names the entry. When you fix the entry, change the call to `l.Part(name, part)`. If the entry also lets a user's sessions work after they ended, `l.KnownSessions(entry, u)` leaves them out of the checks at the end. For an entry that only one database has, `knownOn` in `faults_test.go` runs a normal part on the others.
+
+### Use several replicas
+
+```go
+func TestSignOutOnAnotherReplica(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		c, _ := l.SignedIn()
+		thief := c.Copy()
+		c.On(1).SignOut().MustBeDone()
+		thief.On(2).Session().MustBeRefused("session_revoked")
+	}, lab.NeedsReplicas(2), lab.NeedsRedis)
+}
+```
+
+The replicas share the database and Redis, and take turns with the requests. To choose the replica, where the first one is 1, use these:
+
+- `c.On(n)` sends the client's requests to replica n.
+- `l.On(n)` returns a lab whose new clients and operations use replica n, as in `l.On(2).DeleteUser(u)`.
+
+The last arguments of `lab.Run` are what the scenario needs. They win over the flags:
+
+- `lab.NeedsReplicas(n)`: at least n replicas.
+- `lab.NeedsRedis`: a Redis.
+- `lab.SessionsLast(d)`: sessions that end `d` after their sign-in. Use 10 seconds or more, so that a slow sign-in doesn't use up the session.
+- `lab.MaxConnections(n)`: at most n connections from each replica to a SQL database, where the default is 20.
+
+`replicas_test.go` has the scenarios of this kind. To make two requests meet, start them at the same time and slow the database down with `l.Database().Delay`.
+
+### Put the system under load
+
+```go
+users := l.SignUpMany(20)
+load := l.Load(50, 6*time.Second, func(c *lab.Client) { c.SignIn(users.Any()) })
+time.Sleep(2 * time.Second)
+l.Database().Delay(40 * time.Millisecond)
+time.Sleep(2 * time.Second)
+l.Restore()
+load.Wait()
+```
+
+- `l.Load` starts the function 50 times a second for 6 seconds, each time with a new client. It returns at once, so the scenario can break something meanwhile.
+- A visit starts on time whether or not the earlier ones have ended.
+- `load.Wait` waits for the last visit. It logs how many answers of each kind arrived, and the slowest ones. A slow answer doesn't fail the test.
+- `load.Answers(200)` returns how many answers had a status.
 
 ### Let days pass
 
@@ -236,13 +281,14 @@ func TestStaySignedIn(t *testing.T) {
 }
 ```
 
-The clock covers one process, so Behemoth runs in the test's process and gets its requests without a network. The rest differs from `lab.Run` in these ways:
+The clock covers one process, so one replica runs in the test's process, whatever `-replicas` says. It gets its requests without a network. The rest differs from `lab.Run` in these ways:
 
 - It skips MongoDB, whose driver always waits on the network. The fake clock then never moves.
 - It skips Redis, which has a clock of its own.
 - The webhooks plugin sends no events. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
 - There is no `l.Part`. Go doesn't allow subtests on the fake clock.
 - The storages can't fail.
+- There is no `l.Load`.
 
 `time_test.go` has the scenarios of this kind. `TestLifetimes` uses everything that expires a second before its end and a second after. When you add something that expires, add a case for it there.
 
@@ -253,13 +299,13 @@ A browser drops an expired cookie by itself. `c.Copy()` returns a client that ke
 The lab compares the system with what the clients were told:
 
 - A user with a second factor never got a full session from one factor.
-- A session that ended or expired is refused, and every other one still works.
+- A session that ended or expired is refused on every replica and gives no JWT. Every other one still works.
 - A link that was used doesn't work again.
 - Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
 - No request ended without a clear answer, and no replica logged an error, except while something was broken.
 - The receiver of webhooks got an event for each user who was created or deleted. After a fault, this can take a minute longer, because a sender's claim on an event lasts that long.
 - The fake services refused no request. They check signatures, client secrets, and PKCE verifiers.
-- The replica stopped with exit code 0, and wrote no panic and no race report.
+- Each replica stopped with exit code 0, and wrote no panic and no race report.
 - No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got.
 
 `checks_internal_test.go` breaks each rule in turn, and expects the check to notice.
@@ -294,6 +340,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: several replicas, faults, gateways, containers, and a clock that lets weeks pass.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: containers, gateways, faults of the outside services, key management, and replicas that are killed or restarted.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector.** CI does not run with `-race` yet. `GOFLAGS=-race` passes it to `coverage.sh test`.

@@ -1,9 +1,12 @@
 package lab
 
 import (
+	"errors"
 	"fmt"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,10 +24,13 @@ import (
 // test.
 type complaints struct {
 	testing.TB
+	mu    sync.Mutex
 	found []string
 }
 
 func (c *complaints) Errorf(format string, args ...any) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	c.found = append(c.found, fmt.Sprintf(format, args...))
 }
 
@@ -89,6 +95,9 @@ func TestChecksFindNothingInASystemThatWorks(t *testing.T) {
 		c.FollowMagicLink(u, c.Mail(u, MailMagicLink)).MustBeDone()
 		c.SignOut().MustBeDone()
 		require.NoError(l, l.DeleteUser(l.SignUp()))
+		known, u := l.SignedIn()
+		l.record.end(known.token(), "a sign-out")
+		l.KnownSessions("M1", u)
 	}))
 }
 
@@ -106,6 +115,17 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			c, _ := l.SignedIn()
 			l.record.lasts(c.token(), time.Now().Add(-time.Minute))
 		}, "works on replica 1 after its expiry"},
+		{"a JWT for a session that ended", func(l *Lab) {
+			c, _ := l.SignedIn()
+			l.record.end(c.token(), "a sign-out")
+		}, "replica 1 gives a JWT for a session"},
+		{"a session of another user than the known one", func(l *Lab) {
+			known, u := l.SignedIn()
+			other, _ := l.SignedIn()
+			l.record.end(known.token(), "a sign-out")
+			l.record.end(other.token(), "a sign-out")
+			l.KnownSessions("M1", u)
+		}, "works on replica 1 after a sign-out"},
 		{"a session that ended by itself", func(l *Lab) {
 			c, _ := l.SignedIn()
 			c.post("/sign-out", nil).MustBeDone() // the record doesn't know
@@ -262,6 +282,24 @@ func TestRestoreFindsASystemThatStaysBroken(t *testing.T) {
 	assert.Contains(t, ends(t, l, l.Restore), "replica 1 does not work")
 }
 
+// A system that works again, but too late, also fails the test.
+func TestSucceeds(t *testing.T) {
+	limit, broken := 50*time.Millisecond, errors.New("broken")
+	tries := 0
+	assert.NoError(t, succeeds(time.Now(), time.Minute, func() error {
+		if tries++; tries < 3 {
+			return broken
+		}
+		return nil
+	}))
+	assert.Equal(t, 3, tries)
+	assert.Equal(t, broken, succeeds(time.Now(), limit, func() error { return broken }))
+	assert.ErrorContains(t, succeeds(time.Now(), limit, func() error {
+		time.Sleep(2 * limit)
+		return nil
+	}), "it took")
+}
+
 // A method that a run doesn't support says so.
 func TestMisuse(t *testing.T) {
 	run, bubble := &Lab{t: t, running: newRunning()}, &Lab{t: t, running: newRunning()}
@@ -272,7 +310,9 @@ func TestMisuse(t *testing.T) {
 	}{
 		"Pass needs a Bubble":    {run, func() { run.Pass(time.Hour) }},
 		"pass NeedsRedis to Run": {run, func() { run.Redis().Hang() }},
+		"pass NeedsReplicas(2)":  {run, func() { run.On(2) }},
 		"a Bubble has no Part":   {bubble, func() { bubble.Part("one", nil) }},
+		"a Bubble has no Load":   {bubble, func() { bubble.Load(1, time.Second, nil) }},
 		"a Bubble has no faults": {bubble, func() { bubble.Database().Refuse() }},
 		"a Bubble has no events": {bubble, func() { bubble.Event(hooks.HookUserCreated, &User{}) }},
 	} {
@@ -321,4 +361,123 @@ func TestStopFindsAReplicaThatDied(t *testing.T) {
 func TestStartReplicaReportsAFailure(t *testing.T) {
 	_, err := startReplica(t, "replica 1", systemConfig{Database: "sql/sqlite", Router: "none"})
 	assert.ErrorContains(t, err, `no router "none"`)
+}
+
+// The replicas take turns, and On chooses one of them.
+func TestReplicas(t *testing.T) {
+	l := &Lab{TB: t, t: t, running: newRunning()}
+	components := chosen[0]
+	components.replicas = 2
+	l.start(components)
+	c, u := l.SignedIn()
+	c.MustBe(u)
+	l.replicas[0].kill()
+	l.TB = &complaints{TB: t} // hears about the answers that did not arrive
+	answered := func(c *Client) (n int) {
+		for range 4 {
+			if c.Session().Done() {
+				n++
+			}
+		}
+		return n
+	}
+	assert.Equal(t, 2, answered(c), "they take turns")
+	assert.Equal(t, 0, answered(c.Copy().On(1)))
+	assert.Equal(t, 4, answered(c.Copy().On(2)))
+	assert.Equal(t, 401, l.On(2).Client().Session().Status)
+	assert.Equal(t, 0, l.On(1).Client().Session().Status)
+	assert.NoError(t, l.On(2).RevokeSessions(u))
+	assert.Error(t, l.On(1).RevokeSessions(u))
+	l.TB = t
+	require.NoError(t, l.replicas[1].stop())
+}
+
+// The visits of a Load start on time, although none of the earlier ones has
+// ended. A visit that fails ends alone, and fails the test.
+func TestLoad(t *testing.T) {
+	l := &Lab{TB: t, t: t, running: newRunning()}
+	l.start(chosen[0])
+	heard := &complaints{TB: t}
+	l.TB = heard
+	var started, ended atomic.Int64
+	release := make(chan struct{})
+	load := l.Load(100, 500*time.Millisecond, func(c *Client) {
+		n := started.Add(1)
+		c.KeySet().MustBeDone()
+		<-release
+		if n == 1 {
+			c.Session().MustBeDone()
+		}
+		ended.Add(1)
+	})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo) // or a failure would leave the visits waiting
+	require.Eventually(t, func() bool { return started.Load() == 50 }, 10*time.Second, 10*time.Millisecond)
+	assert.Zero(t, ended.Load())
+	letGo()
+	load.Wait()
+	assert.EqualValues(t, 49, ended.Load())
+	assert.Equal(t, 50, load.Answers(200))
+	assert.Equal(t, 1, load.Answers(401))
+	require.Len(t, heard.found, 1)
+	assert.Contains(t, heard.found[0], "GET /api/auth/session: 401 session_missing")
+	l.TB = t
+	require.NoError(t, l.replicas[0].stop())
+}
+
+// An operation that ends a user's sessions can overlap a sign-in. The session
+// may then have ended or not, except after a deletion, which leaves none.
+func TestSessionsThatOverlapTheirEnd(t *testing.T) {
+	l := &Lab{TB: t, t: t, running: newRunning()}
+	c, u := l.Client(), l.NewUser()
+	u.created("1")
+	r := l.record
+	r.began("before", u, false)
+	r.began("kept", u, false)
+	before, start := r.tokensOf(u), time.Now()
+	c.began("during, answered first", u, false, start)
+	l.endedSessions(u, "a revocation", "kept", before, true)
+	c.began("during, answered last", u, false, start)
+	time.Sleep(time.Millisecond)
+	c.began("after", u, false, time.Now())
+	ended := func(token string) string { return r.sessions[token].ended }
+	unsure := func(token string) bool { return r.sessions[token].unsure }
+	assert.Equal(t, "a revocation", ended("before"))
+	for token, want := range map[string]bool{"kept": false, "during, answered first": true, "during, answered last": true, "after": false} {
+		assert.Empty(t, ended(token), token)
+		assert.Equal(t, want, unsure(token), token)
+	}
+
+	l.endedSessions(u, "a revocation", "", r.tokensOf(u), false)
+	assert.Empty(t, ended("after"))
+	assert.True(t, unsure("after"), "after a revocation without a clear answer")
+
+	u.deleted()
+	u.signedIn("1")
+	c.began("too late", u, false, start)
+	assert.Equal(t, absent, u.state)
+	assert.Equal(t, "the user's deletion", ended("too late"))
+}
+
+// A refresh token works once, and OnReuse says what a second use does.
+func TestReuse(t *testing.T) {
+	ada, bob := Identity{Subject: "ada"}, Identity{Subject: "bob"}
+	outside, err := newOutside()
+	require.NoError(t, err)
+	l := &Lab{TB: t, t: t, running: &running{outside: outside}}
+	p := outside.provider(Acme)
+	p.spent["used"] = ada
+	p.access["ada's"], p.refresh["ada's"], p.access["bob's"] = ada, ada, bob
+
+	assert.EqualError(t, p.refuseRefresh("never given"), "an unknown refresh token")
+	assert.NotErrorIs(t, p.refuseRefresh("used"), errReused, "it fails the scenario")
+	l.OnReuse(Acme, ReuseRefused)
+	assert.ErrorIs(t, p.refuseRefresh("used"), errReused)
+	assert.True(t, p.knows("ada's", ada))
+	l.OnReuse(Acme, ReuseRevokes)
+	assert.ErrorIs(t, p.refuseRefresh("used"), errReused)
+	assert.False(t, p.knows("ada's", ada))
+	assert.Empty(t, p.refresh)
+	assert.True(t, p.knows("bob's", bob))
+	assert.Equal(t, 3, l.Reused(Acme))
 }

@@ -3,7 +3,9 @@ package lab
 import (
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-behemoth/behemoth/crypto"
 	"github.com/go-behemoth/behemoth/keysource"
@@ -68,6 +70,7 @@ func (c *Client) SignUp(u *User) *Answer {
 func (c *Client) signIn(u *User, send func() *Answer) *Answer {
 	c.lab.Helper()
 	twoFactors := u.hasSecondFactor() // before the request: it may change during it
+	start := time.Now()
 	a := send()
 	if !a.Done() {
 		return a
@@ -76,14 +79,27 @@ func (c *Client) signIn(u *User, send func() *Answer) *Answer {
 		c.lab.Errorf("%s: a sign-in without a session token", a)
 		return a
 	}
-	u.created(a.userID())
+	u.signedIn(a.userID())
 	c.user = u
 	pending := a.Text("status") == "requires_second_factor"
-	c.lab.record.began(a.token, u, pending)
+	c.began(a.token, u, pending, start)
 	if twoFactors {
 		c.mustWaitForSecondFactor(a, pending)
 	}
 	return a
+}
+
+// began records a session that a request gave to u. start is when the request
+// was sent. When an operation that ends the user's sessions overlapped the
+// request, the session may have ended or not. After a deletion, it has ended.
+func (c *Client) began(token string, u *User, pending bool, start time.Time) {
+	c.lab.record.began(token, u, pending)
+	switch deleted, ended := u.sessionsEnded(); {
+	case deleted:
+		c.lab.record.end(token, "the user's deletion")
+	case ended.After(start):
+		c.lab.record.mayEnd(token)
+	}
 }
 
 // mustWaitForSecondFactor checks the invariant that one factor never gives a
@@ -182,18 +198,29 @@ func (c *Client) Introspect(other *Client) *Answer {
 // endsSessions sends a request that ends the user's sessions when it is done.
 // keep is the token of a session that stays, or empty.
 func (c *Client) endsSessions(u *User, operation, keep string, send func() *Answer) *Answer {
-	tokens := c.lab.record.tokensOf(u)
+	before := c.lab.record.tokensOf(u)
 	a := send()
-	for _, token := range tokens {
-		switch {
-		case token == keep:
-		case a.Done():
-			c.lab.record.end(token, operation)
-		case a.Unknown():
-			c.lab.record.mayEnd(token)
-		}
+	if !a.Refused() {
+		c.lab.endedSessions(u, operation, keep, before, a.Done())
 	}
 	return a
+}
+
+// endedSessions records an operation that ends the user's sessions, once it was
+// answered. before holds the tokens of the sessions that were there before it.
+// If it was done, they have ended. If it had no clear answer, they may have, and
+// so may a session that began during the operation.
+func (l *Lab) endedSessions(u *User, operation, keep string, before []string, done bool) {
+	u.endedSessions()
+	for _, token := range l.record.tokensOf(u) {
+		switch {
+		case token == keep:
+		case done && slices.Contains(before, token):
+			l.record.end(token, operation)
+		default:
+			l.record.mayEnd(token)
+		}
+	}
 }
 
 // useLink posts the token of a link. A link that was done must not work again.
@@ -406,12 +433,12 @@ func (c *Client) SendTwoFactorCode(method string) *Answer {
 // FinishSignIn passes the second factor. It ends the session that waited, and
 // gives the client a full one.
 func (c *Client) FinishSignIn(method, code string) *Answer {
-	waiting := c.token()
+	waiting, start := c.token(), time.Now()
 	a := c.post("/two-factor/verify", fields{"method": method, "code": code})
 	switch {
 	case a.Done():
 		c.lab.record.end(waiting, "the second factor")
-		c.lab.record.began(a.token, c.user, false)
+		c.began(a.token, c.user, false, start)
 	case a.Unknown():
 		c.lab.record.mayEnd(waiting)
 	}

@@ -2,7 +2,7 @@
 
 This document proposes `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
 
-**Status:** in progress, as of 2026-12-24. Steps 1 to 4 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
+**Status:** in progress, as of 2026-12-25. Steps 1 to 5 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
 
 The documents it builds on are:
 
@@ -27,7 +27,7 @@ The existing tests leave three gaps:
 
 - Before step 2, most plugins ran on SQLite only. `tests/store` runs the store on 13 combinations of adapter and database, but `tests/plugins` runs the plugins on SQLite. `tests/service` adds sign-ins by password and magic link on PostgreSQL and MySQL. No test noticed a two-factor or OAuth flow that misbehaves on another database than SQLite, as H5 does: on SQL Server, v0.2.0 can skip the second factor when a list read fails partway.
 - `tests/plugins/faults_test.go` fails each database call of each flow in turn, with an error in place of the call. No test covers a slow call, a call that never returns, or a read that fails after its first rows, across the flows.
-- Races between replicas are mostly read from the code. The entries for M33 and M34 in `docs/ongoing.md` say "not reproduced".
+- Before step 5, races between replicas were mostly read from the code. The entries for M33 and M34 in `docs/ongoing.md` said "not reproduced".
 
 Most of the parts exist, and before step 1 each was private to one test:
 
@@ -56,16 +56,17 @@ Most of the parts exist, and before step 1 each was private to one test:
 
 ## A scenario
 
-This is a sketch. The faults are built, and [`../testing/testing.md`](../testing/testing.md#scenario-tests) shows scenarios that run today. Step 5 settles the names for load.
+This scenario slows the database down while users keep coming. [`../testing/testing.md`](../testing/testing.md#scenario-tests) shows how to write one.
 
 ```go
 func TestSlowDatabase(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		users := l.SignUpMany(50)
-
 		load := l.Load(100, 30*time.Second, func(c *lab.Client) { c.SignIn(users.Any()) })
-		l.After(10*time.Second, func() { l.Database().Delay(2 * time.Second) })
-		l.After(20*time.Second, l.Restore)
+		time.Sleep(10 * time.Second)
+		l.Database().Delay(2 * time.Second)
+		time.Sleep(10 * time.Second)
+		l.Restore()
 		load.Wait()
 	})
 }
@@ -77,11 +78,11 @@ Three rules keep a scenario independent of its components:
 
 - It names the role of a component, such as `l.Database()`, and leaves the product to the flags.
 - It reaches Behemoth through HTTP, with `lab.Client`. An operation without a route, such as `Instance.RetireVersion` or the OAuth plugin's `AccessToken`, goes through a method of the lab (see [Where a replica runs](#where-a-replica-runs)).
-- It states what it needs, such as two replicas or a Redis. The lab adds what is missing, and skips the scenario with the reason when a flag rules it out.
+- It states what it needs, such as two replicas or a Redis. The lab adds what is missing, whatever the flags say.
 
 ### Choose the components
 
-Flags of the test choose the components. `-db`, `-kv`, and `-router` are built, and the others come with their steps:
+Flags of the test choose the components. `-db`, `-kv`, `-router`, and `-replicas` are built, and the others come with their steps:
 
 ```sh
 cd tests
@@ -100,7 +101,7 @@ go test ./lab -run SlowDatabase -db all -timeout 60m
 | `-target` | the URL of a deployment that runs already | none: the lab starts its own |
 
 - The defaults need no Docker, so a scenario runs in seconds while you write it.
-- A flag that chooses components also takes several values, with commas between them. The scenario runs once per combination, as subtests, one after the other. One database container runs at a time.
+- `-db`, `-kv`, and `-router` also take several values, with commas between them. The scenario runs once per combination, as subtests, one after the other. One database container runs at a time.
 - The package comes before the flags. Other packages don't know the flags, so `go test ./... -db all` fails in them. For that case, each flag also has a variable, such as `BEHEMOTH_LAB_DB`.
 - The releases come from the `BEHEMOTH_TEST_*_IMAGE` variables, as in the other tests.
 
@@ -190,7 +191,7 @@ Because a replica runs outside the test's process:
 
 The replicas use Behemoth's defaults, such as the 500 ms limit of a rate-limit count that `testutils.Boot` raises. Password hashing is the exception: it runs at its lowest cost, so that a scenario doesn't spend its time there. A scenario about hashing sets the default cost.
 
-SQLite runs one replica. A scenario that needs two is skipped on it.
+On SQLite, the replicas open the same file. SQLite lets one transaction write at a time, so it shows fewer races than the other databases. The scenarios with two replicas run there in every pull request.
 
 ## Time
 
@@ -262,7 +263,7 @@ At the end of a scenario, the lab ends every fault and checks these rules agains
 | Invariant | How the lab checks it |
 | --- | --- |
 | A password alone never gives a full session to a user with a second factor | Every sign-in answer of such a user, and `GET /session` with its token, which has to answer `401` with `session_pending` |
-| A session that was revoked or has expired is refused | The token of every sign-out that was done, and of every session whose cookie has expired, on every replica |
+| A session that was revoked or has expired is refused, and gives no JWT | The token of every sign-out that was done, and of every session whose cookie has expired, on every replica |
 | A one-time code or link works once | At most one done answer for each code and link |
 | A done change is there | Users whose sign-up was done can sign in, and only with their newest password |
 | The event of a created or deleted user is sent | The receiver of the webhooks plugin gets `data.user.created` or `data.user.deleted` for the user, at least once |
@@ -275,7 +276,7 @@ A scenario can add checks of its own.
 
 ### Known issues
 
-Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that fails then runs with `l.KnownIssue("M33", name, part)`. It still runs, and the lab reports its failure as a skip with the entry's number. Whoever fixes the entry changes the call to `l.Part`. The existing test of M35 starts with `t.Skip("M35")` and doesn't run, so it can't show that the entry is fixed.
+Some scenarios fail because of an open entry in `docs/ongoing.md`. The part that fails then runs with `l.KnownIssue("M33", name, part)`. It still runs, and the lab reports its failure as a skip with the entry's number. Whoever fixes the entry changes the call to `l.Part`.
 
 ## Gateways
 
@@ -335,7 +336,7 @@ With `-target`, the lab starts nothing and sends a scenario to a deployment that
 
 Each simulated client has an address of its own, sent as `X-Forwarded-For` from a trusted proxy, so the rate limits stay on. Behind a gateway it uses the PROXY protocol (see [Gateways](#gateways)).
 
-The lab reports the counts per status, and the slowest answers. A slow answer fails no scenario, because the numbers depend on the machine.
+`Wait` logs the counts per status, and the slowest answers. A slow answer fails no scenario, because the numbers depend on the machine.
 
 ## When a scenario fails
 
@@ -360,7 +361,7 @@ A failure under load doesn't always happen again, so the lab writes what it know
 | 7 | Redis is gone during a password reset | the session cache, retries | M45 | 4 |
 | 8 | Two unlinks of a user's last two provider accounts at once | isolation between transactions | M33 | 5 |
 | 9 | Two replicas refresh one provider token at once | work shared between replicas | M34 | 5 |
-| 10 | A user is deleted while they sign in | the session cache | M35 | 5 |
+| 10 | A user is deleted while they sign in | the session cache | M35, L57 | 5 |
 | 11 | Sign-outs and revocations on one replica, requests on another | the session cache, rate limits, expiry in Redis | | 5 |
 | 12 | A burst of sign-ins under a memory limit, at the default hash cost | the bound on password hashes | | 6 |
 | 13 | The mail receiver is down during sign-ups | the send queue | | 7 |
@@ -386,7 +387,7 @@ Scenario 23 runs on PostgreSQL, MySQL, and SQL Server, whose migration drivers h
 
 ## CI
 
-- **Pull requests:** the "other" group of the integration job runs every package of `tests/` that it finds, so it runs the lab with its defaults: SQLite, no Redis, `net/http`, and replicas as processes. The scenarios with the fake clock run there too. Scenarios that need more are skipped. The package has to stay under a minute there.
+- **Pull requests:** the "other" group of the integration job runs every package of `tests/` that it finds, so it runs the lab with its defaults: SQLite, no Redis, `net/http`, and one replica as a process. The scenarios with the fake clock run there too. A scenario that needs a Redis or a second replica gets it there as well. The package has to stay under a minute there.
 - **Every night, and by hand:** a new workflow runs each database as a job of its own, with Redis and two replicas in containers. One of the jobs also uses `-router all`, and one job per gateway runs on PostgreSQL. The other databases run without a gateway, because a gateway doesn't see the database. A failed job uploads the artifact folder.
 
 The nightly run doesn't block a merge. SQL Server 2025 and MongoDB 8 don't run on GitHub's runners (M31), so they stay out there too.
@@ -454,7 +455,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 2 | `tests/lab`: the replica program as a process, the flags, the fake mail, SMS, webhooks, and OAuth services without faults, `lab.Client` with every flow, the invariants that need no fault, and scenario 1. | Done |
 | 3 | `lab.Bubble`, and scenarios 2 and 3. | Done |
 | 4 | The proxy, moved from `tests/service`, with a delay and a cut. The driver wrapper. Scenarios 4 to 7. | Done |
-| 5 | Several replicas and `l.Load`. Scenarios 8 to 11. | Not started |
+| 5 | Several replicas and `l.Load`. Scenarios 8 to 11, and scenario 4 under load. | Done |
 | 6 | Replicas in containers, the nightly workflow, the artifact folder, and `-keep`. Scenario 12. | Not started |
 | 7 | The faults of the fake services, and the gateways. Scenarios 13 to 16, and those of the webhooks plugin. | Not started |
 | 8 | The fake secret manager. Killing, freezing, and restarting replicas, and migrations. Scenarios 17 to 23. | Not started |
@@ -464,6 +465,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - Step 2 runs every plugin on the 12 combinations that `tests/plugins` leaves out. On 2026-12-24, scenario 1 passed on all 13 without Redis (81 seconds) and with it (86 seconds), on the oldest supported releases. It found no bug. The webhooks plugin was added to the lab later that day. On SQLite, 13 of 20 runs then failed with "database is locked", which is M12. The lab now opens SQLite with `_txlock=immediate`, as `docs/api/username.md` asks, and scenario 1 passes on all 13 again.
 - Step 3 comes early because it needs no Docker and runs in every pull request. Six weeks take 0.1 seconds on SQLite. On 2026-12-24, both scenarios passed on the 12 combinations without MongoDB. Every default lifetime that the API docs name held to the second, and no bug came up. To check the scenarios themselves, 13 lifetimes and expiry checks in Behemoth were broken one at a time, and each one made a scenario fail.
 - Step 4 relies on the fix of the ended reads (37143e1). Without it, scenario 6 fails.
+- Step 5 reproduced M33, M34, and L57, which had only been read from the code, and found M67, M68, and M69 (2026-12-25). To check the scenarios themselves, five things in Behemoth were broken one at a time, such as the fix of M35, and each one made a scenario fail. With a trial fix of M33, and with a delay in `forgetTokens` that avoids one case of M34, the known issues didn't occur.
 - The load target of the performance plan can follow step 6.
 
 ## Open questions
@@ -474,6 +476,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 
 These entries in `docs/ongoing.md` affect the plan:
 
-- H5, M33, M34, M35, M45, and M54 each have a scenario in [The first scenarios](#the-first-scenarios).
+- H5, L57, M33, M34, M35, M45, and M54 each have a scenario in [The first scenarios](#the-first-scenarios).
+- M67 came up in `TestRedisOutage`, and M69 in `TestCutConnections`. They run there as known issues.
 - M31, "MongoDB 8 and SQL Server 2025 run nowhere": the nightly run has the same limit.
 - L103, "CI turns Ryuk off until testcontainers handles one that is being removed": the nightly workflow needs the same variable.

@@ -23,6 +23,9 @@ func (l *Lab) checkSystem() {
 	users := append([]*User(nil), l.record.users...)
 	sessions := make(map[string]session, len(l.record.sessions))
 	for token, s := range l.record.sessions {
+		if s.known != "" {
+			continue
+		}
 		known, until := *s, l.record.until[token]
 		// The cookie's date has no fraction of a second, so within that second
 		// the session may work or not.
@@ -77,6 +80,14 @@ func (l *Lab) checkSession(replica *Replica, token string, s session) {
 	c.only = replica
 	c.hold(token)
 	a := c.Session()
+	if s.ended != "" {
+		// GET /session is also refused when only the user is gone. A JWT needs
+		// nothing but the session.
+		c.hold(token)
+		if jwt := c.SessionToken(); !jwt.Refused() {
+			l.Errorf("%s: %s gives a JWT for a session of %s after %s", jwt, replica.name, s.user.Email, s.ended)
+		}
+	}
 	switch {
 	case s.unsure && s.ended == "":
 		if a.Unknown() || a.Done() && a.userID() != s.user.ID {

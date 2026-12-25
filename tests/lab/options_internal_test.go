@@ -3,6 +3,7 @@ package lab
 import (
 	"flag"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -22,19 +23,29 @@ func choose(t *testing.T, args ...string) ([]string, error) {
 	return names, err
 }
 
-// A scenario that needs Redis runs once for each database and router, with Redis.
-func TestNeedsRedis(t *testing.T) {
+// A need replaces what the flags chose. A scenario still runs once for each
+// combination that is left.
+func TestNeeds(t *testing.T) {
 	database, _ := databaseNamed("sql/sqlite")
 	gin, _ := routerNamed("gin")
-	both := []combination{{database, gin, kvNone}, {database, gin, kvRedis}}
-	assert.Equal(t, both, meeting(nil, both))
-	met := meeting([]Need{NeedsRedis}, both)
+	both := []combination{
+		{database: database, router: gin, kv: kvNone, replicas: 1},
+		{database: database, router: gin, kv: kvRedis, replicas: 1},
+	}
+	assert.Len(t, meeting(nil, both), 2)
+	met := meeting([]Need{NeedsRedis, NeedsReplicas(2), SessionsLast(time.Minute), MaxConnections(5)}, both)
 	require.Len(t, met, 1)
-	assert.Equal(t, "sql/sqlite,gin,redis", met[0].name())
+	assert.Equal(t, "sql/sqlite,gin,redis,replicas=2", met[0].name())
+	assert.Equal(t, time.Minute, met[0].sessions)
+	assert.Equal(t, 5, met[0].connections)
+
+	both[0].replicas, both[1].replicas = 3, 3
+	assert.Equal(t, 3, meeting([]Need{NeedsReplicas(2)}, both)[0].replicas, "more than it needs")
+	assert.Equal(t, kvNone, both[0].kv, "the flags' own combinations stay as they were")
 }
 
 func TestOptions(t *testing.T) {
-	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV"} {
+	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV", variableReplicas} {
 		t.Setenv(name, "") // a run may have them set
 	}
 	names, err := choose(t)
@@ -54,6 +65,14 @@ func TestOptions(t *testing.T) {
 	_, err = choose(t, "-router", "")
 	assert.Error(t, err)
 
+	names, err = choose(t, "-replicas", "3")
+	require.NoError(t, err)
+	assert.Equal(t, []string{"sql/sqlite,nethttp,none,replicas=3"}, names)
+	for _, given := range []string{"0", "two", ""} {
+		_, err = choose(t, "-replicas", given)
+		assert.ErrorContains(t, err, "it takes a number from 1", given)
+	}
+
 	t.Setenv("BEHEMOTH_LAB_DB", "gorm/mysql")
 	names, err = choose(t)
 	require.NoError(t, err)
@@ -61,4 +80,8 @@ func TestOptions(t *testing.T) {
 	names, err = choose(t, "-db", "sql/postgres")
 	require.NoError(t, err)
 	assert.Equal(t, []string{"sql/postgres,nethttp,none"}, names, "the flag comes before the variable")
+	t.Setenv(variableReplicas, "2")
+	names, err = choose(t)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"gorm/mysql,nethttp,none,replicas=2"}, names)
 }

@@ -3,9 +3,10 @@ package lab
 // These operations have no route in Behemoth: the application calls them from
 // its own code. A replica runs them through its control listener.
 
-// operate runs an operation on the replica whose turn it is.
+// operate runs an operation on the replica whose turn it is, or on the one that
+// On chose.
 func (l *Lab) operate(path string, in controlRequest) (controlAnswer, error) {
-	return l.replicas[int(l.turn.Add(1))%len(l.replicas)].call(l.Context(), path, in)
+	return l.next(l.only).call(l.Context(), path, in)
 }
 
 // DeleteUser deletes u, and with them everything they have.
@@ -20,10 +21,18 @@ func (l *Lab) DeleteUser(u *User) error {
 		return err
 	}
 	u.deleted()
-	for _, token := range tokens {
+	for _, token := range l.record.tokensOf(u) { // those that began meanwhile too
 		l.record.end(token, "the user's deletion")
 	}
 	return nil
+}
+
+// RevokeSessions ends every session of u, as an admin does.
+func (l *Lab) RevokeSessions(u *User) error {
+	before := l.record.tokensOf(u)
+	_, err := l.operate(controlRevokeSessions, controlRequest{UserID: u.ID})
+	l.endedSessions(u, "a revocation", "", before, err == nil)
+	return err
 }
 
 // ResetTwoFactor turns every method of u off, as an admin does.

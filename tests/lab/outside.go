@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"math/big"
 	"net/http"
 	"net/url"
@@ -55,7 +56,11 @@ func newOutside() (*outsideServices, error) {
 		}
 		o.providers[strings.TrimPrefix(issuerOf(id), "https://")] = &provider{
 			id: id, issuer: issuerOf(id), published: key, signing: key, globex: id == Globex, asked: map[string]int{},
-			codes: map[string]grant{}, refresh: map[string]Identity{}, access: map[string]Identity{},
+			codes: map[string]grant{}, refresh: map[string]Identity{}, access: map[string]Identity{}, spent: map[string]Identity{},
+			life: 30 * time.Second,
+		}
+		if id == Globex {
+			o.provider(id).life = time.Hour
 		}
 	}
 	return o, nil
@@ -73,6 +78,10 @@ func (o *outsideServices) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if provider := o.providers[r.Host]; provider != nil {
 			err = provider.serve(w, r)
 		}
+	}
+	if errors.Is(err, errReused) {
+		http.Error(w, `{"error": "invalid_grant"}`, http.StatusBadRequest)
+		return
 	}
 	if err != nil {
 		o.mu.Lock()
@@ -203,8 +212,58 @@ type provider struct {
 
 	codes   map[string]grant    // the codes that were not redeemed yet
 	refresh map[string]Identity // by refresh token, each of which works once
+	spent   map[string]Identity // by refresh token that was used
 	access  map[string]Identity
 	revoked int
+	life    time.Duration // how long an access token lives
+	onReuse Reuse
+	reused  int // how often a refresh token was used again
+}
+
+// Reuse is what a provider does when a refresh token is used a second time.
+type Reuse int
+
+const (
+	// ReuseFails refuses the token and fails the scenario, because one replica
+	// must not use a token twice. A provider does this unless OnReuse says
+	// otherwise.
+	ReuseFails Reuse = iota
+	// ReuseRefused refuses the token. The tokens that its first use gave go on
+	// working.
+	ReuseRefused
+	// ReuseRevokes refuses the token, and revokes every token of its user. Some
+	// providers do this because a token that is used twice may have been stolen.
+	ReuseRevokes
+)
+
+// errReused is a provider's answer to a refresh token that is used again, when
+// the scenario expects that.
+var errReused = errors.New("a refresh token that was used")
+
+// OnReuse says what a provider does from now on when a refresh token is used a
+// second time.
+func (l *Lab) OnReuse(provider string, what Reuse) {
+	p := l.outside.provider(provider)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.onReuse = what
+}
+
+// Reused returns how often a provider got a refresh token that was used before.
+func (l *Lab) Reused(provider string) int {
+	p := l.outside.provider(provider)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.reused
+}
+
+// TokensLast sets how long the access tokens live that a provider gives out
+// from now on. Behemoth refreshes a token in its last minute.
+func (l *Lab) TokensLast(provider string, d time.Duration) {
+	p := l.outside.provider(provider)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.life = d
 }
 
 // signingKey is a key that a provider signs ID tokens with.
@@ -354,10 +413,7 @@ func (p *provider) checkClient(r *http.Request) error {
 // work once.
 func (p *provider) tokens(form url.Values) (map[string]any, error) {
 	var who Identity
-	answer := map[string]any{"token_type": "Bearer", "expires_in": 30}
-	if p.globex {
-		answer["expires_in"] = 3600
-	}
+	answer := map[string]any{"token_type": "Bearer", "expires_in": int(p.life.Seconds())}
 	switch form.Get("grant_type") {
 	case "authorization_code":
 		grant, ok := p.codes[form.Get("code")]
@@ -387,11 +443,13 @@ func (p *provider) tokens(form url.Values) (map[string]any, error) {
 		}
 		answer["id_token"] = signed
 	case "refresh_token":
-		known, ok := p.refresh[form.Get("refresh_token")]
+		token := form.Get("refresh_token")
+		known, ok := p.refresh[token]
 		if !ok {
-			return nil, errors.New("an unknown refresh token, or one that was used")
+			return nil, p.refuseRefresh(token)
 		}
-		delete(p.refresh, form.Get("refresh_token"))
+		delete(p.refresh, token)
+		p.spent[token] = known
 		who = known
 	default:
 		return nil, fmt.Errorf("grant_type %q", form.Get("grant_type"))
@@ -400,6 +458,25 @@ func (p *provider) tokens(form url.Values) (map[string]any, error) {
 	p.access[access], p.refresh[refresh] = who, who
 	answer["access_token"], answer["refresh_token"] = access, refresh
 	return answer, nil
+}
+
+// refuseRefresh returns the error for a refresh token that doesn't work.
+func (p *provider) refuseRefresh(token string) error {
+	who, spent := p.spent[token]
+	if !spent {
+		return errors.New("an unknown refresh token")
+	}
+	p.reused++
+	switch p.onReuse {
+	case ReuseRefused:
+	case ReuseRevokes:
+		for _, tokens := range []map[string]Identity{p.access, p.refresh} {
+			maps.DeleteFunc(tokens, func(_ string, owner Identity) bool { return owner == who })
+		}
+	default:
+		return errors.New("a refresh token that was used")
+	}
+	return errReused
 }
 
 // publicKey returns the public half of the provider's key as a JWK.

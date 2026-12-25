@@ -14,12 +14,25 @@ func (l *Lab) KnownIssue(entry, name string, part func(l *Lab)) {
 	l.Helper()
 	l.Part(name, func(l *Lab) {
 		known := &knownIssue{TB: l.TB, entry: entry}
-		part(&Lab{TB: known, t: l.t, running: l.running})
+		part(&Lab{TB: known, t: l.t, running: l.running, only: l.only})
 		if known.Failed() {
 			known.skip()
 		}
 		known.Logf("%s did not occur in this run", entry)
 	})
+}
+
+// KnownSessions leaves the ended sessions of u out of the checks at the end,
+// because an open entry in docs/ongoing.md lets them work. Test them in a
+// KnownIssue before it, so that someone notices when the entry is fixed.
+func (l *Lab) KnownSessions(entry string, u *User) {
+	l.record.mu.Lock()
+	defer l.record.mu.Unlock()
+	for _, s := range l.record.sessions {
+		if s.user == u && s.ended != "" {
+			s.known = entry
+		}
+	}
 }
 
 // knownIssue is a testing.TB that collects failures, and skips the test where it

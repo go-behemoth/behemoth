@@ -8,7 +8,8 @@
 // For each run of a scenario, the lab starts:
 //
 //   - the database, and a Redis when -kv asks for one
-//   - a replica: a process with Behemoth and every plugin
+//   - the replicas: processes with Behemoth and every plugin, which share the
+//     storages. -replicas says how many
 //   - fakes of the services around Behemoth, which receive its messages and
 //     webhooks, and sign users in with OAuth
 //
@@ -23,9 +24,11 @@
 // which causes the faults that a proxy can't. The lab sets this up by itself, so
 // a scenario needs no preparation. A Bubble has no faults.
 //
-// Several replicas, gateways, and containers are not built yet, and neither are
-// faults of the outside services. docs/internal/plans/scenario_tests.md has the
-// plan.
+// On sends a client's requests, or an operation, to one of several replicas, and
+// Load sends many requests at once.
+//
+// Gateways and containers are not built yet, and neither are faults of the
+// outside services. docs/internal/plans/scenario_tests.md has the plan.
 package lab
 
 import (
@@ -38,7 +41,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -78,6 +80,7 @@ type Lab struct {
 	testing.TB
 	t *testing.T
 	*running
+	only *Replica // takes the requests and the operations of this Lab, or nil when the replicas take turns
 }
 
 // running is what the parts of one run share.
@@ -94,6 +97,7 @@ type running struct {
 
 	database *testutils.Proxy // in front of the database, or nil for SQLite
 	redis    *testutils.Proxy // in front of Redis, or nil without one
+	name     string           // the name of the database in testutils.Databases
 	sql      bool             // whether the replicas' driver can cause faults
 
 	faultMu sync.Mutex
@@ -104,11 +108,29 @@ func newRunning() *running {
 	return &running{record: newRecord(), eventLimit: answerLimit, recoveryLimit: 10 * time.Second}
 }
 
-// Need is something that a scenario can't run without.
-type Need int
+// Need is something that a scenario can't run without. It changes the
+// components of a run, whatever the flags say.
+type Need func(c *combination)
 
-// NeedsRedis makes a scenario run with a Redis, whatever -kv says.
-const NeedsRedis Need = iota
+// NeedsRedis makes a scenario run with a Redis.
+func NeedsRedis(c *combination) { c.kv = kvRedis }
+
+// NeedsReplicas makes a scenario run with at least n replicas.
+func NeedsReplicas(n int) Need {
+	return func(c *combination) { c.replicas = max(c.replicas, n) }
+}
+
+// SessionsLast makes a session end d after its sign-in, and nothing extends it.
+// Use 10 seconds or more, so that a slow sign-in doesn't use up the session.
+func SessionsLast(d time.Duration) Need {
+	return func(c *combination) { c.sessions = d }
+}
+
+// MaxConnections limits each replica to n connections to a SQL database. It has
+// no effect on MongoDB.
+func MaxConnections(n int) Need {
+	return func(c *combination) { c.connections = n }
+}
 
 // Run runs a scenario once for each combination of components that the flags
 // name, each as a subtest with a system of its own. A combination that needs
@@ -131,13 +153,12 @@ func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 // meeting returns the combinations in all, changed to meet needs and without the
 // duplicates that this causes.
 func meeting(needs []Need, all []combination) []combination {
-	if !slices.Contains(needs, NeedsRedis) {
-		return all
-	}
 	var found []combination
 	seen := map[string]bool{}
 	for _, c := range all {
-		c.kv = kvRedis
+		for _, need := range needs {
+			need(&c)
+		}
 		if !seen[c.name()] {
 			seen[c.name()] = true
 			found = append(found, c)
@@ -153,11 +174,40 @@ func (l *Lab) Part(name string, part func(l *Lab)) {
 	if l.bubble {
 		l.Fatal("lab: a Bubble has no Part")
 	}
-	l.t.Run(name, func(t *testing.T) { part(&Lab{TB: t, t: t, running: l.running}) })
+	l.t.Run(name, func(t *testing.T) { part(&Lab{TB: t, t: t, running: l.running, only: l.only}) })
 }
 
-// start starts the components, with the replica in a process of its own. The end
-// of the test stops them, in the reverse order, whether or not finish ran.
+// On returns the lab with one replica: the requests of its new clients, and its
+// operations, go to replica n. The first replica is 1.
+func (l *Lab) On(n int) *Lab {
+	l.Helper()
+	one := *l
+	one.only = l.replica(n)
+	return &one
+}
+
+// Replicas returns how many replicas run.
+func (l *Lab) Replicas() int { return len(l.replicas) }
+
+// replica returns replica n, counted from 1.
+func (l *Lab) replica(n int) *Replica {
+	l.Helper()
+	if n < 1 || n > len(l.replicas) {
+		l.Fatalf("lab: there is no replica %d: pass NeedsReplicas(%d) to Run", n, n)
+	}
+	return l.replicas[n-1]
+}
+
+// next returns the replica that takes the next request or operation.
+func (l *Lab) next(only *Replica) *Replica {
+	if only != nil {
+		return only
+	}
+	return l.replicas[int(l.turn.Add(1))%len(l.replicas)]
+}
+
+// start starts the components, with each replica in a process of its own. The
+// end of the test stops them, in the reverse order, whether or not finish ran.
 func (l *Lab) start(components combination) {
 	l.Helper()
 	l.startOutside()
@@ -184,14 +234,16 @@ func (l *Lab) start(components combination) {
 	if err != nil {
 		l.Fatal(err)
 	}
-	l.database, l.sql = proxy, components.database.IsSQL()
+	l.database, l.name, l.sql = proxy, components.database.Name, components.database.IsSQL()
 	cfg := newConfig(components, dsn)
 	cfg.Outside, cfg.Redis = l.serve(l.outside), redis
-	replica, err := startReplica(l.TB, "replica 1", cfg)
-	if err != nil {
-		l.Fatal(err)
+	for n := range components.replicas {
+		replica, err := startReplica(l.TB, fmt.Sprintf("replica %d", n+1), cfg)
+		if err != nil {
+			l.Fatal(err)
+		}
+		l.add(replica)
 	}
-	l.add(replica)
 }
 
 // startOutside creates the fakes of the services around Behemoth.
@@ -226,7 +278,7 @@ func startDatabase(t testing.TB, database testutils.Database) (dsn string) {
 func newConfig(components combination, dsn string) systemConfig {
 	return systemConfig{
 		Database: components.database.Name, DSN: dsn, Router: components.router.name,
-		Secrets: map[int]string{1: masterSecret()}, Current: 1,
+		Secrets: map[int]string{1: masterSecret()}, Current: 1, SessionLife: components.sessions, Connections: components.connections,
 	}
 }
 
