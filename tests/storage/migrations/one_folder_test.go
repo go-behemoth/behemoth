@@ -346,6 +346,38 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 		require.NoError(t, db.QueryRowContext(ctx, "SELECT code FROM numbered_badges WHERE badge_no = 1").Scan(&got))
 		require.Equal(t, "gold", got)
 	})
+
+	// A foreign key declared without OnDelete is created as FKRestrict, and
+	// matches when it is read back. Declaring FKRestrict afterwards plans
+	// nothing, and declaring another action replaces the key.
+	t.Run("ForeignKeyWithoutOnDelete", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		dir := filepath.Join(t.TempDir(), "migrations")
+		generate := func(action schema.ForeignKeyAction) (*engine.PreparedApp, *migration.RunResult) {
+			t.Helper()
+			id := schema.Column{Name: "id", Type: schema.ColTypeString, Length: 36, PrimaryKey: true}
+			app := prepare(t, dir, migration.PathManaged, []schema.Table{
+				{Name: "badges", Columns: []schema.Column{id}},
+				{Name: "holders", Columns: []schema.Column{id, {Name: "badge", Type: schema.ColTypeString, Length: 36}},
+					ForeignKeys: []schema.ForeignKey{{Name: "fk_holders_badge", Columns: []string{"badge"}, RefTable: "badges", RefColumns: []string{"id"}, OnDelete: action}}},
+			})
+			res, err := migration.Generate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true})
+			require.NoError(t, err)
+			return app, res
+		}
+		app, res := generate("")
+		applied(t, app, res.Migration.ID)
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+
+		app, res = generate(schema.FKRestrict)
+		require.Equal(t, migration.StatusNoChanges, res.Status, "operations: %s", operations(res.Migration))
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+
+		app, res = generate(schema.FKCascade)
+		require.Equal(t, migration.StatusGenerated, res.Status, res.Message)
+		applied(t, app, res.Migration.ID)
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+	})
 }
 
 // foldersAtOnce starts several runs with one folder on a new database, as the

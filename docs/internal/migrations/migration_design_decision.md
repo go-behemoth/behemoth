@@ -174,7 +174,7 @@ Mirrors Column Level exactly:
 
 Same four sub-cases as Index Level: 
 **Declared Foreign Key found live** → no action; 
-**Declared Foreign Key found live, definition differs** (RefTable/RefColumns/OnDelete disagree ) → divergence; 
+**Declared Foreign Key found live, definition differs** (RefTable/RefColumns/OnDelete disagree; an empty OnDelete is `FKRestrict`, as the drivers create it) → divergence; 
 **Declared Foreign Key missing live** → add candidate (additive, safe); 
 **Non-declared extra Foreign Key found live** → no action, 
 

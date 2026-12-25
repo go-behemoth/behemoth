@@ -356,3 +356,40 @@ func TestIndexesAndForeignKeysAreOrderedAroundTheirColumns(t *testing.T) {
 		t.Errorf("another table: order starts with %+v, err = %v; want 1", m, err)
 	}
 }
+
+// An empty OnDelete is FKRestrict to every driver, so the two declare the
+// same key. Any other difference between two foreign keys counts.
+func TestFKEqual(t *testing.T) {
+	key := func(change func(*schema.ForeignKey)) schema.ForeignKey {
+		fk := schema.ForeignKey{Name: "fk", Columns: []string{"author_id"}, RefTable: "authors", RefColumns: []string{"id"}}
+		if change != nil {
+			change(&fk)
+		}
+		return fk
+	}
+	onDelete := func(action schema.ForeignKeyAction) schema.ForeignKey {
+		return key(func(fk *schema.ForeignKey) { fk.OnDelete = action })
+	}
+	for name, tc := range map[string]struct {
+		a, b schema.ForeignKey
+		want bool
+	}{
+		"both empty":           {key(nil), key(nil), true},
+		"empty and restrict":   {key(nil), onDelete(schema.FKRestrict), true},
+		"both cascade":         {onDelete(schema.FKCascade), onDelete(schema.FKCascade), true},
+		"empty and cascade":    {key(nil), onDelete(schema.FKCascade), false},
+		"empty and set null":   {key(nil), onDelete(schema.FKSetNull), false},
+		"restrict and cascade": {onDelete(schema.FKRestrict), onDelete(schema.FKCascade), false},
+		"another name":         {key(nil), key(func(fk *schema.ForeignKey) { fk.Name = "other" }), false},
+		"another column":       {key(nil), key(func(fk *schema.ForeignKey) { fk.Columns = []string{"editor_id"} }), false},
+		"another table":        {key(nil), key(func(fk *schema.ForeignKey) { fk.RefTable = "editors" }), false},
+		"another reference":    {key(nil), key(func(fk *schema.ForeignKey) { fk.RefColumns = []string{"email"} }), false},
+	} {
+		if got := fkEqual(tc.a, tc.b); got != tc.want {
+			t.Errorf("%s: fkEqual = %v, want %v", name, got, tc.want)
+		}
+		if got := fkEqual(tc.b, tc.a); got != tc.want {
+			t.Errorf("%s, the other way round: fkEqual = %v, want %v", name, got, tc.want)
+		}
+	}
+}

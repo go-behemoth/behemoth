@@ -1,6 +1,7 @@
 package migration
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"sort"
@@ -747,11 +748,17 @@ func indexesEqual(a, b schema.Index) bool {
 
 }
 
+// fkEqual reports whether a database would hold a and b as the same foreign
+// key. An empty OnDelete is FKRestrict: the drivers create the key that way,
+// and read it back as FKRestrict.
 func fkEqual(a, b schema.ForeignKey) bool {
+	onDelete := func(fk schema.ForeignKey) schema.ForeignKeyAction {
+		return cmp.Or(fk.OnDelete, schema.FKRestrict)
+	}
 	return a.Name == b.Name &&
 		a.RefTable == b.RefTable &&
 		slices.Equal(a.RefColumns, b.RefColumns) &&
-		a.OnDelete == b.OnDelete &&
+		onDelete(a) == onDelete(b) &&
 		slices.Equal(a.Columns, b.Columns)
 }
 
