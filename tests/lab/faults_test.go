@@ -116,6 +116,7 @@ func interrupted(l *lab.Lab, all []request, breakIt func()) {
 // TestDatabaseOutage makes the database slow, frozen, or unreachable for a
 // second.
 func TestDatabaseOutage(t *testing.T) {
+	lab.MostlyWaits(t)
 	lab.Run(t, func(l *lab.Lab) {
 		l.Part("slow", func(l *lab.Lab) {
 			interrupted(l, requests(l), func() { l.Database().Delay(200 * time.Millisecond) })
@@ -136,6 +137,7 @@ func TestDatabaseOutage(t *testing.T) {
 // TestRedisOutage does the same to Redis, and also makes it unreachable in the
 // middle of a password reset.
 func TestRedisOutage(t *testing.T) {
+	lab.MostlyWaits(t)
 	lab.Run(t, func(l *lab.Lab) {
 		l.Part("slow", func(l *lab.Lab) {
 			interrupted(l, requests(l), func() { l.Redis().Delay(200 * time.Millisecond) })

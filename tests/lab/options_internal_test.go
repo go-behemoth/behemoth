@@ -108,11 +108,15 @@ func TestOptions(t *testing.T) {
 	assert.Equal(t, []string{"gorm/mysql,nethttp,none,replicas=2"}, names)
 }
 
-// The nightly workflow names every database, since a matrix can't ask for them.
-func TestNightlyRunHasEveryDatabase(t *testing.T) {
+// The nightly workflow names every database and every gateway, since a matrix
+// can't ask for them.
+func TestNightlyRunHasEveryDatabaseAndGateway(t *testing.T) {
 	workflow, err := os.ReadFile("../../.github/workflows/scenarios.yml")
 	require.NoError(t, err)
 	for _, database := range testutils.Databases() {
 		assert.Contains(t, string(workflow), "\n        - "+database.Name+"\n")
+	}
+	for _, gateway := range gateways() {
+		assert.Contains(t, string(workflow), "\n          gateway: "+gateway.name+"\n")
 	}
 }

@@ -39,7 +39,9 @@ type Client struct {
 
 	// only is the replica that takes the client's requests. Nil means that
 	// the replicas take turns.
-	only *Replica
+	only     *Replica
+	failover bool // see Lab.Failover
+
 	user *User // who signed in here last
 	load *Load // counts the client's answers, or is nil
 }
@@ -48,7 +50,7 @@ type Client struct {
 func (l *Lab) Client() *Client {
 	n := l.clients.Add(1)
 	jar, _ := cookiejar.New(nil) // never fails
-	c := &Client{lab: l, only: l.only, address: clientAddress(n), jar: jar, headers: http.Header{}}
+	c := &Client{lab: l, only: l.only, failover: l.failover, address: clientAddress(n), jar: jar, headers: http.Header{}}
 	c.http = &http.Client{Jar: jar, Timeout: answerLimit, Transport: toReplica{c}}
 	return c
 }
@@ -84,7 +86,11 @@ func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
 		asked = new(string)
 	}
 	if g := t.lab.gateway; g != nil && (t.only == nil || t.only.lane > 0) {
-		if t.only == nil {
+		switch {
+		case t.failover:
+			*asked = "replica 1 or another through " + g.name
+			return g.send(req, t.address, g.failover)
+		case t.only == nil:
 			*asked = g.name
 			return g.send(req, t.address, 0)
 		}
@@ -92,8 +98,29 @@ func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
 		return g.send(req, t.address, t.only.lane)
 	}
 	replica := t.lab.next(t.only)
+	if t.failover {
+		replica = t.lab.living()[0]
+	}
 	*asked = replica.name
+	res, err := t.toOne(req, replica)
+	if err != nil && t.failover && replica.killed.Load() {
+		replica = t.lab.living()[0]
+		*asked += " and then " + replica.name
+		return t.toOne(req, replica)
+	}
+	return res, err
+}
+
+// toOne sends a request to a replica without a gateway.
+func (t toReplica) toOne(req *http.Request, replica *Replica) (*http.Response, error) {
 	out := req.Clone(req.Context())
+	if req.GetBody != nil { // this may be the second time that the body is sent
+		body, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		out.Body = body
+	}
 	out.Header.Add("X-Forwarded-For", t.address) // after a line that the client wrote
 	return replica.send(replica.public, out)
 }
@@ -102,8 +129,22 @@ func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
 // client. The first replica is 1.
 func (c *Client) On(n int) *Client {
 	c.lab.Helper()
-	c.only = c.lab.replica(n)
+	c.only, c.failover = c.lab.replica(n), false
 	return c
+}
+
+// Twin returns a client that sends what c would, from the same address and with
+// the same cookies and headers. With it, a scenario sends one request twice at the
+// same time.
+func (c *Client) Twin() *Client {
+	other := c.lab.Client()
+	other.only, other.failover, other.address = c.only, c.failover, c.address
+	other.user, other.kept, other.bearer, other.headers = c.user, c.kept, c.bearer, c.headers.Clone()
+	u, _ := url.Parse(authURL) // a constant
+	for _, cookie := range c.jar.Cookies(u) {
+		other.jar.SetCookies(u, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/", Secure: true}})
+	}
+	return other
 }
 
 // Copy returns a client that holds the same session token, and keeps it as
@@ -111,7 +152,7 @@ func (c *Client) On(n int) *Client {
 // Behemoth removes it.
 func (c *Client) Copy() *Client {
 	other := c.lab.Client()
-	other.only = c.only
+	other.only, other.failover = c.only, c.failover
 	other.user, other.kept = c.user, c.token()
 	other.hold(other.kept)
 	return other
@@ -144,6 +185,7 @@ type Answer struct {
 	err    error
 
 	token string // the session token that the answer set
+	twice bool   // whether a replica was killed meanwhile, and the request may have reached a second one
 }
 
 // Done reports whether Behemoth said that it did what it was asked.
@@ -155,6 +197,11 @@ func (a *Answer) Refused() bool { return a.Status >= 400 && a.Status < 500 }
 // Unknown reports whether the change may or may not have happened: the
 // request failed, or the answer was a 5xx.
 func (a *Answer) Unknown() bool { return !a.Done() && !a.Refused() }
+
+// unsure reports whether the change may have happened, and the answer doesn't say
+// so. That is an unknown answer, and also a refusal by the second replica that got
+// the request: the first one may have made the change.
+func (a *Answer) unsure() bool { return a.Unknown() || a.twice && a.Refused() }
 
 // Busy reports whether Behemoth refused because too much runs at once, such as
 // password hashes. Nothing has changed then, and the client may try again.
@@ -232,6 +279,7 @@ func (c *Client) send(method, path string, body fields) *Answer {
 	start := time.Now()
 	defer func() {
 		took := time.Since(start)
+		a.twice = c.lab.killedDuring(start, start.Add(took))
 		c.lab.timeline.note("%s asked %s: %s, after %s", c.address, asked, a, took.Round(time.Millisecond))
 		if c.load != nil {
 			c.load.count(a, took)

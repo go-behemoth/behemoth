@@ -171,7 +171,7 @@ func (d Database) driver(what string, f fault) {
 
 func (l *Lab) setDriverFault(f fault) {
 	l.Helper()
-	for _, replica := range l.replicas {
+	for _, replica := range l.living() {
 		if _, err := replica.call(l.Context(), controlFault, controlRequest{Fault: &f}); err != nil {
 			l.Fatalf("set a fault in %s: %v", replica.name, err)
 		}
@@ -285,10 +285,15 @@ func (l *Lab) Restore() {
 	}
 	l.timeline.note("the faults end")
 	start := time.Now()
-	for _, replica := range l.replicas {
+	for _, replica := range l.living() {
 		err := succeeds(start, l.recoveryLimit, func() error { return l.works(replica) })
 		if err != nil {
 			l.Fatalf("%s does not work %s after the last fault: %v", replica.name, l.recoveryLimit, err)
+		}
+	}
+	if l.gateway != nil && len(l.living()) < len(l.replicas) {
+		if err := succeeds(start, l.recoveryLimit, func() error { return l.gatewayWorks() }); err != nil {
+			l.Fatalf("%s still sends requests to a replica that is gone, %s after its end: %v", l.gateway.name, l.recoveryLimit, err)
 		}
 	}
 	l.Logf("the system works again after %s", time.Since(start).Round(time.Millisecond))
@@ -322,10 +327,21 @@ func (l *Lab) works(replica *Replica) error {
 	if _, err := replica.call(ctx, controlReady, controlRequest{}); err != nil {
 		return err
 	}
-	c := l.Client()
-	c.only = replica
-	if a := c.SignUp(l.NewUser()); !a.Done() {
+	if a := l.at(replica).Client().SignUp(l.NewUser()); !a.Done() {
 		return errors.New(a.String())
+	}
+	return nil
+}
+
+// gatewayWorks returns an error unless the gateway gets an answer to several
+// requests in a row, in the lane of every replica and in that of Failover.
+func (l *Lab) gatewayWorks() error {
+	for range 4 * len(l.replicas) {
+		for _, lane := range []int{0, l.gateway.failover} {
+			if err := l.gateway.answers(l.Context(), lane); err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }

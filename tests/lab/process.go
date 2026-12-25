@@ -32,6 +32,7 @@ type Replica struct {
 	public    http.RoundTripper // leads to Behemoth's routes, or is nil when nothing runs
 	control   http.RoundTripper // leads to the operations without a route
 	lines     *logLines
+	killed    atomic.Bool // whether the lab killed it, and expects no answer from it
 
 	// stop asks the replica to stop, and waits for it. It returns an error
 	// when the replica did not stop as it should.

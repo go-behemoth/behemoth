@@ -42,11 +42,13 @@ type gatewaySettings struct {
 }
 
 // lane is a port of the gateway, and the replicas behind it. The first lane has
-// all of them. Each replica also has one of its own, for On.
+// all of them. Each replica also has one of its own, for On. The last lane is for
+// Failover.
 type lane struct {
 	Name     string
 	Port     int
 	Replicas []string // their addresses
+	Failover bool     // whether the first replica takes every request while it runs
 }
 
 // gateways returns every gateway. A new one is an entry here.
@@ -55,6 +57,10 @@ type lane struct {
 // that its documentation shows for a proxy. They write X-Forwarded-For in three
 // ways: nginx adds the address to the client's own line, Traefik replaces that
 // line, and HAProxy adds a second one.
+//
+// nginx and HAProxy are set to send a POST again when a replica ended without an
+// answer. By default, neither does. Traefik doesn't either, even with its retry
+// middleware.
 func gateways() []gateway {
 	return []gateway{
 		{
@@ -62,7 +68,8 @@ func gateways() []gateway {
 			path: "/etc/nginx/conf.d/default.conf",
 			config: `{{range .Lanes}}
 upstream {{.Name}} {
-	{{range .Replicas}}server {{.}};
+	zone {{.Name}} 64k;{{$lane := .}}
+	{{range $n, $address := .Replicas}}server {{$address}}{{if and $lane.Failover $n}} backup{{end}};
 	{{end}}keepalive 16;
 }
 server {
@@ -72,6 +79,8 @@ server {
 	location / {
 		proxy_pass http://{{.Name}};
 		proxy_http_version 1.1;
+		proxy_connect_timeout 1s;
+		proxy_next_upstream error timeout non_idempotent;
 		proxy_set_header Connection "";
 		proxy_set_header Host $host;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
@@ -86,15 +95,19 @@ server {
 			config: `http:
   routers:{{range .Lanes}}
     {{.Name}}: {rule: 'PathPrefix(` + "`/`" + `)', entryPoints: [{{.Name}}], service: {{.Name}}}{{end}}
-  services:{{range .Lanes}}
+  services:{{range .Lanes}}{{if .Failover}}
+    {{.Name}}: {failover: {service: only1, fallback: all}}{{else}}
     {{.Name}}:
       loadBalancer:
+        healthCheck: {path: /.well-known/jwks.json, interval: 500ms, timeout: 2s}
         servers:{{range .Replicas}}
-        - url: http://{{.}}{{end}}{{end}}
+        - url: http://{{.}}{{end}}{{end}}{{end}}
 `,
 			arguments: func(s gatewaySettings) []string {
-				// By default, Traefik waits 2 seconds before it uses the file.
-				args := []string{"--accessLog=true", "--providers.file.filename=/etc/traefik/dynamic.yaml", "--providers.providersThrottleDuration=10ms"}
+				// By default, Traefik waits 2 seconds before it uses the file, and 30
+				// for a connection to an address that no longer answers.
+				args := []string{"--accessLog=true", "--providers.file.filename=/etc/traefik/dynamic.yaml",
+					"--providers.providersThrottleDuration=10ms", "--serversTransport.forwardingTimeouts.dialTimeout=1s"}
 				for _, lane := range s.Lanes {
 					args = append(args, fmt.Sprintf("--entryPoints.%s.address=:%d", lane.Name, lane.Port),
 						fmt.Sprintf("--entryPoints.%s.proxyProtocol.trustedIPs=%s", lane.Name, s.Lab))
@@ -115,14 +128,18 @@ defaults
 	log global
 	option httplog
 	option forwardfor
-	timeout connect 5s
+	timeout connect 1s
 	timeout client 60s
 	timeout server 60s
+	retries 3
+	option redispatch 1
+	retry-on conn-failure empty-response
+	default-server check inter 500 fall 2
 {{range .Lanes}}
 listen {{.Name}}
 	bind :{{.Port}} accept-proxy
 	http-request set-header X-Forwarded-Proto https
-	balance roundrobin{{range $n, $address := .Replicas}}
+	balance {{if .Failover}}first{{else}}roundrobin{{end}}{{range $n, $address := .Replicas}}
 	server replica{{$n}} {{$address}}{{end}}
 {{end}}`,
 		},
@@ -147,6 +164,7 @@ type runningGateway struct {
 	name      string
 	address   string // of its container
 	container string // its ID
+	failover  int    // the lane for Failover
 	transport *http.Transport
 	kept      []string // its log, once the container is gone
 }
@@ -158,6 +176,9 @@ func startGateway(t testing.TB, g gateway, at place, addresses []string) (*runni
 	settings := gatewaySettings{Lab: at.machine, Lanes: []lane{{Name: "all", Port: firstLane, Replicas: addresses}}}
 	for n, address := range addresses {
 		settings.Lanes = append(settings.Lanes, lane{Name: fmt.Sprintf("only%d", n+1), Port: firstLane + n + 1, Replicas: []string{address}})
+	}
+	if len(addresses) > 1 {
+		settings.Lanes = append(settings.Lanes, lane{Name: "failover", Port: firstLane + len(addresses) + 1, Replicas: addresses, Failover: true})
 	}
 	var config bytes.Buffer
 	if err := template.Must(template.New(g.name).Parse(g.config)).Execute(&config, settings); err != nil {
@@ -176,7 +197,7 @@ func startGateway(t testing.TB, g gateway, at place, addresses []string) (*runni
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", g.name, err)
 	}
-	running := &runningGateway{name: g.name, container: c.GetContainerID()}
+	running := &runningGateway{name: g.name, container: c.GetContainerID(), failover: len(addresses) + 1}
 	t.Cleanup(func() { running.kept = running.log() }) // before the container goes
 	if running.address, err = c.ContainerIP(t.Context()); err != nil {
 		return nil, err

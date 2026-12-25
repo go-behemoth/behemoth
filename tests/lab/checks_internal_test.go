@@ -210,6 +210,14 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			}}
 			c.SignIn(u)
 		}, "the session cookie is not Secure and HttpOnly"},
+		{"two users with one address", func(l *Lab) {
+			u := l.SignUp()
+			l.outside.receiver.mu.Lock()
+			defer l.outside.receiver.mu.Unlock()
+			l.outside.receiver.add(Event{ID: "msg_2", Point: hooks.HookUserCreated, Data: map[string]any{
+				"user": map[string]any{"id": "another", "email": u.Email},
+			}})
+		}, "has two users, "},
 		{"two passwords that work", func(l *Lab) {
 			u := l.SignUp()
 			u.maySetPassword(u.Password)
@@ -292,6 +300,17 @@ func TestLogChecks(t *testing.T) {
 			assert.Contains(t, strings.Join(heard.found, "\n"), tc.want)
 		})
 	}
+	t.Run("the last line of a replica that was killed", func(t *testing.T) {
+		heard := &complaints{TB: t}
+		killed := &Replica{name: "replica 1", lines: &logLines{all: []string{`{"level":"DEBUG"}`, `{"level":"DEBUG","msg":"se`}}}
+		killed.killed.Store(true)
+		l := &Lab{TB: heard, running: &running{record: newRecord(), outside: outside, replicas: []*Replica{killed}}}
+		l.checkLogs()
+		assert.Empty(t, heard.found)
+		killed.lines.all = append(killed.lines.all, `{"level":"DEBUG","code":"123456"`)
+		l.checkLogs()
+		assert.Len(t, heard.found, 2, "a line before the last, and a secret in the last")
+	})
 }
 
 // An error in the log is excused while something is broken, and only then.
@@ -446,6 +465,7 @@ func TestReplicas(t *testing.T) {
 	assert.Equal(t, 0, l.On(1).Client().Session().Status)
 	assert.NoError(t, l.On(2).RevokeSessions(u))
 	assert.Error(t, l.On(1).RevokeSessions(u))
+	assert.NoError(t, l.Failover().works(l.replicas[1]), "the recovery check asks the replica it is for")
 	l.TB = t
 	require.NoError(t, l.replicas[1].stop())
 }

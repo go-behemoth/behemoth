@@ -276,10 +276,11 @@ func (s *system) closeStorages() error {
 }
 
 // The operations of the control listener. They have no route in Behemoth,
-// because an application calls them from its own code. The first one belongs to
-// the lab, and an application has nothing like it.
+// because an application calls them from its own code. The first two belong to
+// the lab, and an application has nothing like them.
 const (
 	controlFault          = "/fault"            // sets a fault in the database's driver
+	controlWithhold       = "/withhold"         // keeps the answers to clients from now on, and counts them
 	controlReady          = "/ready"            // Instance.Ready
 	controlDeleteUser     = "/delete-user"      // Store.DeleteUser
 	controlAccessToken    = "/access-token"     // oauth.Plugin.AccessToken
@@ -298,12 +299,14 @@ type controlRequest struct {
 // succeeded.
 type controlAnswer struct {
 	Error       string `json:"error,omitempty"`
+	Withheld    int    `json:"withheld,omitempty"`
 	AccessToken string `json:"access_token,omitempty"`
 }
 
 // control returns the handler of the listener that only the lab's program
-// has. It calls the system's Go API, for a test in another process.
-func (s *system) control() http.Handler {
+// has. It calls the system's Go API, for a test in another process. public is the
+// listener of Behemoth's routes, or nil without one.
+func (s *system) control(public *withholding) http.Handler {
 	mux := http.NewServeMux()
 	handle := func(path string, do func(ctx context.Context, in controlRequest) (controlAnswer, error)) {
 		mux.HandleFunc("POST "+path, func(w http.ResponseWriter, r *http.Request) {
@@ -329,6 +332,13 @@ func (s *system) control() http.Handler {
 	handle(controlFault, func(_ context.Context, in controlRequest) (controlAnswer, error) {
 		in.Fault.set(s.faults)
 		return controlAnswer{}, nil
+	})
+	handle(controlWithhold, func(context.Context, controlRequest) (controlAnswer, error) {
+		if public == nil {
+			return controlAnswer{}, errors.New("lab: the replica has no listener")
+		}
+		public.on.Store(true)
+		return controlAnswer{Withheld: int(public.withheld.Load())}, nil
 	})
 	handle(controlReady, func(ctx context.Context, _ controlRequest) (controlAnswer, error) {
 		return controlAnswer{}, s.instance.Ready(ctx)
