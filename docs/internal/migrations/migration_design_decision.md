@@ -472,7 +472,7 @@ The MySQL workflow has these steps:
 
 The SQL Server workflow has these steps:
 
-1. **Render** (`renderDefaultExpr`): the sqlserver override expression as written, otherwise the literal: `N'it''s'`, `7`, and `1`/`0` for a boolean (T-SQL has no `TRUE`). A default is a constraint; it is written inline (`DEFAULT expr`) on `CREATE TABLE` and `ADD`, and as `ALTER TABLE ... ADD DEFAULT expr FOR column` on an alter. The constraint is left unnamed, so SQL Server names it (`DF__table__column__hash`), and the driver finds it in `sys.default_constraints` when it has to drop it. An identity column gets no default.
+1. **Render** (`renderDefaultExpr`): the sqlserver override expression as written, otherwise the literal: `N'it''s'`, `7`, and `1`/`0` for a boolean (T-SQL has no `TRUE`). A default is a constraint; it is written inline (`DEFAULT expr`) on `CREATE TABLE` and `ADD`, and as `ALTER TABLE ... ADD DEFAULT expr FOR column` on an alter. The constraint is left unnamed, so SQL Server names it (`DF__table__column__hash`). The statement that drops it looks the name up in `sys.default_constraints` where it runs. An identity column gets no default.
 2. **Store**: observed with a probe against SQL Server 2019 (`sys.default_constraints.definition`):
 
 | Written | Stored |
@@ -667,7 +667,11 @@ Observed behavior behind that table (probe, SQL Server 2019): `ALTER COLUMN` acc
 - *Pure builders with dynamic T-SQL* (`DECLARE @n sysname; SELECT @n = name FROM sys.default_constraints ...; EXEC(...)`). The script stays independent of the database, but it becomes procedural code nobody can read, and a table rebuild can't be written that way at all.
 - *Read the catalog in Go while applying.* Each statement is plain DDL. The statements then depend on the database the migration runs against.
 
-**Decision:** read the catalog (`readTable`, `liveIndexes`, `nullableColumns`, `dropDefault`), inside the migration's transaction so an operation sees what the operations before it did. `RenderMigration` follows SQLite's approach: it applies `Up` in a transaction that is always rolled back and prints the statements that ran (`run.exec` records every one). A baseline's tables already exist, so its `Up` is built without being executed (`run.dry`). Rendering therefore takes schema locks on the tables involved for its duration and has to run against the database the migration will be applied to.
+**Decision:** read the catalog (`readTable`, `liveIndexes`, `nullableColumns`), inside the migration's transaction so an operation sees what the operations before it did. `RenderMigration` follows SQLite's approach: it applies `Up` in a transaction that is always rolled back and prints the statements that ran (`run.exec` records every one). A baseline's tables already exist, so its `Up` is built without being executed (`run.dry`). Rendering therefore takes schema locks on the tables involved for its duration and has to run against the database the migration will be applied to.
+
+`[Convention, important]` `dropDefault` is the exception, and renders dynamic T-SQL: `EXEC (N'DECLARE @drop ...; EXEC (@drop)')`. The name that SQL Server generates for a default constraint differs between databases. With the name in it, a script ran on one database only, and `migrate` found it out of date on all the others (see *The managed path writes the script at generate, and checks it at migrate*). The outer `EXEC` gives the variable its own scope, so a script with several of these statements still runs as one batch. Whether the column has a default is read in Go.
+
+`[Known limitation]` A `UNIQUE` constraint or a foreign key that another tool made without a name also has a generated one, and `liveIndex.dropSQL` and `rebuildTable` write it into the script. The driver names its own indexes and foreign keys.
 
 **Revisit if:** rendering against a busy production database turns out to block for too long.
 

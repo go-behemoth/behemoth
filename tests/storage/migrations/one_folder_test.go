@@ -46,16 +46,30 @@ var tagsTable = schema.Table{Name: "tags", Columns: []schema.Column{
 	{Name: "label", Type: schema.ColTypeString, Length: 64, Unique: true},
 }}
 
-// folderVersions are the tables of the application in each of its releases.
-// Every release after the first has one more migration.
-func folderVersions() [][]schema.Table {
-	colored := notesTable(32, pinned, schema.Column{Name: "color", Type: schema.ColTypeString, Length: 16, Default: "red"})
-	colored.Indexes = append(colored.Indexes, schema.Index{Name: "idx_notes_color", Columns: []string{"color"}})
-	return [][]schema.Table{
-		{notesTable(64)},
-		{notesTable(32, pinned)}, // narrows title, which raises a question
-		{notesTable(32, pinned), tagsTable},
-		{colored, tagsTable},
+// release is a version of an application: its tables, and the answers to the
+// questions that its migration raises.
+type release struct {
+	tables  []schema.Table
+	answers map[string]string
+}
+
+// folderReleases are the releases of an application. Every one after the
+// first has one more migration.
+func folderReleases() []release {
+	color := func(length int, value string) schema.Column {
+		return schema.Column{Name: "color", Type: schema.ColTypeString, Length: length, Default: value}
+	}
+	byColor := schema.Index{Name: "idx_notes_color", Columns: []string{"color"}}
+	colored, unpinned := notesTable(32, pinned, color(16, "red")), notesTable(32, color(24, "blue"))
+	colored.Indexes = append(colored.Indexes, byColor)
+	unpinned.Indexes = append(unpinned.Indexes, byColor)
+	return []release{
+		{tables: []schema.Table{notesTable(64)}},
+		{tables: []schema.Table{notesTable(32, pinned)}, answers: map[string]string{"alter_column_notes_title": "Apply alter"}},
+		{tables: []schema.Table{notesTable(32, pinned), tagsTable}},
+		{tables: []schema.Table{colored, tagsTable}},
+		// Drops a column that has a default, and alters another one.
+		{tables: []schema.Table{unpinned, tagsTable}, answers: map[string]string{"drop_column_notes_pinned": "Drop column pinned"}},
 	}
 }
 
@@ -65,7 +79,7 @@ func folderVersions() [][]schema.Table {
 // dropAll makes db the next one.
 func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dropAll func(context.Context) error) {
 	ctx := context.Background()
-	versions := folderVersions()
+	releases := folderReleases()
 	prepare := func(t *testing.T, dir string, path migration.MigrationPath, tables []schema.Table) *engine.PreparedApp {
 		t.Helper()
 		app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{
@@ -95,12 +109,10 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 	// build generates and applies a migration for each release in dir.
 	build := func(t *testing.T, dir string) (latest *engine.PreparedApp) {
 		t.Helper()
-		for _, tables := range versions {
-			latest = prepare(t, dir, migration.PathManaged, tables)
+		for _, r := range releases {
+			latest = prepare(t, dir, migration.PathManaged, r.tables)
 			answers := migration.NewFilePresenter(migration.DraftPath(latest.Migration))
-			if len(tables[0].Columns) == len(versions[1][0].Columns) && len(tables) == 1 {
-				answers.Given = map[string]string{"alter_column_notes_title": "Apply alter"}
-			}
+			answers.Given = r.answers
 			res, err := migration.Generate(ctx, latest.Migration, latest.Declared(), ownBackend(d, db, latest.Resolver), migration.RunOptions{Confirm: true, Presenter: answers})
 			require.NoError(t, err)
 			require.Equal(t, migration.StatusGenerated, res.Status, res.Message)
@@ -129,15 +141,15 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 		res, err := migrate(app, false)
 		require.NoError(t, err)
 		require.Equal(t, migration.StatusAwaitingConfirmation, res.Status, res.Message)
-		require.Equal(t, []string{"0001", "0002", "0003", "0004"}, migrationIDs(res.Waiting))
-		applied(t, app, "0001", "0002", "0003", "0004")
+		require.Equal(t, []string{"0001", "0002", "0003", "0004", "0005"}, migrationIDs(res.Waiting))
+		applied(t, app, "0001", "0002", "0003", "0004", "0005")
 		upToDate(t, app, files)
 
 		// A database that skipped releases, with a table in the way of the
 		// second migration that it lacks. The first one stays, and the next
 		// run goes on after it.
 		require.NoError(t, dropAll(ctx))
-		restore := setAside(t, dir, "0002", "0003", "0004")
+		restore := setAside(t, dir, "0002", "0003", "0004", "0005")
 		applied(t, app, "0001")
 		restore()
 		_, err = db.ExecContext(ctx, "CREATE TABLE "+d.quote("tags")+" (id INT)")
@@ -149,7 +161,7 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 		requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 32)
 		_, err = db.ExecContext(ctx, "DROP TABLE "+d.quote("tags"))
 		require.NoError(t, err)
-		applied(t, app, "0003", "0004")
+		applied(t, app, "0003", "0004", "0005")
 		upToDate(t, app, files)
 
 		// Tables that no migration is recorded for.
@@ -183,7 +195,7 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 			require.ErrorContains(t, err, "users")
 			require.NoError(t, dropAll(ctx)) // the repair that the API docs describe
 		}
-		applied(t, app, "0001", "0002", "0003", "0004")
+		applied(t, app, "0001", "0002", "0003", "0004", "0005")
 		upToDate(t, app, files)
 	})
 
@@ -197,7 +209,7 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 			require.NoError(t, err)
 			return scriptOf(t, app.Migration, res.Migration)
 		}
-		script, longerTitle := otherTool(versions[0]...), otherTool(notesTable(65))
+		script, longerTitle := otherTool(releases[0].tables...), otherTool(notesTable(65))
 		require.NoError(t, d.apply(ctx, db, script))
 
 		dir := filepath.Join(t.TempDir(), "migrations")
@@ -211,7 +223,7 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 		require.ErrorContains(t, err, "notes")
 
 		require.NoError(t, d.apply(ctx, db, script))
-		applied(t, app, "0000", "0001", "0002", "0003")
+		applied(t, app, "0000", "0001", "0002", "0003", "0004")
 		upToDate(t, app, files)
 
 		require.NoError(t, dropAll(ctx))

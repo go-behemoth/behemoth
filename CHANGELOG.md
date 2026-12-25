@@ -246,6 +246,7 @@ Tags are never moved or deleted after they are pushed.
 ### Fixed
 
 - `behemoth generate` and `behemoth migrate` refuse two migration files with the same number on the managed path (`duplicate_migration_number`). Two branches that each generated a migration leave such files behind. `migrate` applied one of them, and skipped the other without an error.
+- On SQL Server, a script that drops or alters a column with a default works on every database. It held the constraint name that SQL Server had generated in one of them, such as `DF__notes__pinned__49E3F248`. On any other database, `behemoth migrate` stopped and asked for a new review, and the script failed when you ran it by hand. A script in your folder can still hold such a name. If a database lacks its migration, run `behemoth migrate -confirm` there, and commit the script that the command writes when it stops.
 - A migration that renames a column renames the existing column to the declared one. It had the two names the wrong way round, so it failed when it was applied.
 - A migration that changes an index or a foreign key together with its columns runs in an order that works: it drops the index or the key before its columns change, and adds it after them.
 - On MySQL and SQL Server, a purge no longer fails when it deadlocks with a purge in another process. `Store.Purge` and the purges of one table run a delete that lost a deadlock again, up to three times.
