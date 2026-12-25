@@ -114,8 +114,6 @@ Choices:
 
 The check fails when a package is below its target, when a package has no target, and when a target names a package without statements. A new package therefore gets its target in the change that adds it, like a new module gets its line in `scripts/release.sh`. A target is not lowered to make a change pass: the change adds the tests.
 
-`storage` has 0%: nothing imports it, and it is to be deleted (`docs/ongoing.md`).
-
 ### Where the report is
 
 - The `coverage` job's summary has the tables of modules and packages.

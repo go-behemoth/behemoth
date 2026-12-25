@@ -22,6 +22,7 @@ identity                        90
 internal/openbyname             90
 internal/pathparam              90
 internal/secretcmd              90
+internal/weburl                 90
 keysource                       90
 outbound                        90
 plugins/adapters/chi            90
