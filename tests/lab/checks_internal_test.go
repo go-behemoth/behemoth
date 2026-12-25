@@ -178,7 +178,24 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 		{"an event that never arrived", func(l *Lab) {
 			l.eventLimit = 100 * time.Millisecond
 			l.SignUp().ID = "another"
-		}, "no data.user.created event arrived"},
+		}, "0 of 1 data.user.created events arrived"},
+		{"an event that was sent twice", func(l *Lab) {
+			events := l.Events(hooks.HookUserCreated, l.SignUp(), 1)
+			deliver(l, events[0])
+		}, "nothing was wrong, and the data.user.created event was sent 2 times"},
+		{"an event under two IDs", func(l *Lab) {
+			again := l.Events(hooks.HookUserCreated, l.SignUp(), 1)[0]
+			again.ID = "another"
+			deliver(l, again)
+		}, "one data.user.created event has the IDs"},
+		{"an event that arrived after it was given up", func(l *Lab) {
+			u := l.SignUp()
+			l.Event(hooks.HookUserCreated, u)
+			l.EventsGivenUp(u)
+		}, "arrived after it was given up"},
+		{"a fault that no request met", func(l *Lab) {
+			l.Provider(Acme).At("/jwks").Hang()
+		}, "acme/jwks hangs, and no request met this fault"},
 		{"a secret in an event", func(l *Lab) {
 			l.record.secret(l.SignUp().Email, "an address")
 		}, "the receiver of the webhooks got a secret (an address)"},
@@ -308,13 +325,13 @@ func TestMisuse(t *testing.T) {
 		l  *Lab
 		do func()
 	}{
-		"Pass needs a Bubble":    {run, func() { run.Pass(time.Hour) }},
-		"pass NeedsRedis to Run": {run, func() { run.Redis().Hang() }},
-		"pass NeedsReplicas(2)":  {run, func() { run.On(2) }},
-		"a Bubble has no Part":   {bubble, func() { bubble.Part("one", nil) }},
-		"a Bubble has no Load":   {bubble, func() { bubble.Load(1, time.Second, nil) }},
-		"a Bubble has no faults": {bubble, func() { bubble.Database().Refuse() }},
-		"a Bubble has no events": {bubble, func() { bubble.Event(hooks.HookUserCreated, &User{}) }},
+		"Pass needs a Bubble":                     {run, func() { run.Pass(time.Hour) }},
+		"pass NeedsRedis to Run":                  {run, func() { run.Redis().Hang() }},
+		"pass NeedsReplicas(2)":                   {run, func() { run.On(2) }},
+		"a Bubble has no Part":                    {bubble, func() { bubble.Part("one", nil) }},
+		"a Bubble has no Load":                    {bubble, func() { bubble.Load(1, time.Second, nil) }},
+		"the storages of a Bubble have no faults": {bubble, func() { bubble.Database().Refuse() }},
+		"a Bubble has no events":                  {bubble, func() { bubble.Event(hooks.HookUserCreated, &User{}) }},
 	} {
 		assert.Contains(t, ends(t, do.l, do.do), want)
 	}

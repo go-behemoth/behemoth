@@ -33,6 +33,7 @@ type User struct {
 	totpStep       int64 // the last step whose code was used
 	recovery       []string
 	sessionsEnd    time.Time // when the last operation that ended all their sessions was answered
+	eventsGivenUp  bool      // see EventsGivenUp
 }
 
 // presence is whether Behemoth has a user.
@@ -101,6 +102,9 @@ func (l *Lab) SignUpMany(n int) Users {
 	}
 	return Users{users, l}
 }
+
+// All returns every one of them.
+func (u Users) All() []*User { return u.all }
 
 // Any returns one of the users at random. -seed makes a run choose the same ones
 // in the same order.

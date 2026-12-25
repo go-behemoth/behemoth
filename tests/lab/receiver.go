@@ -30,6 +30,7 @@ const (
 
 // Event is an event that the webhooks plugin sent.
 type Event struct {
+	ID    string         `json:"-"` // the same each time that the event is sent
 	Point core.HookPoint `json:"type"`
 	Data  map[string]any `json:"data"`
 }
@@ -88,31 +89,40 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request) error {
 		if err := json.Unmarshal(body, &event); err != nil {
 			return err
 		}
-		r.events = append(r.events, event)
-		close(r.arrived)
-		r.arrived = make(chan struct{})
+		event.ID = req.Header.Get(webhook.HeaderID)
+		r.add(event)
 		return nil
 	}
 	return errors.New("no such path")
 }
 
-// await returns the first event of point about a user. It waits for one until
-// ctx is done, since Behemoth sends in the background.
-func (r *receiver) await(ctx context.Context, point core.HookPoint, userID string) (Event, error) {
+// add keeps an event, and wakes those who wait for one. r.mu is held.
+func (r *receiver) add(event Event) {
+	r.events = append(r.events, event)
+	close(r.arrived)
+	r.arrived = make(chan struct{})
+}
+
+// await returns the events of point about a user, once n of them have arrived.
+// It waits for them until ctx is done, since Behemoth sends in the background.
+func (r *receiver) await(ctx context.Context, point core.HookPoint, userID string, n int) ([]Event, error) {
 	for {
 		r.mu.Lock()
+		var found []Event
 		for _, event := range r.events {
 			if event.Point == point && event.userID() == userID {
-				r.mu.Unlock()
-				return event, nil
+				found = append(found, event)
 			}
 		}
 		arrived := r.arrived
 		r.mu.Unlock()
+		if len(found) >= n {
+			return found, nil
+		}
 		select {
 		case <-arrived:
 		case <-ctx.Done():
-			return Event{}, fmt.Errorf("no %s event arrived: %w", point, ctx.Err())
+			return found, fmt.Errorf("%d of %d %s events arrived: %w", len(found), n, point, ctx.Err())
 		}
 	}
 }
@@ -128,14 +138,30 @@ func (r *receiver) received() []string {
 // arrives.
 func (l *Lab) Event(point core.HookPoint, u *User) Event {
 	l.Helper()
-	if l.bubble {
-		l.Fatal("lab: a Bubble has no events")
+	return l.Events(point, u, 1)[0]
+}
+
+// EventsGivenUp says that Behemoth has stopped sending the events of u, because
+// the receiver failed for longer than it tries. The check at the end then expects
+// that none has arrived.
+func (l *Lab) EventsGivenUp(u *User) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.eventsGivenUp = true
+}
+
+// Events waits until n events of point about u have arrived, and returns all
+// that have. An event that is sent again counts each time, under one ID.
+func (l *Lab) Events(point core.HookPoint, u *User, n int) []Event {
+	l.Helper()
+	if !l.events {
+		l.Fatal("lab: a Bubble has no events: pass SendsEvents to it")
 	}
 	ctx, cancel := context.WithTimeout(l.Context(), l.eventLimit)
 	defer cancel()
-	event, err := l.outside.receiver.await(ctx, point, u.ID)
+	events, err := l.outside.receiver.await(ctx, point, u.ID, n)
 	if err != nil {
 		l.Fatalf("%s: %v", u.Email, err)
 	}
-	return event
+	return events
 }

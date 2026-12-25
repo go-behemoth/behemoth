@@ -144,6 +144,7 @@ type systemConfig struct {
 
 	SessionLife time.Duration // see SessionsLast, or 0 for the default
 	Connections int           // see MaxConnections, or 0 for the default
+	CallLimit   time.Duration // see CallsLast, or 0 for the default
 	HashCost    bool          // see DefaultHashCost
 }
 
@@ -202,7 +203,7 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 	opened.LimitConnections(cmp.Or(cfg.Connections, 20))
 
 	tel := telemetry.New(logger, nil, nil)
-	send := outbound.Options{Transport: outside}
+	send := outbound.Options{Transport: outside, Timeout: cfg.CallLimit}
 	post := func(path string) messaging.PostOptions {
 		return messaging.PostOptions{URL: messagesURL + path, Secret: secret(messageSecret), HTTPClient: outbound.NewClient(send, tel)}
 	}

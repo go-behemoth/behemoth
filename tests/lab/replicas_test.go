@@ -213,6 +213,7 @@ func TestRevocationsReachEveryReplica(t *testing.T) {
 // TestSessionsExpireOnEveryReplica uses a session on both replicas, so that it
 // is in the session cache, and again once it has expired.
 func TestSessionsExpireOnEveryReplica(t *testing.T) {
+	lab.MostlyWaits(t)
 	lab.Run(t, func(l *lab.Lab) {
 		c, u := l.SignedIn()
 		c.On(1).MustBe(u)

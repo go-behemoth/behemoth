@@ -2,6 +2,7 @@ package lab
 
 import (
 	"context"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -26,16 +27,20 @@ import (
 //   - MongoDB is skipped: its driver always waits on the network, and the clock
 //     then never moves.
 //   - There is no Redis, whatever -kv says, because it has a clock of its own.
-//   - The webhooks plugin sends no events. It looks for them in the database
-//     every 5 seconds, which is 700,000 times in six weeks.
+//   - The webhooks plugin sends no events, unless the scenario passes
+//     SendsEvents. It looks for them in the database every 5 seconds, which is
+//     700,000 times in six weeks.
 //   - A scenario has no Part, because a subtest can't share the clock.
-func Bubble(t *testing.T, scenario func(l *Lab)) {
+//   - The storages have no faults. The services outside Behemoth do. Send one
+//     request at a time to an OAuth provider that hangs: a second one can wait
+//     for the first at a lock, and the clock then never moves.
+func Bubble(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	t.Helper()
 	if len(chosen.combinations) == 0 {
 		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
 	}
 	inside := func(c *combination) { c.replicas, c.kv, c.in = 1, kvNone, inProcess }
-	for _, components := range meeting([]Need{inside}, chosen.combinations) {
+	for _, components := range meeting(append(needs, inside), chosen.combinations) {
 		t.Run(components.name(), func(t *testing.T) {
 			if components.database.Name == "mongo" {
 				t.Skip("lab: the fake clock doesn't work with MongoDB")
@@ -70,8 +75,9 @@ func (l *Lab) Pass(d time.Duration) {
 func (l *Lab) startInside(components combination, dsn string) {
 	l.Helper()
 	l.startOutside()
+	l.events = components.events
 	cfg := newConfig(components, dsn)
-	cfg.NoEvents = true
+	cfg.NoEvents = !components.events
 	if err := createTables(l.Context(), components.database, dsn); err != nil {
 		l.Fatalf("create the tables: %v", err)
 	}
@@ -101,6 +107,10 @@ func (l *Lab) startInside(components combination, dsn string) {
 	l.add(replica)
 }
 
+// SendsEvents makes the webhooks plugin send events in a Bubble, as it does in
+// Run. A day then takes about half a second.
+func SendsEvents(c *combination) { c.events = true }
+
 // inMemory passes each request to a handler, without a network.
 type inMemory struct{ handler http.Handler }
 
@@ -113,8 +123,29 @@ func (t inMemory) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	defer in.Body.Close()
 	answer := httptest.NewRecorder()
-	t.handler.ServeHTTP(answer, in)
+	if aborted := serveInMemory(t.handler, answer, in); aborted {
+		if err := req.Context().Err(); err != nil {
+			return nil, err
+		}
+		return nil, io.ErrUnexpectedEOF
+	}
 	res := answer.Result()
 	res.Request = req
 	return res, nil
+}
+
+// serveInMemory reports whether the handler ended the connection, as net/http
+// lets it do with a panic.
+func serveInMemory(handler http.Handler, w http.ResponseWriter, r *http.Request) (aborted bool) {
+	defer func() {
+		switch v := recover(); v {
+		case nil:
+		case http.ErrAbortHandler:
+			aborted = true
+		default:
+			panic(v)
+		}
+	}()
+	handler.ServeHTTP(w, r)
+	return false
 }

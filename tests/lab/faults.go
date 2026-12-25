@@ -144,6 +144,7 @@ func (l *Lab) Tables() []string {
 // database without one. what describes it in the timeline, such as "hangs".
 func (d Database) network(what string, inProxy func(*testutils.Proxy), inDriver fault) {
 	d.l.Helper()
+	d.l.needsStorageFaults()
 	if d.l.database == nil {
 		d.driver(what, inDriver)
 		return
@@ -157,6 +158,7 @@ func (d Database) network(what string, inProxy func(*testutils.Proxy), inDriver 
 
 func (d Database) driver(what string, f fault) {
 	d.l.Helper()
+	d.l.needsStorageFaults()
 	d.l.breaks("the database " + what)
 	if !d.l.sql {
 		d.l.Skip("lab: MongoDB has no database/sql driver, which causes this fault")
@@ -205,6 +207,7 @@ func (r Redis) Refuse() {
 // describes the fault in the timeline, such as "hangs".
 func (r Redis) proxy(what string) *testutils.Proxy {
 	r.l.Helper()
+	r.l.needsStorageFaults()
 	if r.l.redis == nil {
 		r.l.Fatal("lab: there is no Redis: pass NeedsRedis to Run, or run with -kv redis")
 	}
@@ -212,13 +215,18 @@ func (r Redis) proxy(what string) *testutils.Proxy {
 	return r.l.redis
 }
 
+// needsStorageFaults ends the test in a Bubble, whose storages can't fail.
+func (l *Lab) needsStorageFaults() {
+	l.Helper()
+	if l.bubble {
+		l.Fatal("lab: the storages of a Bubble have no faults")
+	}
+}
+
 // breaks records that something is broken from now on. what describes it in the
 // timeline, such as "Redis hangs".
 func (l *Lab) breaks(what string) {
 	l.Helper()
-	if l.bubble {
-		l.Fatal("lab: a Bubble has no faults")
-	}
 	l.timeline.note("%s", what)
 	l.faultMu.Lock()
 	defer l.faultMu.Unlock()
@@ -268,6 +276,12 @@ func (l *Lab) Restore() {
 	}
 	if l.sql {
 		l.setDriverFault(fault{})
+	}
+	unmet := l.outside.restore()
+	if _, byHand := l.TB.(attempt); !byHand && !l.Failed() {
+		for _, what := range unmet {
+			l.Errorf("%s, and no request met this fault", what)
+		}
 	}
 	l.timeline.note("the faults end")
 	start := time.Now()

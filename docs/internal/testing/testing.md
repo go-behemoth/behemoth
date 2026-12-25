@@ -201,6 +201,7 @@ func TestPasswordReset(t *testing.T) {
 - Each method returns an `Answer`, which is done, refused, or unknown. `MustBeDone` and `MustBeRefused` end the test when it is another one.
 - `l.Part` runs a part of a scenario as a subtest on the same system. The other parts go on when one fails.
 - An operation without a route, such as the deletion of a user, is a method of the lab in `operations.go`.
+- A test that spends seconds waiting calls `lab.MostlyWaits(t)` first. On SQLite, it then runs next to the others that do.
 
 The rate limits have their defaults, so a scenario that repeats one action for one user can run into them.
 
@@ -238,6 +239,39 @@ A request that fails during a fault may still have taken effect, and the lab acc
 
 A part that fails because of an entry in `docs/ongoing.md` runs with `l.KnownIssue("M45", name, part)`. Its failure becomes a skip that names the entry. When you fix the entry, change the call to `l.Part(name, part)`. If the entry also lets a user's sessions work after they ended, `l.KnownSessions(entry, u)` leaves them out of the checks at the end. For an entry that only one database has, `knownOn` in `faults_test.go` runs a normal part on the others.
 
+### Make an outside service fail
+
+```go
+func TestSignUpWithoutMail(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		l.MailReceiver().Refuse()
+		c, u := l.SignedIn()
+		l.MailReceiver().Await(1)
+		l.Restore()
+		c.SendVerification(u).MustBeDone()
+		c.VerifyEmail(c.Mail(u, lab.MailVerification)).MustBeDone()
+	})
+}
+```
+
+The services are `l.MailReceiver()`, `l.SMSReceiver()`, `l.CalloutReceiver()`, `l.EventReceiver()`, and `l.Provider(id)` for the OAuth provider `lab.Acme` or `lab.Globex`. `l.Provider(lab.Acme).At("/token")` is one path of a provider.
+
+| Method | What the service does with each request |
+| --- | --- |
+| `Delay(d)` | answers it `d` later |
+| `Hang()` | answers it after `Restore`, if the caller still waits |
+| `Refuse()` | ends the connection |
+| `Fail(status)` | answers with the status |
+| `LoseAnswers()` | does what it asks, then ends the connection |
+
+- A method replaces the fault that the same service had before, and `l.Restore` ends all of them.
+- `Await(n)` waits until n requests have met the fault. Call it before `Restore` when Behemoth sends in the background, as it does with most messages and with events. Otherwise the message may arrive after the fault.
+- `Restore` fails the test when no request met a fault.
+- `l.Events(point, u, n)` waits until n events about a user have arrived. An event that was sent twice counts twice, and both have the same `ID`.
+- `undisturbed` in `services_test.go` runs a request of each kind, and expects each to be done within 3 seconds. Use it to show that nothing waits for the service that fails.
+
+`services_test.go` has the scenarios of this kind.
+
 ### Use several replicas
 
 ```go
@@ -262,6 +296,7 @@ The last arguments of `lab.Run` are what the scenario needs. They win over the f
 - `lab.NeedsRedis`: a Redis.
 - `lab.SessionsLast(d)`: sessions that end `d` after their sign-in. Use 10 seconds or more, so that a slow sign-in doesn't use up the session.
 - `lab.MaxConnections(n)`: at most n connections from each replica to a SQL database, where the default is 20.
+- `lab.CallsLast(d)`: a call to an OAuth provider ends after `d`, where the default is 10 seconds.
 - `lab.NeedsMemoryLimit(n)`: replicas in containers with n MiB of memory each, and every processor of the machine.
 - `lab.DefaultHashCost`: password hashing at its default cost, where the lab otherwise uses the lowest. The lab then accepts `503` with `server_busy`, which Behemoth answers when too many hashes wait.
 
@@ -319,9 +354,10 @@ The clock covers one process, so one replica runs in the test's process, whateve
 
 - It skips MongoDB, whose driver always waits on the network. The fake clock then never moves.
 - There is no Redis, whatever `-kv` says, because Redis has a clock of its own.
-- The webhooks plugin sends no events. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
+- The webhooks plugin sends no events, unless you pass `lab.SendsEvents` as the last argument. It looks for them in the database every 5 seconds, which is 700,000 times in six weeks.
 - There is no `l.Part`. Go doesn't allow subtests on the fake clock.
-- The storages can't fail.
+- The storages can't fail. The outside services can, for days at a time.
+- The clock doesn't move while a goroutine waits for a lock. Send one request at a time to an OAuth provider that hangs.
 - There is no `l.Load`.
 
 `time_test.go` has the scenarios of this kind. `TestLifetimes` uses everything that expires a second before its end and a second after. When you add something that expires, add a case for it there.
@@ -337,7 +373,7 @@ The lab compares the system with what the clients were told:
 - A link that was used doesn't work again.
 - Each user can sign in with their newest password, and with no earlier one. A deleted user can't sign in.
 - No request ended without a clear answer, and no replica logged an error, except while something was broken.
-- The receiver of webhooks got an event for each user who was created or deleted. After a fault, this can take a minute longer, because a sender's claim on an event lasts that long.
+- The receiver of webhooks got an event for each user who was created or deleted. It got one twice only after a fault, and with the same ID. After a fault, this can take a minute longer, because a sender's claim on an event lasts that long.
 - The fake services refused no request. They check signatures, client secrets, and PKCE verifiers.
 - Each replica stopped with exit code 0, and wrote no panic and no race report.
 - No password, token, or code appears in a log, at the debug level, or in what the receiver of webhooks got.
@@ -399,6 +435,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: gateways, faults of the outside services, key management, and replicas that are killed or restarted.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: gateways, key management, and replicas that are killed or restarted.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.
