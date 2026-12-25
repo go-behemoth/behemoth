@@ -23,6 +23,11 @@ import (
 // it is when PrepareConfig.SkipSecretVersions is set or the migration that
 // creates it hasn't run.
 
+// secretVersionAttempts bounds the tries of RecordSecretVersions, whose
+// writes can lose a deadlock on MySQL to another process that records the
+// same version.
+const secretVersionAttempts = 8
+
 // RecordSecretVersions records the versions fingerprints lists, each with
 // the fingerprint of its secret (crypto.SecretFingerprint), and returns
 // every row as ListSecretVersions does. A version without a row gets one,
@@ -39,7 +44,8 @@ import (
 //
 // Call it outside a transaction: another process can write a version
 // between the read and the write, and on PostgreSQL the duplicate key that
-// follows aborts the transaction it happens in.
+// follows aborts the transaction it happens in. Outside one, a write that
+// loses a deadlock runs again.
 func (s *Store) RecordSecretVersions(ctx context.Context, fingerprints map[int]string) ([]*models.SecretVersion, error) {
 	const op = "Store.RecordSecretVersions"
 	versions := slices.Sorted(maps.Keys(fingerprints))
@@ -48,6 +54,18 @@ func (s *Store) RecordSecretVersions(ctx context.Context, fingerprints map[int]s
 			return nil, err
 		}
 	}
+	for attempt := 1; ; attempt++ {
+		rows, err := s.recordSecretVersions(ctx, versions, fingerprints)
+		if !s.lostDeadlock(err) || attempt == secretVersionAttempts {
+			return rows, err
+		}
+	}
+}
+
+// recordSecretVersions is one try of RecordSecretVersions. versions are the
+// keys of fingerprints, in order. A second try reads the rows again, so it
+// writes only what the first one didn't.
+func (s *Store) recordSecretVersions(ctx context.Context, versions []int, fingerprints map[int]string) ([]*models.SecretVersion, error) {
 	rows, err := s.ListSecretVersions(ctx)
 	if err != nil {
 		return nil, err

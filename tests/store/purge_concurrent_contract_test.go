@@ -362,7 +362,8 @@ func (d *deadlockDB) UpdateOne(ctx context.Context, m behemoth.Model, expr claus
 }
 
 // The writes that can meet a purge on an expired row start again when one of
-// their statements loses a deadlock, and return it inside a transaction.
+// their statements loses a deadlock, and return it inside a transaction. So
+// does RecordSecretVersions, which several processes call at once.
 func TestWritesOverOldRowsRetryAfterADeadlock(t *testing.T) {
 	ctx := context.Background()
 	tables, resolver := coreSchema(t)
@@ -380,6 +381,13 @@ func TestWritesOverOldRowsRetryAfterADeadlock(t *testing.T) {
 	reserve := func(st *store.Store) error {
 		return st.ReserveValue(ctx, models.UserEmail, "ada@example.com", "u1", st.Now().Add(time.Hour))
 	}
+	record := func(st *store.Store, fingerprint string) error {
+		rows, err := st.RecordSecretVersions(ctx, map[int]string{1: fingerprint})
+		if err == nil && (len(rows) != 1 || rows[0].Fingerprint != fingerprint) {
+			return fmt.Errorf("recorded %v", rows)
+		}
+		return err
+	}
 	for _, tc := range []struct {
 		name, op string
 		old      bool // an expired row is there
@@ -393,6 +401,10 @@ func TestWritesOverOldRowsRetryAfterADeadlock(t *testing.T) {
 		{"a reservation", "find", true, reserve},
 		{"a reservation", "update", true, reserve},
 		{"a reservation", "create", false, reserve},
+		{"a secret version", "create", false, func(st *store.Store) error { return record(st, "f1") }},
+		{"a secret version", "update", false, func(st *store.Store) error {
+			return errors.Join(record(st, ""), record(st, "f1")) // the second one adds the fingerprint
+		}},
 	} {
 		t.Run(tc.name+" "+tc.op, func(t *testing.T) {
 			db := &deadlockDB{Database: contractBackends()["sql/sqlite"](t, tables, resolver)}
