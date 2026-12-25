@@ -17,7 +17,7 @@ When the driver decodes into an untyped value it has to pick a Go type for each 
 | string, bool, int64, double | `string`, `bool`, `int64`, `float64` | the same | yes, nothing to do |
 | date | `primitive.DateTime` | `time.Time` | yes, by the registry |
 | int32 | `int32` | `int64` | yes, by the registry |
-| embedded document | `primitive.M` | `map[string]any` or `behemoth.M` | no |
+| embedded document | `map[string]any`, the type of the map it is decoded into | `map[string]any` | yes, nothing to do |
 | array | `primitive.A` | `[]any` | no |
 | binary | `primitive.Binary` | `[]byte` | no |
 | ObjectID | `primitive.ObjectID` | `string` | no |
@@ -61,16 +61,15 @@ Filters are not affected: MongoDB compares numbers across integer types, so a co
 
 **An application that set its own registry on the client.** The adapter's database handle uses the adapter's registry and not the client's. The application's own use of its client is unchanged. The adapter's reads and writes do not see the application's custom codecs. Behemoth writes its models through `ToMap`, which produces plain Go values, so a custom codec has nothing to act on there. If an application needs one for a model it stores through the adapter, `NewMongoAdapter` needs a way to take a registry and add the adapter's entries to it. That option does not exist yet.
 
-**A model that stores a nested document, an array, binary data or an ObjectID.** The value arrives as the driver type in the table above, the assertion in `FromMap` fails silently and the field is empty after a read. `primitive.M` is a named type, so a `case map[string]any` in a type switch does not match it. Behemoth's own models avoid this by storing metadata as JSON text (`AuditLog.Metadata`, `Token.MetadataJSON`). The symptom is a field that is written correctly (visible in the database) and comes back empty.
+**A model that stores an array, binary data or an ObjectID.** The value arrives as the driver type in the table above, the assertion in `FromMap` fails silently and the field is empty after a read. Behemoth's own models avoid this by storing metadata as JSON text (`AuditLog.Metadata`, `Token.MetadataJSON`). The symptom is a field that is written correctly (visible in the database) and comes back empty.
 
 The fix is one more entry in `newRegistry` per type, for example:
 
 ```go
-registry.RegisterTypeMapEntry(bson.TypeEmbeddedDocument, reflect.TypeOf(map[string]any{}))
 registry.RegisterTypeMapEntry(bson.TypeArray, reflect.TypeOf([]any{}))
 ```
 
-These two are not registered today because no model needs them and they have not been run against the test suites. Add a round-trip test with the entry: a model that stores the type, written and read back through the adapter.
+It is not registered today because no model needs it and it has not been run against the test suites. Add a round-trip test with the entry: a model that stores the type, written and read back through the adapter.
 
 **A collection written by another program.** A number stored as int32 (the default for small integers in some drivers and in the shell) is read as `int64`, like one the adapter stored. A number stored as a double (the old shell's default for every number) still arrives as `float64`, and a model asserting `int64` reads zero. This only concerns data that did not come from Behemoth.
 

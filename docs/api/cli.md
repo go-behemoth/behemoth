@@ -316,7 +316,7 @@ Commit the migrations folder. The same files set up every database of your appli
 
 Behemoth applies and records each migration on its own. If one fails, those before it stay, and the error names the one that failed. The next run starts with it.
 
-MySQL can't undo the statements of a migration that failed partway. The error lists the operations that stay applied. Undo them by hand, then run `migrate` again. If the database was empty before the run, you can create it again instead.
+On MySQL, a migration that fails partway needs a repair before the next run. See [Repair a MySQL migration that stopped partway](#repair-a-mysql-migration-that-stopped-partway).
 
 On PostgreSQL, MySQL, and SQL Server, several runs can start at the same time, for example one for each replica of your service. Each migration is still applied once.
 
@@ -325,6 +325,17 @@ On PostgreSQL, MySQL, and SQL Server, several runs can start at the same time, f
 - Tables without a record: the database has tables that the files create, but no migration is recorded in it. This happens when somebody runs a script by hand, or when a first run stops partway on MySQL. No command records a migration as applied, so create the database again.
 - A gap: the database has a later migration, such as `0003`, and lacks an earlier one, such as `0002`.
 - Two files with one number: see [Merge branches that each have a migration](#merge-branches-that-each-have-a-migration).
+
+### Repair a MySQL migration that stopped partway
+
+MySQL can't undo the statements that a failed migration already ran. The migration is not recorded, so the next `migrate` starts it from its first statement and fails there, for example with "Table 'accounts' already exists". To repair the database, follow these steps:
+
+1. Find the operations that stay applied. The error of the failed run lists them. If the run was killed before it could print the error, compare the database with the migration's script, whose statements run in order.
+2. Undo these operations by hand. If the database was empty before the run, you can create it again instead.
+3. Remove the cause of the failure.
+4. Run `migrate -confirm`.
+
+A run that Kubernetes stops at the deadline of its Job can leave the database in this state too. Set a deadline longer than your slowest migration takes.
 
 ### Merge branches that each have a migration
 
@@ -393,8 +404,7 @@ This mode has these limits:
 - The preview isn't pinned. If your declarations or the database change after you read the output of `migrate`, `migrate -confirm` runs other SQL.
 - No custom migrations: `Prepare` refuses `PrepareConfig.Migrations`. Only the files of a folder record which ones ran.
 - No existing tables: if the database has some of your declared tables and no record of a migration, `migrate` names them and stops. Use a folder for such a database.
-- A first run that stops partway on MySQL needs a repair. MySQL can't undo the tables that the run already created, so the next `migrate` finds them and stops. If the database is new and empty, drop it, create it again, and run `migrate`.
-- A later run that stops partway on MySQL needs one too. The error lists the operations that stay applied. Undo them by hand, then run `migrate` again.
+- A run that stops partway on MySQL needs a [repair](#repair-a-mysql-migration-that-stopped-partway). Without a folder there is no script to compare the database with, so keep the output of `migrate`. After a first run that stopped, the next `migrate` finds the tables it created and stops.
 - No way back to a folder: you can move a database from a folder to `NoFolder`. A folder can't take over again, since it lacks the migrations that ran without it.
 
 ## `secret generate`

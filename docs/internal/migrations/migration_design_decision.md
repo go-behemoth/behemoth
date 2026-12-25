@@ -604,6 +604,13 @@ Every operation is one statement, and MySQL 8 runs a single DDL statement atomic
 
 **Decision:** the named key (`uniqueKeyName`, from physical names). A name over 64 characters, which MySQL rejects, is cut and ends in a hash of the full name. `classifyKeys` reads a single-column unique key as `Column.Unique` when it has that name or the column's own name (what an inline `UNIQUE` on an existing table produced); any other unique key is an `Index`. `MODIFY COLUMN` never mentions uniqueness, so an alter without `PrevColumn` leaves it alone, as on Postgres.
 
+`[Known limitation]` `RENAME COLUMN` leaves the key under the old column's name, because the builder can't tell whether the column is unique. Two things follow:
+
+- The column reads back as not unique with an extra index, so a generate-only run plans an alter that adds a second key.
+- An alter that makes the column not unique fails with error 1091, because it drops `<table>_<new column>_key`. A managed migration then stays pending. The same happens to a key named after the column, from an inline `UNIQUE`.
+
+`ALTER TABLE ... RENAME INDEX` repairs both. The SQL Server driver renames the index together with the column.
+
 ### Adding a `NOT NULL` column without a default
 
 **Context:** Postgres and SQLite reject adding such a column to a table with rows, and the driver suite expects that. MySQL fills the rows with the type's implicit value (`''`, `0`) instead, even in strict mode (observed).
@@ -707,7 +714,7 @@ Observed behavior behind that table (probe, SQL Server 2019): `ALTER COLUMN` acc
 
 **Revisit if:** check constraints come back into the canonical model.
 
-`[Known limitation]` `text`, `json`, `bytes`, and `blob` columns are `MAX` types, which SQL Server can't index, make unique or use in a key at all; there is no prefix index as on MySQL. Give such a column the override `Overrides["sqlserver"].Type = string` (with a `Length`) when it has to be indexed. The driver suite does this for the text columns it indexes (`indexableText`).
+`[Known limitation]` `text`, `json`, `bytes`, and `blob` columns are `MAX` types, which SQL Server can't index, make unique or use in a key at all; there is no prefix index as on MySQL. Give such a column the override `Overrides["sqlserver"].Type = string` when it has to be indexed, and a `Length` of at most 850 on the column itself, since an override has no length. An index entry holds 1,700 bytes, and SQL Server refuses a longer value at the write (error 1946). The driver suite does this for the text columns it indexes (`indexableText`).
 
 
 ## Planning stage

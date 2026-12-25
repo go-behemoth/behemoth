@@ -236,3 +236,4 @@ The plugin has these limits:
 - No sign-up with a phone number and no email: `users.email` is required.
 - No national number formats: format the number as E.164 on the client.
 - No text message is sent as a notice when a number is changed or a password is reset.
+- The time of `POST /phone-number/send-otp` and `POST /phone-number/request-password-reset` can show whether a number has an account. The response is the same, but the request takes longer when the plugin stores a code and queues a message, and that depends on who has the number. `WaitForSend` makes the difference larger. The [rate limits per client address](#rate-limits) bound how many numbers one client can try.

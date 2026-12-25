@@ -41,6 +41,72 @@ With `modernc.org/sqlite`, the DSN parameter is `_pragma=foreign_keys(1)`. A `PR
 
 To start without them, set `BootConfig.AllowUnenforcedForeignKeys`. `Boot` then logs a warning. Use it for a throwaway database, not for one that holds users.
 
+### Transactions at the same moment
+
+Open the database with `_txlock=immediate` as well:
+
+```go
+db, err := sql.Open("sqlite3", "file:app.db?_foreign_keys=on&_txlock=immediate")
+```
+
+Some transactions read before they write, such as the one that deletes a user. Without the setting, two transactions at the same moment can fail with "database is locked", and the client gets a `500`. With it, the second one waits for the first, for up to 5 seconds.
+
+`modernc.org/sqlite` takes the same parameter. It doesn't wait by default, so add `_pragma=busy_timeout(5000)`.
+
+## MySQL
+
+### Unique text and binary columns
+
+MySQL indexes only the first 255 characters of a `schema.ColTypeText` column, and the first 255 bytes of a `schema.ColTypeBytes` or `schema.ColTypeBlob` column. If you declare such a column `Unique`, or put it in a unique index, two values with the same beginning count as duplicates, even when they differ later. The second write fails.
+
+To compare whole values, declare the column as `schema.ColTypeString` with a `Length`. MySQL accepts a unique string column of up to 768 characters.
+
+### Rename a unique column
+
+When you rename a column declared `Unique`, its index keeps the old name. The column stays unique, but later runs look for the index under its new name:
+
+- A migration that makes the column not unique fails with "Can't DROP 'crates_code_key'; check that column/key exists" (error 1091). `migrate` then stops at this migration on every run.
+- With `migration.PathGenerateOnly`, `generate` plans a second index for the column.
+
+To prevent both, rename the index in each database after you rename the column. For a column of the table `crates` that you renamed from `sku` to `code`, run this statement:
+
+```sql
+ALTER TABLE crates RENAME INDEX crates_sku_key TO crates_code_key;
+```
+
+If a migration already failed this way, run the statement, then run `migrate` again.
+
+A table that you created yourself with an inline `UNIQUE` can fail with the same error, because MySQL names that index after the column. Rename the index from the column's name to the name in the error.
+
+### Migrations that fail partway
+
+MySQL can't undo the statements that already ran. See [Repair a MySQL migration that stopped partway](cli.md#repair-a-mysql-migration-that-stopped-partway).
+
+## SQL Server
+
+### Text, JSON, and binary columns in an index
+
+SQL Server can't index a column of type `schema.ColTypeText`, `schema.ColTypeJson`, `schema.ColTypeBytes`, or `schema.ColTypeBlob`. If you declare one `Unique`, or put it in an index or a key, `generate` fails with error 1919.
+
+Declare the column as `schema.ColTypeString` with a `Length` of 850 or less. An index entry holds 1,700 bytes, and SQL Server refuses a longer value when you write it.
+
+To keep the column a text column on the other databases, change its type for SQL Server only. The other databases ignore `Length` on a text column:
+
+```go
+schema.Column{
+	Name: "note", Type: schema.ColTypeText, Length: 850, Unique: true,
+	Overrides: map[string]schema.ColumnOverride{
+		"sqlserver": {Type: schema.ColTypeString},
+	},
+}
+```
+
+### Foreign keys to a nullable column
+
+On SQL Server, a foreign key can't reference a column that is both `Nullable` and `Unique`. `generate` fails with error 1776. Behemoth leaves rows without a value out of that column's index, so that several rows can have none. SQL Server doesn't accept such an index as the target of a foreign key.
+
+Reference the table's primary key, or make the column not nullable.
+
 ## Run the tests against another release
 
 The container suites in `tests/` start the minimum release of each database. Set an environment variable to start another release. These are the newest releases:
