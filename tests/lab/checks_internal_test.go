@@ -38,6 +38,18 @@ func (c *complaints) Fatalf(format string, args ...any) {
 	runtime.Goexit()
 }
 
+// refuseUnrecorded makes the database unreachable as Database.Refuse does, but
+// the lab doesn't record the fault. The function it returns ends the fault.
+func refuseUnrecorded(l *Lab) (restore func()) {
+	l.Helper()
+	if l.database != nil {
+		l.database.Refuse()
+		return l.database.Restore
+	}
+	l.setDriverFault(fault{Refuse: true})
+	return func() { l.setDriverFault(fault{}) }
+}
+
 // ends runs do on a goroutine of its own, which do may end, and returns the
 // complaints.
 func ends(t *testing.T, l *Lab, do func()) string {
@@ -164,9 +176,9 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			l.Database().Refuse()
 			l.Client().SignIn(l.NewUser()).MustFail()
 			l.Restore()
-			l.setDriverFault(fault{Refuse: true}) // the lab doesn't know
+			restore := refuseUnrecorded(l)
 			l.Client().SignIn(l.NewUser())
-			l.setDriverFault(fault{})
+			restore()
 		}, "nothing was wrong, and a request had no clear answer"},
 		{"a secret in the log", func(l *Lab) {
 			l.Client().SignIn(l.NewUser()) // refused, and Behemoth logs why
@@ -219,18 +231,23 @@ func TestErrorsDuringAFaultAreExcused(t *testing.T) {
 }
 
 // A fault replaces the one before it, whether the proxy or the driver causes
-// them. Without that, the second sign-up would be slow.
+// them.
 func TestAFaultReplacesTheOneBefore(t *testing.T) {
-	const slow = 700 * time.Millisecond // a rate-limit count gives up before that
 	Run(t, func(l *Lab) {
-		l.Database().Delay(slow)
+		// The replica can still hold connections that Refuse closed, so works
+		// repeats the sign-up until one succeeds.
+		works := func() {
+			l.Helper()
+			require.Eventually(l, func() bool { return l.works(l.replicas[0]) == nil }, 10*time.Second, 20*time.Millisecond)
+		}
+		l.Database().Refuse()
 		l.Client().SignUp(l.NewUser()).MustFail()
 		l.Database().Break("no_such_table", 0)
-		l.Client().SignUp(l.NewUser()).MustBeDone()
+		works()
 		l.Database().Break("users", 0)
 		l.Client().SignUp(l.NewUser()).MustFail()
 		l.Database().Delay(time.Millisecond)
-		l.Client().SignUp(l.NewUser()).MustBeDone()
+		works()
 	})
 }
 
@@ -240,8 +257,8 @@ func TestRestoreFindsASystemThatStaysBroken(t *testing.T) {
 	l.recoveryLimit = 50 * time.Millisecond
 	l.start(chosen[0])
 	l.breaks()
-	l.setDriverFault(fault{Refuse: true})
-	l.sql = false // so that Restore does not end the fault
+	refuseUnrecorded(l)
+	l.database, l.sql = nil, false // so that Restore does not end the fault
 	assert.Contains(t, ends(t, l, l.Restore), "replica 1 does not work")
 }
 
