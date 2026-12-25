@@ -1122,18 +1122,21 @@ type MigrationDeps struct {
 
 ### Path I: managed
 
-Both commands start by reading the run state (`DetermineRunState`): whether the ledger table exists, and which files are in the folder.
+Both commands start by reading the run state (`DetermineRunState`): whether a migration is recorded, and which files are in the folder. The snapshot's version tells whether one is recorded. The ledger table can exist without a row: MySQL creates it before the first statement of a migration, which can fail.
 
 | State | `generate` (`RunManagedGenerate`) | `migrate` (`RunManagedApply`) |
 | --- | --- | --- |
-| No ledger, empty folder, no declared table exists | Plans the first migration from scratch. Writes it with `--confirm`. | Nothing to apply. |
-| No ledger, empty folder, declared tables exist | Builds the baseline from the live tables (`PartitionForBaseline`, `buildBaselineMigrationOnly`). Writes it with `--confirm`. | Nothing to apply. |
-| No ledger, one baseline file | Builds the baseline again and compares. Unchanged: reports that it is waiting. Changed: writes it again with `--confirm`, to be reviewed again. | Builds the baseline again and compares. Unchanged: records it with `--confirm` (`RecordBaseline`, no DDL). Changed: refuses, and points to `generate`. |
-| No ledger, one file that is not a baseline | Reports that it is waiting to be applied. | Applies it with `--confirm`. The driver creates the ledger with it. |
-| No ledger, several files | Error, `unapplied_migrations_no_ledger`. | The same error. |
-| Ledger, no files | Error, `ledger_without_files`. | The same error. |
-| Ledger and files, one unapplied | Reports that it is waiting. Generates nothing: the snapshot the next migration is compared with would be out of date. | Applies it with `--confirm`, after the script check below. |
-| Ledger and files, all applied | Plans the next migration from the snapshot. Writes it with `--confirm`, or reports no changes. | Nothing to apply. |
+| Nothing recorded, empty folder, no declared table exists | Plans the first migration from scratch. Writes it with `--confirm`. | Nothing to apply. |
+| Nothing recorded, empty folder, declared tables exist | Builds the baseline from the live tables (`PartitionForBaseline`, `buildBaselineMigrationOnly`). Writes it with `--confirm`. | Nothing to apply. |
+| Nothing recorded, a baseline alone | Builds the baseline again and compares. Unchanged: reports that it is waiting. Changed: writes it again with `--confirm`, to be reviewed again. | Builds the baseline again and compares. Unchanged: records it with `--confirm` (`RecordBaseline`, no DDL). Changed: refuses, and points to `generate`. |
+| Nothing recorded, a baseline and more files | Reports that they are waiting. Never writes the baseline again: the files after it build on it. | Compares the live tables with the baseline (`checkBaselineTables`). With `--confirm`, records it and applies the others. A missing or different table: error, `baseline_mismatch`. |
+| Nothing recorded, files without a baseline | Reports that they are waiting to be applied. | Applies them in order with `--confirm`. The driver creates the ledger with the first one. |
+| Nothing recorded, and a table that the files create exists | Error, `unapplied_migrations_no_ledger`, which names the tables. | The same error. |
+| Two files with one number | Error, `duplicate_migration_number`. | The same error. |
+| Ledger table, no files | Error, `ledger_without_files`. | The same error. |
+| Recorded, some files unapplied | Reports that they are waiting. Generates nothing: the snapshot the next migration is compared with would be out of date. | Applies them in order with `--confirm`, each after the script check below. |
+| Recorded, and the unapplied files don't follow the applied ones | Error, `migration_history_mismatch`. | The same error. |
+| Recorded, all files applied | Plans the next migration from the snapshot. Writes it with `--confirm`, or reports no changes. | Nothing to apply. |
 
 `[Convention, important]` A stale baseline is never recorded. Both commands build the baseline again from the live database and compare it with the file on disk, because the file is a record of the database as it was reviewed. Only `generate` writes the new one.
 
@@ -1147,11 +1150,31 @@ Both commands start by reading the run state (`DetermineRunState`): whether the 
 - *Write it at generate and overwrite it at migrate.* The file ends up as what ran, but what ran was never reviewed.
 - *Write it at generate, and have migrate compare.* `migrate` renders again against the database as it is and applies only when the result equals the script on disk.
 
-**Decision:** the third. `RunManagedGenerate` writes the `.json` and the script together (`writeForReview`), rendering first so that a failure writes neither, as `RunGenerateCLI` does. `RunManagedApply` renders again and compares byte for byte (`scriptWentStale`). The header carries the migration's `CreatedAt`, which is in the file, so an unchanged migration renders identically. On a difference it writes the new script, applies nothing and reports it; the next `migrate` finds them equal. This is the baseline's rule applied to scripts: what is applied is what was reviewed. On PostgreSQL the script is built from the operations alone and cannot differ.
+**Decision:** the third. `RunManagedGenerate` writes the `.json` and the script together (`writeForReview`), rendering first so that a failure writes neither, as `RunGenerateCLI` does. `RunManagedApply` renders again and compares byte for byte (`compareScript`). The header carries the migration's `CreatedAt`, which is in the file, so an unchanged migration renders identically. On a difference it writes the new script, stops before that migration and reports it; the next `migrate` finds them equal. This is the baseline's rule applied to scripts: what is applied is what was reviewed. On PostgreSQL the script is built from the operations alone and cannot differ.
 `[Convention]` A migration without a script on disk is applied without the check and gets its script then: a driver that does not render, a file from before this change, or a script someone deleted. A render failure at `migrate` is a warning, as before.
 `[Convention, important]` The script on this path is a rendering for review. `migrate` applies the operations in the `.json`. Running the script by hand leaves the ledger without the migration, and the next `migrate` applies it again.
 
-`[Convention]` The fourth row is a new database after its first `generate`: no ledger table exists yet because drivers create it with the first migration they record. `DetermineRunState` returns the ongoing state for it. Several files without a ledger are still refused: the tool never leaves that state behind. `[Known limitation]` A single file that was applied by hand, before the application moved to this path, is taken for unapplied too. Applying it fails in the database because its tables exist, and on a driver with full atomicity nothing is recorded.
+#### One run applies every migration that waits
+
+**Context:** one folder serves several databases: each developer's, a CI run's, and production. `migrate` used to apply one migration at most. It refused a new database when the folder had two or more files, and a database that was two or more behind. The committed folder could only update the database it was generated against.
+
+**Options considered:**
+
+- *A flag that says the database is new.* A run without the flag fails, and the flag doesn't help a database that skipped a release.
+- *Apply one migration per run, and let the caller repeat it.* A deployment then needs a loop, and has to tell "applied one" from "nothing left".
+- *Apply every migration that waits, in order.* This is what other migration tools do. A folder with several files is then normal, so the refusal needs other checks.
+
+**Decision:** the third. `RunManagedApply` applies one migration at a time and reads `Pending` again after each. Each is compared with its script just before it is applied, because the ones before it change the database that the script is rendered against. `RunResult.Applied` lists what a run applied, and `RunResult.Waiting` what a run without `--confirm` would apply.
+
+`[Convention, important]` Each migration is applied and recorded on its own. A failure keeps those before it, and the next run starts with the one that failed. The error names it and what the run had applied (`afterApplying`).
+
+`[Convention, important]` These checks replace the old refusal:
+
+- `existingTables`: with nothing recorded, no table that the files create may exist. Another tool made it, somebody ran a script by hand, or a first run stopped partway on MySQL. The check runs before the first migration, so a refused run changes nothing. No command records a migration that somebody ran by hand, so such a database has to be created again. A table that a migration drops before it creates it doesn't count, and neither do the baseline's tables.
+- `checkOrder`, in `Pending`: the applied migrations have to be the first ones in the folder. With nothing pending it accepts any ledger, since a rolled-back release has fewer files than the database has rows. It also accepts a folder whose oldest files were deleted.
+- `checkNumbers`: no two files have one number. The ledger and `Pending` go by number, so one of the two would be skipped without an error.
+
+`[Convention]` Several runs can start at once. The driver's lock lets one apply at a time, and the ledger refuses a migration that is recorded already. When `Apply` fails and the ledger has the migration by then, the run goes on with the next one. A script that differs because another run applied the migration in between is not written again. On MySQL, another run's tables are visible before its ledger row, so `DetermineRunState` waits once for that run (`waitForMigration`) before it refuses them.
 
 ### The managed path without a folder
 

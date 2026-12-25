@@ -32,7 +32,8 @@ const (
 
 	// A migration file exists on disk that the snapshot doesn't reflect yet.
 	CodeMigrationUnappliedPending = "unapplied_migrations_pending"
-	// Migration files exist but no ledger table does: no safe starting point.
+	// No migration is recorded, but tables that the migration files create
+	// exist already.
 	CodeMigrationUnappliedNoLedger = "unapplied_migrations_no_ledger"
 	// A ledger table exists but the migration folder is empty.
 	CodeMigrationLedgerWithoutFiles = "ledger_without_files"
@@ -41,10 +42,16 @@ const (
 	CodeMigrationTablesWithoutLedger = "tables_without_ledger"
 	// The ledger's last migration is not the one the snapshot is of.
 	CodeMigrationLedgerSnapshotMismatch = "ledger_snapshot_mismatch"
-	// More than one migration is pending where at most one is expected.
-	CodeMigrationMultipleUnapplied = "multiple_unapplied_migrations"
+	// Two migration files have the same number.
+	CodeMigrationDuplicateNumber = "duplicate_migration_number"
+	// The applied migrations are not the first ones in the migration folder,
+	// so the ones that are left can't be applied in order.
+	CodeMigrationHistoryMismatch = "migration_history_mismatch"
 	// A baseline awaiting confirmation no longer has any live table behind it.
 	CodeMigrationBaselineCandidatesVanished = "baseline_candidates_vanished"
+	// The database lacks a table that a baseline records, or has it with
+	// another definition, and later migrations build on the baseline.
+	CodeMigrationBaselineMismatch = "baseline_mismatch"
 	// The driver failed to apply a migration.
 	CodeMigrationApplyFailed = "apply_failed"
 

@@ -174,7 +174,7 @@ To decide when a project with an existing history adopts a format. Until then th
 
 ### Generate-only only
 
-**Context:** on the managed path, `migrate` applies the migration from its `.json` and first compares the plain script with a fresh rendering (`scriptWentStale`).
+**Context:** on the managed path, `migrate` applies the migration from its `.json` and first compares the plain script with a fresh rendering (`compareScript`).
 
 **Decision:** the managed path keeps the plain script, and a format is a configuration error there. Files of a tool in the same folder would invite applying a migration twice, once by `migrate` and once by the tool.
 

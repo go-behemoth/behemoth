@@ -245,21 +245,55 @@ A later change to the same column is a new question. A "Leave as-is" answer stay
 
 ```bash
 behemoth generate -confirm   # write the next migration, for you to review
-behemoth migrate             # show the migration that is waiting
-behemoth migrate -confirm    # apply it
+behemoth migrate             # show the migrations that are waiting
+behemoth migrate -confirm    # apply them, in order
 ```
 
 `generate` works as described above, with one difference: while a written migration is unapplied, it generates no further one and tells you to run `migrate` first.
 
 The `.sql` file is there for you to read. `migrate` applies the migration from the `.json` file, so editing the script changes nothing. If you run the script yourself, Behemoth's record does not include it, and the next `migrate` tries to apply the migration again.
 
-`migrate` never writes a migration. It applies the one that is waiting, and answers `Nothing to apply` when there is none.
+`migrate` never writes a migration. It applies those that are waiting, and answers `Nothing to apply` when there is none.
 
-On SQLite, MySQL, and SQL Server, some statements depend on the database as it is when they run. If the database changed since you generated the migration, `migrate` applies nothing, writes the script again, and asks you to review it and run `migrate` once more. On PostgreSQL, the script depends on the migration alone, so this does not happen.
+On SQLite, MySQL, and SQL Server, some statements depend on the database as it is when they run. Before `migrate` applies a migration, it compares the script with the database. If the two no longer match, it writes the script again and stops before that migration. Review the script, then run `migrate` once more. On PostgreSQL, the script depends on the migration alone, so this does not happen.
+
+On the default path, `migrate` fails with an error that names the path. There you apply the files with your own tool.
+
+### Use one folder for every database
+
+Commit the migrations folder. The same files set up every database of your application, such as a developer's, the one of a CI run, and the one in production. One run applies every migration that the database lacks:
+
+```
+3 migrations applied: 0002, 0003, 0004.
+```
+
+Behemoth applies and records each migration on its own. If one fails, those before it stay, and the error names the one that failed. The next run starts with it.
+
+MySQL can't undo the statements of a migration that failed partway. The error lists the operations that stay applied. Undo them by hand, then run `migrate` again. If the database was empty before the run, you can create it again instead.
+
+On PostgreSQL, MySQL, and SQL Server, several runs can start at the same time, for example one for each replica of your service. Each migration is still applied once.
+
+`migrate` stops with an error, and changes nothing, in these cases:
+
+- Tables without a record: the database has tables that the files create, but no migration is recorded in it. This happens when somebody runs a script by hand, or when a first run stops partway on MySQL. No command records a migration as applied, so create the database again.
+- A gap: the database has a later migration, such as `0003`, and lacks an earlier one, such as `0002`.
+- Two files with one number: see [Merge branches that each have a migration](#merge-branches-that-each-have-a-migration).
+
+### Merge branches that each have a migration
+
+`generate` numbers a migration after the last file in the folder. When two branches each generate one, both get the same number, and Git merges the two files without a conflict. `generate` and `migrate` then fail with an error that names both files. To resolve it, follow these steps:
+
+1. Choose the migration to keep. If one of the two is already applied to a shared database, keep that one.
+2. Delete the `.json` file and the script of the other migration.
+3. If your development database has the deleted migration, create the database again.
+4. Run `behemoth migrate -confirm`.
+5. Run `behemoth generate -confirm`. It writes the changes of the deleted migration under the next number.
+
+### Start with a database that has tables
 
 If your database already holds some of the declared tables when you start, the first migration `generate` writes is a baseline, `0000_baseline.json`. It describes those tables as they are. `migrate -confirm` records it without changing the database. If the database changes between `generate` and `migrate`, `migrate` refuses the baseline and asks you to generate and review it again.
 
-On the default path, `migrate` fails with an error that names the path. There you apply the files with your own tool.
+A baseline doesn't create its tables. To set up another database, first create them with the tool that made them, then run `migrate -confirm`. It records the baseline and applies the migrations after it. If one of the tables is missing or differs from the baseline, `migrate` names it and changes nothing.
 
 ### Migrate without a migrations folder
 
@@ -427,7 +461,7 @@ The commands exit with one of these codes:
 | Code | Meaning |
 | --- | --- |
 | 0 | The command ran. It found changes or it found none, or `secret generate` printed a secret. |
-| 1 | It failed: `Prepare` returned an error, the database could not be reached, a question has no answer and nobody could be asked, an `-answer` was refused, or the migration could not be built. `secret generate` fails when it can't read random bytes or write the secret. |
+| 1 | It failed: `Prepare` returned an error, the database could not be reached, a question has no answer and nobody could be asked, an `-answer` was refused, or the migration could not be built. `migrate -confirm` also returns 1 when it leaves a migration for you to review again. `secret generate` fails when it can't read random bytes or write the secret. |
 | 2 | Unknown command, unknown flag, a malformed `-answer`, or an argument it did not expect. |
 
 The launcher returns the command's own exit code. It returns 1 itself when it cannot find or build your setup.

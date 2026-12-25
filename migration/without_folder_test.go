@@ -57,7 +57,7 @@ func TestNoFolderSetsUpAnEmptyDatabase(t *testing.T) {
 	}
 
 	res = r.migrate(true)
-	if res.Status != StatusApplied || !slices.Equal(db.applied, []string{"0001"}) || res.Migration.ID != "0001" {
+	if res.Status != StatusApplied || !slices.Equal(db.applied, []string{"0001"}) || res.Migration.ID != "0001" || !slices.Equal(idsOf(res.Applied), []string{"0001"}) {
 		t.Fatalf("confirmed: status = %s, applied = %v; want 0001 applied", res.Status, db.applied)
 	}
 	if want := "-- 0001, 5 operation(s), against []\n"; res.Script != want {

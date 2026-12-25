@@ -445,6 +445,50 @@ func TestGenerateThenMigrateOnTheManagedPath(t *testing.T) {
 	}
 }
 
+// One folder serves several databases. On a new one, migrate shows the
+// operations of every migration, and applies them in one run. When a script
+// no longer matches, the run stops there, and a deployment sees it fail.
+func TestMigrateAppliesEveryWaitingMigration(t *testing.T) {
+	f := newFixture(t)
+	f.path = migration.PathManaged
+	f.run("generate", "-confirm")
+	f.run("migrate", "-confirm")
+	// Another field of a note, as in the application's next version.
+	notes := f.tables["notes"]
+	notes.Columns = notes.Columns[:1]
+	f.tables["notes"] = notes
+	f.run("generate", "-confirm")
+	if code, stdout, stderr := f.run("generate", "-confirm"); code != ExitOK || !strings.HasPrefix(stdout, "Migration 0002 is written and not applied yet.") {
+		t.Errorf("generate again: exit code = %d, stdout = %q, stderr = %q; want the waiting migration named", code, stdout, stderr)
+	}
+	f.run("migrate", "-confirm")
+	if len(f.ledger) != 2 {
+		t.Fatalf("ledger = %v, want two migrations", f.ledger)
+	}
+
+	f.live, f.ledger, f.version, f.tables = liveTables{}, nil, "", nil // a new database
+	code, stdout, stderr := f.run("migrate")
+	if code != ExitOK || len(f.ledger) != 0 || !strings.HasPrefix(stdout, "2 migrations are ready: 0001, 0002.") ||
+		!strings.Contains(stdout, "\n0001, ") || !strings.Contains(stdout, "create table notes") || !strings.Contains(stdout, "\n0002, 1 operation(s):\n  add column notes.body") {
+		t.Errorf("migrate: exit code = %d, stdout = %q, stderr = %q; want both shown", code, stdout, stderr)
+	}
+
+	script := filepath.Join(f.dir, "0002_add_column_notes_body.sql")
+	if err := os.WriteFile(script, []byte("-- of another database\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	code, stdout, stderr = f.run("migrate", "-confirm")
+	if code != ExitFailure || len(f.ledger) != 1 || !strings.Contains(stdout, "Migration 0001 applied. The database changed since 0002 was generated") ||
+		!strings.Contains(stdout, "create table notes") || strings.Contains(stdout, "add column notes.body") ||
+		stderr != "behemoth migrate: migration 0002 is not applied, and the output says why\n" {
+		t.Errorf("a script that differs: exit code = %d, stdout = %q, stderr = %q, ledger = %v; want a failure after 0001", code, stdout, stderr, f.ledger)
+	}
+	code, stdout, stderr = f.run("migrate", "-confirm")
+	if code != ExitOK || len(f.ledger) != 2 || !strings.HasPrefix(stdout, "Migration 0002 applied.") {
+		t.Errorf("the next run: exit code = %d, stdout = %q, stderr = %q, ledger = %v", code, stdout, stderr, f.ledger)
+	}
+}
+
 // Without a migrations folder, migrate alone does both steps. Nothing holds
 // the script but its output, and nothing is written to the working directory,
 // where a draft file that belongs to something else is left out of the report.

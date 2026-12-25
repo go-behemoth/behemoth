@@ -49,8 +49,8 @@ type Backend struct {
 type RunOptions struct {
 	// Confirm is the developer's go-ahead for the step the call exists for.
 	// For Generate that is writing the migration to FolderPath, and for
-	// Migrate it is applying one. Without Confirm the call reports what it
-	// would do.
+	// Migrate it is applying the ones that wait. Without Confirm the call
+	// reports what it would do.
 	Confirm bool
 
 	// Telemetry is optional. nil = no-op. PathManaged uses it for the audit
@@ -154,8 +154,11 @@ func Generate(ctx context.Context, cfg MigrationConfig, declared Declared, backe
 	}
 }
 
-// Migrate applies the migration that Generate wrote and that is not applied
-// yet (RunManagedApply). Without opts.Confirm it reports which one that is.
+// Migrate applies the migrations that Generate wrote and that the database
+// doesn't have yet, in order (RunManagedApply). Without opts.Confirm it
+// reports which ones those are. A confirmed run can still end with
+// StatusAwaitingConfirmation: a script no longer matched the database and has
+// to be reviewed again. RunResult.Applied then lists what it applied before.
 //
 // With cfg.NoFolder set, nothing is written beforehand. Migrate plans the
 // migration itself, from the snapshot in the database to declared, and

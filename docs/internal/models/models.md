@@ -267,7 +267,7 @@ Tests in `tests/engine/reseal_test.go`, with fake plugins:
 - Each count is a separate read, so a value written, moved, or dropped during the count may be counted or not.
 - It changes nothing, and logs and records nothing. It calls each owner's reseal directly, so the Info line that a dry run of `Instance.Reseal` logs doesn't appear.
 
-`[Limit]` A token kind that a plugin keeps in the key-value storage isn't counted (M52 in `docs/ongoing.md`). A dry run doesn't open values, so `Sealed` counts a value that won't open with the others, and only `Instance.Reseal` names it.
+`[Limit]` A token kind that a plugin keeps in the key-value storage isn't counted. A dry run doesn't open values, so `Sealed` counts a value that won't open with the others, and only `Instance.Reseal` names it.
 
 Tests in `tests/engine/version_usage_test.go`, with fake plugins:
 

@@ -162,6 +162,7 @@ func runWithoutFolder(ctx context.Context, res *RunResult, runner *DefaultMigrat
 		return err
 	}
 	res.Status = StatusApplied
+	res.Applied = []Migration{*res.Migration}
 	res.Message = fmt.Sprintf("Migration %s applied.", res.Migration.ID)
 	return nil
 }
@@ -180,10 +181,8 @@ func runWithoutFolder(ctx context.Context, res *RunResult, runner *DefaultMigrat
 func startingSnapshot(ctx context.Context, current schema.Registry, introspector SchemaIntrospector, runner *DefaultMigrationRunner) (SchemaSnapshot, error) {
 	seen, refused, err := readState(ctx, current, introspector, runner)
 	for err == nil && refused != nil {
-		if waiter, ok := runner.driver.(MigrationWaiter); ok {
-			if err := waiter.WaitForMigration(ctx, runner.cfg.TableName); err != nil {
-				return SchemaSnapshot{}, err
-			}
+		if err := runner.waitForMigration(ctx); err != nil {
+			return SchemaSnapshot{}, err
 		}
 		before := seen
 		seen, refused, err = readState(ctx, current, introspector, runner)

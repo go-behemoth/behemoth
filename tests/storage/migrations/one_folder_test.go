@@ -1,0 +1,317 @@
+package migrations
+
+import (
+	"context"
+	"database/sql"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
+
+	"github.com/go-behemoth/behemoth"
+	"github.com/go-behemoth/behemoth/core"
+	"github.com/go-behemoth/behemoth/engine"
+	"github.com/go-behemoth/behemoth/errs"
+	"github.com/go-behemoth/behemoth/migration"
+	"github.com/go-behemoth/behemoth/plugins/emailpassword"
+	"github.com/go-behemoth/behemoth/schema"
+	"github.com/go-behemoth/behemoth/storage/adapters/sqlite"
+	"github.com/go-behemoth/behemoth/storage/adapters/sqlserver"
+)
+
+var sqliteDialect = backendDialect{
+	newBackend: func(db *sql.DB, resolver behemoth.SchemaResolver) migration.Backend {
+		driver := sqlite.NewSQLiteDriver(db, resolver)
+		return migration.Backend{Introspector: driver, Renderer: driver, Driver: driver, DB: sqlite.NewSQLiteAdapter(db, resolver)}
+	},
+	quote: func(name string) string { return `"` + name + `"` },
+	apply: execStatements,
+}
+
+var sqlserverDialect = backendDialect{
+	newBackend: func(db *sql.DB, resolver behemoth.SchemaResolver) migration.Backend {
+		driver := sqlserver.NewSQLServerDriver(db, resolver)
+		return migration.Backend{Introspector: driver, Renderer: driver, Driver: driver, DB: sqlserver.NewSQLServerAdapter(db, resolver)}
+	},
+	quote: func(name string) string { return "[" + name + "]" },
+	apply: execStatements,
+}
+
+// tagsTable is a second table of the application, next to notesTable.
+var tagsTable = schema.Table{Name: "tags", Columns: []schema.Column{
+	{Name: "id", Type: schema.ColTypeString, Length: 36, PrimaryKey: true},
+	{Name: "label", Type: schema.ColTypeString, Length: 64, Unique: true},
+}}
+
+// folderVersions are the tables of the application in each of its releases.
+// Every release after the first has one more migration.
+func folderVersions() [][]schema.Table {
+	colored := notesTable(32, pinned, schema.Column{Name: "color", Type: schema.ColTypeString, Length: 16, Default: "red"})
+	colored.Indexes = append(colored.Indexes, schema.Index{Name: "idx_notes_color", Columns: []string{"color"}})
+	return [][]schema.Table{
+		{notesTable(64)},
+		{notesTable(32, pinned)}, // narrows title, which raises a question
+		{notesTable(32, pinned), tagsTable},
+		{colored, tagsTable},
+	}
+}
+
+// oneFolderForSeveralDatabases generates the migrations of an application
+// against one database, and applies the same folder to others: a new one, one
+// that is several releases behind, and one whose tables another tool made.
+// dropAll makes db the next one.
+func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dropAll func(context.Context) error) {
+	ctx := context.Background()
+	versions := folderVersions()
+	prepare := func(t *testing.T, dir string, path migration.MigrationPath, tables []schema.Table) *engine.PreparedApp {
+		t.Helper()
+		app, err := engine.Prepare([]core.Plugin{emailpassword.New(emailpassword.Options{})}, engine.PrepareConfig{
+			Migration: migration.MigrationConfig{FolderPath: dir, Path: path},
+			Schema: func(reg schema.Registry) error {
+				for _, table := range tables {
+					if err := reg.Declare(tableModel{name: table.Name}, table); err != nil {
+						return err
+					}
+				}
+				return nil
+			},
+		})
+		require.NoError(t, err)
+		return app
+	}
+	migrate := func(app *engine.PreparedApp, confirm bool) (*migration.RunResult, error) {
+		return migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: confirm})
+	}
+	applied := func(t *testing.T, app *engine.PreparedApp, want ...string) {
+		t.Helper()
+		res, err := migrate(app, true)
+		require.NoError(t, err)
+		require.Equal(t, migration.StatusApplied, res.Status, res.Message)
+		require.Equal(t, want, migrationIDs(res.Applied), res.Message)
+	}
+	// build generates and applies a migration for each release in dir.
+	build := func(t *testing.T, dir string) (latest *engine.PreparedApp) {
+		t.Helper()
+		for _, tables := range versions {
+			latest = prepare(t, dir, migration.PathManaged, tables)
+			answers := migration.NewFilePresenter(migration.DraftPath(latest.Migration))
+			if len(tables[0].Columns) == len(versions[1][0].Columns) && len(tables) == 1 {
+				answers.Given = map[string]string{"alter_column_notes_title": "Apply alter"}
+			}
+			res, err := migration.Generate(ctx, latest.Migration, latest.Declared(), ownBackend(d, db, latest.Resolver), migration.RunOptions{Confirm: true, Presenter: answers})
+			require.NoError(t, err)
+			require.Equal(t, migration.StatusGenerated, res.Status, res.Message)
+			applied(t, latest, res.Migration.ID)
+		}
+		return latest
+	}
+	// upToDate checks that the database matches the latest release, and that
+	// no run changed the folder.
+	upToDate := func(t *testing.T, app *engine.PreparedApp, files map[string]string) {
+		t.Helper()
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		res, err := migration.Generate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true})
+		require.NoError(t, err)
+		require.Equal(t, migration.StatusNoChanges, res.Status, "%s\noperations: %s", res.Message, operations(res.Migration))
+		require.Equal(t, files, migrationFiles(t, app.Migration.FolderPath))
+	}
+
+	t.Run("NewDatabaseAndOneThatIsBehind", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		dir := filepath.Join(t.TempDir(), "migrations")
+		app := build(t, dir)
+		files := migrationFiles(t, dir)
+
+		require.NoError(t, dropAll(ctx))
+		res, err := migrate(app, false)
+		require.NoError(t, err)
+		require.Equal(t, migration.StatusAwaitingConfirmation, res.Status, res.Message)
+		require.Equal(t, []string{"0001", "0002", "0003", "0004"}, migrationIDs(res.Waiting))
+		applied(t, app, "0001", "0002", "0003", "0004")
+		upToDate(t, app, files)
+
+		// A database that skipped releases, with a table in the way of the
+		// second migration that it lacks. The first one stays, and the next
+		// run goes on after it.
+		require.NoError(t, dropAll(ctx))
+		restore := setAside(t, dir, "0002", "0003", "0004")
+		applied(t, app, "0001")
+		restore()
+		_, err = db.ExecContext(ctx, "CREATE TABLE "+d.quote("tags")+" (id INT)")
+		require.NoError(t, err)
+		_, err = migrate(app, true)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationApplyFailed), "%v", err)
+		require.ErrorContains(t, err, "migration 0003: ")
+		require.ErrorContains(t, err, "this run applied 0002 before that")
+		requireColumnLength(t, ctx, ownBackend(d, db, app.Resolver), "notes", "title", 32)
+		_, err = db.ExecContext(ctx, "DROP TABLE "+d.quote("tags"))
+		require.NoError(t, err)
+		applied(t, app, "0003", "0004")
+		upToDate(t, app, files)
+
+		// Tables that no migration is recorded for.
+		require.NoError(t, dropAll(ctx))
+		_, err = db.ExecContext(ctx, "CREATE TABLE "+d.quote("tags")+" (id INT)")
+		require.NoError(t, err)
+		_, err = migrate(app, true)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationUnappliedNoLedger), "%v", err)
+		require.ErrorContains(t, err, "create: tags.")
+		exists, err := ownBackend(d, db, app.Resolver).Introspector.TableExists(ctx, "users")
+		require.NoError(t, err)
+		require.False(t, exists, "the refused run created a table")
+	})
+
+	// The first run on a database fails. MySQL has the ledger's table by
+	// then, without a row in it.
+	t.Run("AfterAFirstRunThatFailed", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		dir := filepath.Join(t.TempDir(), "migrations")
+		app := build(t, dir)
+		files := migrationFiles(t, dir)
+
+		require.NoError(t, dropAll(ctx))
+		backend := ownBackend(d, db, app.Resolver)
+		backend.Driver = lastStep{backend.Driver, migration.SchemaOperation{ID: "broken", Kind: migration.OpDropTable, Table: "no_such_table"}}
+		_, err := migration.Migrate(ctx, app.Migration, app.Declared(), backend, migration.RunOptions{Confirm: true})
+		require.True(t, errs.IsCode(err, errs.CodeMigrationApplyFailed), "%v", err)
+		if backend.Driver.AtomicityLevel() != migration.AtomicityFull {
+			_, err = migrate(app, true)
+			require.True(t, errs.IsCode(err, errs.CodeMigrationUnappliedNoLedger), "%v", err)
+			require.ErrorContains(t, err, "users")
+			require.NoError(t, dropAll(ctx)) // the repair that the API docs describe
+		}
+		applied(t, app, "0001", "0002", "0003", "0004")
+		upToDate(t, app, files)
+	})
+
+	t.Run("Baseline", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		// otherTool returns the script with which another tool makes tables.
+		// The database has to be empty.
+		otherTool := func(tables ...schema.Table) string {
+			app := prepare(t, filepath.Join(t.TempDir(), "scripts"), migration.PathGenerateOnly, tables)
+			res, err := migration.Generate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true})
+			require.NoError(t, err)
+			return scriptOf(t, app.Migration, res.Migration)
+		}
+		script, longerTitle := otherTool(versions[0]...), otherTool(notesTable(65))
+		require.NoError(t, d.apply(ctx, db, script))
+
+		dir := filepath.Join(t.TempDir(), "migrations")
+		app := build(t, dir)
+		files := migrationFiles(t, dir)
+		require.Contains(t, files, "0000_baseline.json")
+
+		require.NoError(t, dropAll(ctx))
+		_, err := migrate(app, true)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationBaselineMismatch), "%v", err)
+		require.ErrorContains(t, err, "notes")
+
+		require.NoError(t, d.apply(ctx, db, script))
+		applied(t, app, "0000", "0001", "0002", "0003")
+		upToDate(t, app, files)
+
+		require.NoError(t, dropAll(ctx))
+		require.NoError(t, d.apply(ctx, db, longerTitle))
+		_, err = migrate(app, true)
+		require.True(t, errs.IsCode(err, errs.CodeMigrationBaselineMismatch), "%v", err)
+		require.ErrorContains(t, err, "differ from what baseline 0000 records: notes.")
+	})
+}
+
+// foldersAtOnce starts several runs with one folder on a new database, as the
+// replicas of an application do. Each migration is applied once, by any of
+// them, and every run ends well.
+func foldersAtOnce(t *testing.T, db *sql.DB, d backendDialect, dropAll func(context.Context) error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	require.NoError(t, dropAll(ctx))
+	dir := filepath.Join(t.TempDir(), "migrations")
+	app := prepareNotesApp(t, dir, migration.PathManaged, notesTable(64))
+	for _, notes := range []schema.Table{notesTable(64), notesTable(64, pinned), notesTable(64, pinned, schema.Column{Name: "color", Type: schema.ColTypeString, Length: 16, Nullable: true})} {
+		app = prepareNotesApp(t, dir, migration.PathManaged, notes)
+		opts := migration.RunOptions{Confirm: true}
+		_, err := migration.Generate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), opts)
+		require.NoError(t, err)
+		_, err = migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), opts)
+		require.NoError(t, err)
+	}
+	files := migrationFiles(t, dir)
+
+	for round := range 3 {
+		require.NoError(t, dropAll(ctx))
+		type outcome struct {
+			ids []string
+			err error
+		}
+		const runs = 4
+		done := make(chan outcome, runs)
+		for range runs {
+			go func() {
+				res, err := migration.Migrate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true})
+				if err != nil {
+					done <- outcome{err: err}
+					return
+				}
+				done <- outcome{ids: migrationIDs(res.Applied)}
+			}()
+		}
+		var all []string
+		for range runs {
+			o := <-done
+			require.NoError(t, o.err, "round %d", round)
+			all = append(all, o.ids...)
+		}
+		require.ElementsMatch(t, []string{"0001", "0002", "0003"}, all, "round %d", round)
+		requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		require.Equal(t, files, migrationFiles(t, dir))
+	}
+}
+
+func migrationIDs(migrations []migration.Migration) []string {
+	var ids []string
+	for _, m := range migrations {
+		ids = append(ids, m.ID)
+	}
+	return ids
+}
+
+// migrationFiles returns the content of the migrations and scripts in dir, by
+// file name.
+func migrationFiles(t *testing.T, dir string) map[string]string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	files := map[string]string{}
+	for _, e := range entries {
+		if e.Name() == "draft.json" {
+			continue
+		}
+		b, err := os.ReadFile(filepath.Join(dir, e.Name()))
+		require.NoError(t, err)
+		files[e.Name()] = string(b)
+	}
+	return files
+}
+
+// setAside takes the files of the migrations ids out of dir until the
+// function it returns is called.
+func setAside(t *testing.T, dir string, ids ...string) (restore func()) {
+	t.Helper()
+	aside := t.TempDir()
+	move := func(from, to string) {
+		for _, id := range ids {
+			names, err := filepath.Glob(filepath.Join(from, id+"_*"))
+			require.NoError(t, err)
+			require.NotEmpty(t, names, fmt.Sprintf("no file of %s in %s", id, from))
+			for _, name := range names {
+				require.NoError(t, os.Rename(name, filepath.Join(to, filepath.Base(name))))
+			}
+		}
+	}
+	move(dir, aside)
+	return func() { move(aside, dir) }
+}

@@ -79,6 +79,7 @@ Tags are never moved or deleted after they are pushed.
     - `Undeclared`: the columns that stay although nothing declares them anymore
     - `Left`: the columns that differ from their declaration because an answer or `RunOptions.Leave` left them as they are
   - `migration.MigrationWaiter`, an optional interface of a schema driver, waits for a migration that another process is applying. The PostgreSQL, MySQL, and SQL Server drivers implement it.
+- `migration.RunResult.Applied` lists the migrations that a run applied, and `RunResult.Waiting` the ones in the folder that the database still lacks.
 - `migration.MissingTables`, which lists the declared tables and columns that a database lacks. Call it before `engine.Boot`, so that an application doesn't start on a database that still needs a migration. It changes nothing, and works on both migration paths. See [Check the database before your application starts](docs/api/cli.md#check-the-database-before-your-application-starts).
 - `secretsource.Config`, a section of a configuration file that names the master secret's source: a directory (`dir`, with an optional `interval`), or two environment variables (`env.secrets` and `env.current`). Its `Source` method returns the source for `crypto.Config.Secrets`. See [The master secret](docs/api/configuration-files.md#the-master-secret).
 - `secretsource.Decode` takes `{dir: <path>}`, a directory with versions, for a secret such as an OAuth `client_secret`, a `dsn`, or the signing secret of posted messages. The senders of posted messages sign under every version in the directory, so a configuration file can now set up a rotation in which the sender and the receiver change secrets at different times.
@@ -169,6 +170,9 @@ Tags are never moved or deleted after they are pushed.
 
 ### Changed
 
+- `behemoth migrate -confirm`, and `migration.Migrate` with `RunOptions.Confirm`, apply every migration that the database lacks, in one run. One migrations folder can therefore set up a new database, or update one that skipped a release. Before, `migrate` refused a new database when the folder held two or more migrations, and any database that was two or more behind.
+- `behemoth migrate -confirm` returns the exit code 1 when it leaves a migration for you to review again, because its script or the baseline no longer matches the database. It returned 0, so a deployment went on without the migration.
+- `behemoth migrate` refuses a database that has a later migration of the folder and lacks an earlier one (`migration_history_mismatch`). It used to apply the earlier one out of order.
 - `magiclink.Plugin.RequestLink` returns a `nil` error when no link went out. `LinkResult.Sent` is then false, and `LinkResult.Reason` is `magiclink.ReasonNoAccount`, `ReasonIssueFailed`, or `ReasonSendFailed`. These were errors before, so a route of your own that returned them showed which emails have an account. `magiclink.ErrNoAccount` is removed: check `result.Sent` instead. The cause of a failure is logged, and handlers on `auth.magicLink.requestFailed` receive it. The plugin's route answers as before.
 - `emailpassword.Plugin.RequestPasswordReset` returns a `nil` error when no link went out, as `RequestLink` does. `emailpassword.ErrNoAccount` is removed: check `Sent` in the result, and `Reason` when it is false. The reasons are `emailpassword.ReasonNoAccount`, `ReasonIssueFailed`, and `ReasonSendFailed`.
 - `emailverification.Plugin.SendVerification` does the same. It no longer returns `emailverification.ErrNoAccount`, and `emailverification.ErrAlreadyVerified` is removed. The reasons are `emailverification.ReasonNoAccount`, `ReasonAlreadyVerified`, `ReasonIssueFailed`, and `ReasonSendFailed`.
@@ -234,12 +238,14 @@ Tags are never moved or deleted after they are pushed.
 
 ### Removed
 
+- `errs.CodeMigrationMultipleUnapplied`. A run applies several migrations now, so nothing returns this code.
 - `behemoth.Environment`, `behemoth.EnvProduction`, `behemoth.EnvDev`, and `crypto.KeyManagerConfig.Environment`. Only the key manager read the field, and it changed nothing but an error message: the key manager refused an empty secret in every environment. Remove the field from your `KeyManagerConfig`. The error for an empty secret now says that it is empty, as in `version 1 is empty`.
 - `utils.GenerateRandomString`, `utils.GenerateState`, and `utils.CurrentTimestamp`, which nothing in Behemoth called. For a random string, use `rand.Text` of `crypto/rand`.
 - The `storage` package of the core module. Its one exported name was the interface `ScannableRow`, which nothing used. The packages and modules under `storage/`, such as `storage/database` and the adapters, stay.
 
 ### Fixed
 
+- `behemoth generate` and `behemoth migrate` refuse two migration files with the same number on the managed path (`duplicate_migration_number`). Two branches that each generated a migration leave such files behind. `migrate` applied one of them, and skipped the other without an error.
 - A migration that renames a column renames the existing column to the declared one. It had the two names the wrong way round, so it failed when it was applied.
 - A migration that changes an index or a foreign key together with its columns runs in an order that works: it drops the index or the key before its columns change, and adds it after them.
 - On MySQL and SQL Server, a purge no longer fails when it deadlocks with a purge in another process. `Store.Purge` and the purges of one table run a delete that lost a deadlock again, up to three times.

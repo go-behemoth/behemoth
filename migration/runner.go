@@ -3,6 +3,7 @@ package migration
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -180,6 +181,10 @@ func (r *DefaultMigrationRunner) Pending(ctx context.Context, onDisk []Migration
 		pendingIDs = append(pendingIDs, m.ID)
 	}
 
+	if err := checkOrder(onDisk, applied, pendingIDs); err != nil {
+		return nil, err
+	}
+
 	// Edges from each pending migration's DependsOn list
 	for _, m := range onDisk {
 		if !appliedSet[m.ID] {
@@ -204,6 +209,48 @@ func (r *DefaultMigrationRunner) Pending(ctx context.Context, onDisk []Migration
 		result[i] = byID[id]
 	}
 	return result, nil
+}
+
+// checkOrder refuses to go on when the migrations that are left to apply
+// (pending) don't follow the ones in the ledger (applied). Each migration was
+// made for the tables that the ones before it leave, so the applied ones have
+// to be the first ones in the folder (onDisk).
+//
+// With nothing pending, it accepts any ledger: after a rollback, the older
+// release's folder has fewer files than the ledger has rows. It also accepts
+// a folder whose oldest files were deleted.
+func checkOrder(onDisk []Migration, applied []MigrationLedgerEntry, pending []string) error {
+	if len(pending) == 0 {
+		return nil
+	}
+	const op = "MigrationRunner.Pending"
+	files := make(map[string]bool, len(onDisk))
+	oldest := onDisk[0].ID
+	for _, m := range onDisk {
+		files[m.ID] = true
+		oldest = min(oldest, m.ID)
+	}
+	next := slices.Min(pending)
+	for _, e := range applied {
+		switch {
+		case e.ID > next:
+			return errs.NewMigrationError(op, errs.CodeMigrationHistoryMismatch,
+				fmt.Errorf("migration %s is not applied to this database, but %s, which comes after it, is. Migrations are applied in order, so nothing more can be applied", next, e.ID))
+		case e.ID > oldest && !files[e.ID]:
+			return errs.NewMigrationError(op, errs.CodeMigrationHistoryMismatch,
+				fmt.Errorf("migration %s is applied to this database and has no file, but %s, which comes after it, waits to be applied. Put the file of %s back", e.ID, next, e.ID))
+		}
+	}
+	return nil
+}
+
+// waitForMigration waits until no other run is applying a migration, when
+// the driver can tell ([MigrationWaiter]).
+func (r *DefaultMigrationRunner) waitForMigration(ctx context.Context) error {
+	if waiter, ok := r.driver.(MigrationWaiter); ok {
+		return waiter.WaitForMigration(ctx, r.cfg.TableName)
+	}
+	return nil
 }
 
 func (r *DefaultMigrationRunner) loadLedger(ctx context.Context) ([]MigrationLedgerEntry, error) {

@@ -485,27 +485,3 @@ func TestManagedScriptThatWentStale(t *testing.T) {
 		t.Errorf("the script was not written at apply: %v", err)
 	}
 }
-
-// Several files without a ledger are not what generate leaves behind, and
-// both entry points refuse them.
-func TestManagedRefusesSeveralFilesWithoutALedger(t *testing.T) {
-	db := newMemoryDatabase()
-	r := newManagedRun(t, db, runUsers)
-	r.cfg = NewMigrationConfig(r.cfg)
-	if err := EnsureMigrationFolder(r.cfg); err != nil {
-		t.Fatal(err)
-	}
-	for _, id := range []string{"0001", "0002"} {
-		if err := writeMigrationFile(r.cfg, Migration{ID: id, Name: id}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	for name, call := range map[string]func(context.Context, MigrationConfig, Declared, Backend, RunOptions) (*RunResult, error){
-		"Generate": Generate, "Migrate": Migrate,
-	} {
-		_, err := call(context.Background(), r.cfg, r.declared, db.backend(), RunOptions{Confirm: true})
-		if !errs.IsCode(err, errs.CodeMigrationUnappliedNoLedger) || len(db.applied) != 0 {
-			t.Errorf("%s: err = %v, applied = %v; want the run refused", name, err, db.applied)
-		}
-	}
-}

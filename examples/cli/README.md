@@ -216,8 +216,8 @@ docker compose run --rm --entrypoint sed migrate -i 's/"chosen": null/"chosen": 
 | --- | --- |
 | `behemoth generate` | Compares your declarations with the database and shows the next migration. It writes only the draft file. |
 | `behemoth generate -confirm` | Writes the migration to `migrations`: a `.json` file that Behemoth reads, and a `.sql` script. |
-| `behemoth migrate` | Shows the migration that is waiting to be applied. Managed path only. |
-| `behemoth migrate -confirm` | Applies that migration and records it. Managed path only. |
+| `behemoth migrate` | Shows the migrations that are waiting to be applied. Managed path only. |
+| `behemoth migrate -confirm` | Applies those migrations in order and records them. Managed path only. |
 
 `generate` never changes the database. In a terminal, it asks the questions a change raises, and `-no-input` turns that off. `-answer ID=LABEL` answers a question on the command line. In Docker, run a command with `docker compose run --rm --entrypoint behemoth migrate COMMAND`, where `COMMAND` is `generate`, `migrate`, and their flags.
 
