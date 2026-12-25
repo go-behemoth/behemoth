@@ -475,6 +475,5 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 These entries in `docs/ongoing.md` affect the plan:
 
 - H5, M33, M34, M35, M45, and M54 each have a scenario in [The first scenarios](#the-first-scenarios).
-- M64, "A Redis that stops answering holds every signed-in request": found in step 4.
 - M31, "MongoDB 8 and SQL Server 2025 run nowhere": the nightly run has the same limit.
 - L103, "CI turns Ryuk off until testcontainers handles one that is being removed": the nightly workflow needs the same variable.
