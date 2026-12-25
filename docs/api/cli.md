@@ -161,6 +161,26 @@ Type the number of an answer, or press Enter for the default. Each answer is sav
 
 The questions go to stderr and the rest of the output to stdout, so they still show when you redirect the output to a file.
 
+#### A column that may be renamed
+
+If you replace a column with one of the same type and length, `generate` asks whether you renamed it:
+
+```
+Question 1 of 1 (rename_column_notes_title_to_heading)
+notes: Column "title" appears renamed to "heading".
+
+  1) Rename title -> heading
+  2) Drop old, add new independently
+  3) Keep title, add heading (default)
+Answer [3]:
+```
+
+A rename keeps the values. The other two answers add `heading` without them. If you keep `title`, its values stay there, and the next run asks whether to drop it.
+
+If several old columns match, you can't pick a rename. You drop all of them or keep all of them, and the new column is added either way.
+
+If an old column is `NOT NULL` and has no default, the question warns you that every insert into the table fails while the column stays.
+
 #### Without a terminal
 
 The command asks only when its input is a terminal. In CI, in a script, or in a container started without a TTY, a run with a question that has no answer stops with exit code 1 and lists the question:

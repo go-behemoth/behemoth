@@ -807,14 +807,19 @@ type PlanIssue struct {
 
 | Issue                                                             | Options offered                                                                                   |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
-| Rename candidate (single structural match)                        | Rename · Drop old + Add new independently · Leave as-is                                           |
-| Ambiguous rename (multiple equally-plausible candidates)          | Manually pair specific columns · Fall back to independent add/drop for all involved · Leave as-is |
+| Rename candidate (single structural match)                        | Rename · Drop old + Add new independently · Keep `<old>`, add `<new>`                              |
+| Ambiguous rename (multiple equally-plausible candidates)          | Fall back to independent add/drop for all involved · Keep the old columns, add the new ones (`[Deferred]` Manually pair specific columns) |
+| Column in the database that is no longer declared                 | Drop column `<name>` · Leave as-is                                                                |
 | Narrowing alter (type change, nullable→false, length shrinks, auto-increment added or removed, default removed) | Apply alter · Leave as-is (`[Deferred]` Apply alter with a specified default for existing rows) |
 | ~~Type reverse-mapping ambiguity~~                                | ~~Accept Planning's guessed canonical type · Override with a specified type · Leave as-is~~       |
 | Table found live as an incompatible object (for example a view)           | _(no automated option: blocking; message directs to manual resolution outside the tool)_         |
 | Extra live column, never behemoth-declared                        | _(no options: not an issue since it's never surfaced)_                                           |
 
 `[Convention]` "Leave as-is" is a first-class option everywhere it applies. It produces zero operations and is recorded as a real decision. It is the mechanism by which a developer who resolves something manually, directly against the database, tells the system not to ask again.
+
+`[Convention, important]` A question about a rename has no "Leave as-is". That answer would add no operation, so the declared column would never exist, and every query for it would fail while `generate` reports no changes. Its last option adds the declared column and keeps the old one. The next run then asks about the old column alone, as about any column that is no longer declared, and "Leave as-is" settles that for good.
+
+`[Convention]` A question that can keep an undeclared column says so when the column blocks inserts: it is NOT NULL, has no default, and isn't numbered by the database (`blocksInserts`, `blockedInserts`).
 
 #### Output of this stage
 
@@ -912,7 +917,7 @@ A confirmed decision whose option set changes is handled as follows:
 How it is built (2026-10-24):
 
 - `ResolveIssues` lists in `ResolvedOperationSet.Consumed` the issues whose chosen option produced operations. After the migration's files are written, `consumeAnswers` passes them to the presenter's `Consume` (`ResolutionConsumer`, which `FilePresenter` implements), and the run's message says how many were removed. A preview removes nothing.
-- "Leave as-is" answers stay. They produce no operation, and the convention above makes them the way to say "don't ask again". Every issue's default is "Leave as-is", so a kept answer, or a question that starts over, never changes the database.
+- "Leave as-is" answers stay. They produce no operation, and the convention above makes them the way to say "don't ask again". No issue's default drops, renames, or alters a column: it is "Leave as-is", or for a rename the option that adds the declared column and keeps the old one. A kept answer never changes the database, and a question that starts over loses nothing.
 - Why it matters: an issue's ID names only its artifact (`alter_column_users_plan`). Before this, an "Apply alter" answer stayed in the draft until a run in which the issue was absent, and a second narrowing of the same column, with no run in between, was altered without a question.
 - `[Limit]` If a written migration is deleted before it is applied and generated again, its questions come back with their defaults and have to be answered again.
 - `[Limit]` A kept "Leave as-is" answer also answers a later, different change to the same column. It changes nothing, but the developer is not told that the change differs. Storing a fingerprint of the divergence with each answer would flag it.
@@ -1188,7 +1193,7 @@ With `MigrationConfig.NoFolder` set, `Migrate` calls `migrateWithoutFolder` (`mi
 
 1. `startingSnapshot` reads the ledger and the snapshot, and decides where the run starts (the table below).
 2. `RunIntrospectionFromSnapshotDiff` and `BuildPlan` plan the difference between the snapshot and the declaration, as `generateNext` does with a folder.
-3. `keepUndeclaredColumns` changes the questions about columns that nothing declares anymore, and `ResolveIssues` settles them with `givenAnswers`, a presenter that keeps nothing. An open question stops the run.
+3. `keepRules` says which questions can be settled without an answer for the run, and `ResolveIssues` settles them with `givenAnswers`, a presenter that keeps nothing. An open question stops the run.
 4. `renderMigrationDDL` renders the script into `RunResult.Script`. A failure stops the run, because no file shows the SQL.
 5. With `Confirm`, `Runner.Apply` applies the migration and records it.
 

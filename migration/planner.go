@@ -203,7 +203,7 @@ func dropColumnIssue(table string, column schema.Column) PlanIssue {
 	id := dropColumnID(table, column.Name)
 	return PlanIssue{
 		ID: id, Table: table,
-		Description: fmt.Sprintf("Column %q exists in the database but is no longer declared.", column.Name),
+		Description: fmt.Sprintf("Column %q exists in the database but is no longer declared.", column.Name) + blockedInserts(table, column),
 		Options: []ResolutionOption{
 			{
 				Label: "Drop column " + column.Name,
@@ -227,6 +227,13 @@ func dropColumnIssue(table string, column schema.Column) PlanIssue {
 	}
 }
 
+// planRenames returns the questions about the columns of table that may be
+// renamed: one for each pair, and one for each group of columns with several
+// possible pairs.
+//
+// Every option gives the table the declared columns, since each query for
+// them fails otherwise. The last option, the default, also keeps the existing
+// columns, so it loses nothing.
 func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 	var issues []PlanIssue
 	byGroup := map[string][]RenameCandidate{}
@@ -237,10 +244,17 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 			continue
 		}
 		opID := renameColumnID(table, r.From.Name, r.To.Name)
+		add := SchemaOperation{
+			ID:        renameFallbackAddID(opID),
+			Kind:      OpAddColumn,
+			Table:     table,
+			Column:    &r.To,
+			Confirmed: true,
+		}
 		issues = append(issues, PlanIssue{
 			ID:          opID,
 			Table:       table,
-			Description: fmt.Sprintf("Column %q appears renamed to %q.", r.From.Name, r.To.Name),
+			Description: fmt.Sprintf("Column %q appears renamed to %q.", r.From.Name, r.To.Name) + blockedInserts(table, r.From),
 			Options: []ResolutionOption{
 				{
 					Label: fmt.Sprintf("Rename %s -> %s", r.From.Name, r.To.Name),
@@ -265,17 +279,11 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 							Column:     &r.From,
 							Confirmed:  true,
 						},
-						{
-							ID:        renameFallbackAddID(opID),
-							Kind:      OpAddColumn,
-							Table:     table,
-							Column:    &r.To,
-							Confirmed: true,
-						},
+						add,
 					}},
 				{
-					Label:      "Leave as-is",
-					Operations: nil,
+					Label:      fmt.Sprintf("Keep %s, add %s", r.From.Name, r.To.Name),
+					Operations: []SchemaOperation{add},
 				},
 			},
 			Default: 2,
@@ -284,22 +292,33 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 
 	for groupID, members := range byGroup {
 		var names []string
+		var blocked string
 		for _, m := range members {
 			if m.To.Name != "" {
 				names = append(names, m.To.Name)
 			}
+			if m.From.Name != "" {
+				blocked += blockedInserts(table, m.From)
+			}
+		}
+		fallback := buildFallbackOps(table, members)
+		var adds []SchemaOperation
+		for _, op := range fallback {
+			if op.Kind == OpAddColumn {
+				adds = append(adds, op)
+			}
 		}
 		issues = append(issues, PlanIssue{
 			ID: renameGroupIssueID(table, groupID), Table: table,
-			Description: fmt.Sprintf("Multiple equally-plausible rename candidates found among columns: %s.", strings.Join(names, ", ")),
+			Description: fmt.Sprintf("Multiple equally-plausible rename candidates found among columns: %s.", strings.Join(names, ", ")) + blocked,
 			Options: []ResolutionOption{
 				{
 					Label:      "Fall back to independent add/drop for all involved",
-					Operations: buildFallbackOps(table, members),
+					Operations: fallback,
 				},
 				{
-					Label:      "Leave as-is",
-					Operations: nil,
+					Label:      "Keep the old columns, add the new ones",
+					Operations: adds,
 				},
 			},
 			Default: 1,
@@ -307,6 +326,30 @@ func planRenames(table string, renames []RenameCandidate) []PlanIssue {
 	}
 
 	return issues
+}
+
+// blocksInserts reports whether an insert that doesn't name column fails. No
+// insert names a column that nothing declares.
+func blocksInserts(column schema.Column) bool {
+	if column.Nullable || column.AutoInc || hasDefault(column) {
+		return false
+	}
+	for _, override := range column.Overrides {
+		if override.AutoInc != nil && *override.AutoInc {
+			return false
+		}
+	}
+	return true
+}
+
+// blockedInserts returns the sentence for a question whose answer can keep
+// column in table while nothing declares it, or "" when inserts work without
+// it (blocksInserts).
+func blockedInserts(table string, column schema.Column) string {
+	if !blocksInserts(column) {
+		return ""
+	}
+	return fmt.Sprintf(" %q is NOT NULL and has no default, so every insert into %s fails while it stays.", column.Name, table)
 }
 
 // planIndexes converts IndexFinding entries into operations.

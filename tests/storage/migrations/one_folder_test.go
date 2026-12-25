@@ -232,6 +232,52 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 		require.True(t, errs.IsCode(err, errs.CodeMigrationBaselineMismatch), "%v", err)
 		require.ErrorContains(t, err, "differ from what baseline 0000 records: notes.")
 	})
+
+	// A column that may be renamed is kept instead, and the declared one is
+	// added next to it with its index. The next run asks about the old one
+	// once. The table's names need no quotes: SQLite reads a quoted name that
+	// no column has as a string.
+	t.Run("ColumnKeptNextToItsReplacement", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		dir := filepath.Join(t.TempDir(), "migrations")
+		exec := func(query string) {
+			t.Helper()
+			_, err := db.ExecContext(ctx, query)
+			require.NoError(t, err, query)
+		}
+		run := func(name string, want migration.RunStatus, answers map[string]string) *migration.RunResult {
+			t.Helper()
+			app := prepare(t, dir, migration.PathManaged, []schema.Table{{
+				Name: "badges",
+				Columns: []schema.Column{
+					{Name: "id", Type: schema.ColTypeString, Length: 36, PrimaryKey: true},
+					{Name: name, Type: schema.ColTypeString, Length: 40, Nullable: true},
+				},
+				Indexes: []schema.Index{{Name: "idx_badges_" + name, Columns: []string{name}}},
+			}})
+			file := migration.NewFilePresenter(migration.DraftPath(app.Migration))
+			file.Given = answers
+			res, err := migration.Generate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true, Presenter: file})
+			require.NoError(t, err)
+			require.Equal(t, want, res.Status, "%s\noperations: %s", res.Message, operations(res.Migration))
+			if want == migration.StatusGenerated {
+				applied(t, app, res.Migration.ID)
+			}
+			return res
+		}
+		run("nick", migration.StatusGenerated, nil)
+		exec("INSERT INTO badges (id, nick) VALUES ('b1', 'ada')")
+
+		res := run("handle", migration.StatusGenerated, map[string]string{"rename_column_badges_nick_to_handle": "Keep nick, add handle"})
+		require.Contains(t, operations(res.Migration), "add_index_badges_idx_badges_handle")
+		exec("UPDATE badges SET handle = 'lovelace'")
+		var nick, handle string
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT nick, handle FROM badges").Scan(&nick, &handle))
+		require.Equal(t, "ada lovelace", nick+" "+handle)
+
+		run("handle", migration.StatusNoChanges, map[string]string{"drop_column_badges_nick": "Leave as-is"})
+		run("handle", migration.StatusNoChanges, nil)
+	})
 }
 
 // foldersAtOnce starts several runs with one folder on a new database, as the

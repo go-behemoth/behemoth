@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-behemoth/behemoth/schema"
@@ -198,7 +199,8 @@ func TestGenerateRejectsInlineIndexes(t *testing.T) {
 }
 
 // The question about a rename goes from the column that exists to the one that
-// is declared, in both of its options that change something.
+// is declared. Each of its options gives the table the declared column, and
+// the default one keeps the existing column too.
 func TestARenameGoesFromTheExistingColumnToTheDeclaredOne(t *testing.T) {
 	column := func(name string) schema.Column {
 		return schema.Column{Name: name, Type: schema.ColTypeString, Length: 64, Nullable: true}
@@ -223,6 +225,90 @@ func TestARenameGoesFromTheExistingColumnToTheDeclaredOne(t *testing.T) {
 	}
 	if ops := issue.Options[1].Operations; len(ops) != 2 || ops[0].ColumnName != "nick" || ops[1].Column.Name != "handle" {
 		t.Errorf("drop and add: %+v, want nick dropped and handle added", ops)
+	}
+	if len(issue.Options) != 3 || issue.Default != 2 || issue.Options[2].Label != "Keep nick, add handle" {
+		t.Fatalf("options = %+v, default %d; want a third one, the default, that keeps nick", issue.Options, issue.Default)
+	}
+	if ops := issue.Options[2].Operations; len(ops) != 1 || ops[0].Kind != OpAddColumn || ops[0].Column.Name != "handle" {
+		t.Errorf("keep and add: %+v, want handle added", ops)
+	}
+}
+
+// Several old columns match one new column. The default option adds the
+// declared column and keeps every old one.
+func TestAnAmbiguousRenameCanKeepTheOldColumns(t *testing.T) {
+	column := func(name string) schema.Column {
+		return schema.Column{Name: name, Type: schema.ColTypeString, Length: 64, Nullable: true}
+	}
+	declared := declaredRegistry(t, withColumns(runUsers, column("handle")))
+	report := RunIntrospectionFromSnapshotDiff(snapshotAsRegistry(SchemaSnapshot{Tables: map[string]schema.Table{
+		"users": withColumns(runUsers, column("nick"), column("alias")),
+	}}), declared)
+	plan, issues, err := BuildPlan(report, declared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.Operations) != 0 || len(issues) != 1 {
+		t.Fatalf("operations = %+v, issues = %+v; want one question", plan.Operations, issues)
+	}
+	issue := issues[0]
+	if len(issue.Options) != 2 || issue.Default != 1 || issue.Options[1].Label != "Keep the old columns, add the new ones" {
+		t.Fatalf("options = %+v, default %d; want a second one, the default, that keeps the old columns", issue.Options, issue.Default)
+	}
+	if ops := issue.Options[0].Operations; len(ops) != 3 {
+		t.Errorf("add and drop: %+v, want handle added, and nick and alias dropped", ops)
+	}
+	if ops := issue.Options[1].Operations; len(ops) != 1 || ops[0].Kind != OpAddColumn || ops[0].Column.Name != "handle" {
+		t.Errorf("keep and add: %+v, want handle added", ops)
+	}
+	if strings.Contains(issue.Description, "NOT NULL") {
+		t.Errorf("description = %q, want no warning about inserts", issue.Description)
+	}
+}
+
+// A question that can keep an undeclared column says when the column blocks
+// every insert while it stays: it is NOT NULL, has no default, and isn't
+// numbered by the database. In a group, it says so for each such column.
+func TestQuestionsWarnAboutBlockedInserts(t *testing.T) {
+	const warning = " is NOT NULL and has no default, so every insert into users fails while it stays."
+	required := func(name string) schema.Column {
+		return schema.Column{Name: name, Type: schema.ColTypeInteger}
+	}
+	withDefault, numbered := required("nick"), required("nick")
+	withDefault.Default = 0
+	numbered.AutoInc = true
+	handle := []schema.Column{required("handle")}
+	for name, tc := range map[string]struct {
+		id       string
+		declared []schema.Column
+		old      []schema.Column
+		blocked  []string // the columns the question warns about
+	}{
+		"drop, required":       {"drop_column_users_nick", nil, []schema.Column{required("nick")}, []string{"nick"}},
+		"drop, with a default": {"drop_column_users_nick", nil, []schema.Column{withDefault}, nil},
+		"rename, required":     {"rename_column_users_nick_to_handle", handle, []schema.Column{required("nick")}, []string{"nick"}},
+		"rename, with default": {"rename_column_users_nick_to_handle", handle, []schema.Column{withDefault}, nil},
+		"rename, numbered":     {"rename_column_users_nick_to_handle", handle, []schema.Column{numbered}, nil},
+		"group, both block":    {"rename_group_users_group_1", handle, []schema.Column{required("alias"), required("nick")}, []string{"alias", "nick"}},
+		"group, one blocks":    {"rename_group_users_group_1", handle, []schema.Column{withDefault, required("alias")}, []string{"alias"}},
+	} {
+		declared := declaredRegistry(t, withColumns(runUsers, tc.declared...))
+		_, issues, err := BuildPlan(RunIntrospectionFromSnapshotDiff(snapshotAsRegistry(SchemaSnapshot{Tables: map[string]schema.Table{
+			"users": withColumns(runUsers, tc.old...),
+		}}), declared), declared)
+		if err != nil || len(issues) != 1 || issues[0].ID != tc.id {
+			t.Errorf("%s: issues = %+v, err = %v; want %s", name, issues, err, tc.id)
+			continue
+		}
+		got := issues[0].Description
+		if n := strings.Count(got, warning); n != len(tc.blocked) {
+			t.Errorf("%s: %d warnings in %q, want %d", name, n, got, len(tc.blocked))
+		}
+		for _, column := range tc.blocked {
+			if !strings.Contains(got, `"`+column+`"`+warning) {
+				t.Errorf("%s: no warning about %s in %q", name, column, got)
+			}
+		}
 	}
 }
 
