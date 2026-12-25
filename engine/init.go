@@ -835,7 +835,7 @@ func logBootSummary(ctx context.Context, log telemetry.Logger, order, background
 	// for, so it warns as one that serves.
 	if (cfg.HTTP != nil || cfg.CheckOnly) && cfg.Router.Carrier.WithDefaults().Delivery.ReadsCookie() {
 		if cfg.Router.BaseURL == "" {
-			log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host", nil)
+			log.Warn(ctx, "RouterConfig.BaseURL is not set; the origin check compares each request's Origin with its Host header, which refuses browser requests behind a proxy that rewrites Host. If browsers reach behemoth over plain HTTP, set BaseURL to that http address and set RouterConfig.Carrier.CookieInsecure; otherwise a browser drops the Secure session cookie, Safari on localhost too, and a sign-in leaves no session", nil)
 		}
 		// CookieInsecure is for development over plain HTTP, so every start
 		// says it is on.

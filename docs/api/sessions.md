@@ -371,6 +371,8 @@ curl -i -X POST https://auth.example.com/api/auth/sign-in/email \
 
 Set `BaseURL` in production. When it is empty and `Boot` mounts routes, `Boot` logs a warning, and Behemoth compares the host and port of `Origin` with the request's `Host` header. The scheme is not compared. Behind a reverse proxy that replaces `Host` with an internal name, that comparison fails and every request from a browser is refused.
 
+Over plain HTTP, the session cookie needs `BaseURL` too. Set it to the `http` address, and set `CookieInsecure`. If you set neither, `Boot` still starts, but browsers drop the cookie, and a sign-in answers `200` and leaves no session. On `localhost`, Safari drops it and Chrome keeps it. See [Cookie attributes](#cookie-attributes).
+
 The check does not replace CORS. Your server's CORS configuration still decides whether a script on another origin may read a response.
 
 Refusals are counted in the `behemoth.http.origin_refused` metric by `reason`. See [Telemetry](telemetry.md).
