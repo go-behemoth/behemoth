@@ -33,8 +33,9 @@ type Client struct {
 	address string
 	http    *http.Client
 	jar     *cookiejar.Jar
-	bearer  string // the key of a service, for a client that is one
-	kept    string // the session token that Copy keeps, or empty
+	bearer  string      // the key of a service, for a client that is one
+	headers http.Header // see Header
+	kept    string      // the session token that Copy keeps, or empty
 
 	// only is the replica that takes the client's requests. Nil means that
 	// the replicas take turns.
@@ -47,25 +48,54 @@ type Client struct {
 func (l *Lab) Client() *Client {
 	n := l.clients.Add(1)
 	jar, _ := cookiejar.New(nil) // never fails
-	c := &Client{lab: l, only: l.only, address: fmt.Sprintf("10.%d.%d.%d", n>>16&0xff, n>>8&0xff, n&0xff), jar: jar}
+	c := &Client{lab: l, only: l.only, address: clientAddress(n), jar: jar, headers: http.Header{}}
 	c.http = &http.Client{Jar: jar, Timeout: answerLimit, Transport: toReplica{c}}
 	return c
 }
 
+// clientAddress returns the address of client n, counted from 1.
+func clientAddress(n int64) string {
+	return fmt.Sprintf("10.%d.%d.%d", n>>16&0xff, n>>8&0xff, n&0xff)
+}
+
+// Address returns the client's address, as a gateway sees it.
+func (c *Client) Address() string { return c.address }
+
+// Header makes the client send a header with each request from now on, with a
+// line for each value, and returns the client. It replaces a header that a
+// browser sends, such as Origin. Without a value, the client sends what a
+// browser does.
+func (c *Client) Header(name string, values ...string) *Client {
+	c.headers[http.CanonicalHeaderKey(name)] = values
+	return c
+}
+
 // askedReplica is the context key of a *string. toReplica sets the string to the
-// name of the replica that gets the request, for the timeline.
+// name of the replica or the gateway that gets the request, for the timeline.
 type askedReplica struct{}
 
-// toReplica sends each request of a client to the replica whose turn it is, or
-// to the client's only one.
+// toReplica sends each request of a client to the gateway. Without one, it goes
+// to the replica whose turn it is, or to the client's only one.
 type toReplica struct{ *Client }
 
 func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
-	replica := t.lab.next(t.only)
-	if asked, ok := req.Context().Value(askedReplica{}).(*string); ok {
-		*asked = replica.name
+	asked, ok := req.Context().Value(askedReplica{}).(*string)
+	if !ok {
+		asked = new(string)
 	}
-	return replica.send(replica.public, req)
+	if g := t.lab.gateway; g != nil && (t.only == nil || t.only.lane > 0) {
+		if t.only == nil {
+			*asked = g.name
+			return g.send(req, t.address, 0)
+		}
+		*asked = t.only.name + " through " + g.name
+		return g.send(req, t.address, t.only.lane)
+	}
+	replica := t.lab.next(t.only)
+	*asked = replica.name
+	out := req.Clone(req.Context())
+	out.Header.Add("X-Forwarded-For", t.address) // after a line that the client wrote
+	return replica.send(replica.public, out)
 }
 
 // On makes replica n take the client's requests from now on, and returns the
@@ -229,7 +259,6 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		a.err = err
 		return a
 	}
-	req.Header.Set("X-Forwarded-For", c.address)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
@@ -237,6 +266,11 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		req.Header.Set("Authorization", "Bearer "+c.bearer)
 	} else {
 		req.Header.Set("Origin", appURL)
+	}
+	for name, values := range c.headers {
+		if len(values) > 0 {
+			req.Header[name] = values
+		}
 	}
 	res, err := c.http.Do(req)
 	if err != nil {
@@ -260,6 +294,9 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		}
 		c.lab.record.secret(cookie.Value, "the cookie "+cookie.Name)
 		if cookie.Name == sessionCookie {
+			if !cookie.Secure || !cookie.HttpOnly {
+				c.lab.Errorf("%s: the session cookie is not Secure and HttpOnly", a.request)
+			}
 			a.token = cookie.Value
 			c.lab.record.lasts(cookie.Value, cookie.Expires)
 			if c.kept != "" {

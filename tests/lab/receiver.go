@@ -52,8 +52,12 @@ type receiver struct {
 	mu      sync.Mutex
 	events  []Event
 	bodies  []string      // of every request
+	signUps []signUp      // that the plugin asked about
 	arrived chan struct{} // closed when an event arrives, and replaced
 }
+
+// signUp is what a callout says about a sign-up.
+type signUp struct{ email, address string }
 
 func newReceiver() *receiver { return &receiver{arrived: make(chan struct{})} }
 
@@ -74,11 +78,15 @@ func (r *receiver) serve(w http.ResponseWriter, req *http.Request) error {
 		var callout struct {
 			Data struct {
 				Payload struct{ Email string }
+				Caller  struct {
+					Address string `json:"ip_address"`
+				}
 			}
 		}
 		if err := json.Unmarshal(body, &callout); err != nil {
 			return err
 		}
+		r.signUps = append(r.signUps, signUp{callout.Data.Payload.Email, callout.Data.Caller.Address})
 		answer := map[string]string{"action": "continue"}
 		if strings.HasSuffix(callout.Data.Payload.Email, "@"+BlockedDomain) {
 			answer = map[string]string{"action": "reject", "code": BlockedCode, "message": "Use another address."}

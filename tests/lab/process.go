@@ -28,6 +28,7 @@ type Replica struct {
 	name      string
 	container string            // the name of its container, or empty
 	address   string            // where Behemoth's routes are, or empty for one in the test's process
+	lane      int               // the gateway's lane that leads here only, or 0 without a gateway
 	public    http.RoundTripper // leads to Behemoth's routes, or is nil when nothing runs
 	control   http.RoundTripper // leads to the operations without a route
 	lines     *logLines
@@ -96,7 +97,7 @@ func startReplica(t testing.TB, name string, cfg systemConfig, at place, note fu
 	}
 	r := &process{Replica: &Replica{name: name, lines: &logLines{}}, memory: at.limits.memory, done: make(chan struct{})}
 	r.stop, r.kill, r.exited = r.terminate, r.end, r.ended
-	if at.network != "" {
+	if at.image != "" {
 		r.container = at.network + "-" + strings.ReplaceAll(name, " ", "-")
 	}
 	if r.cmd, err = at.command(r.container); err != nil {

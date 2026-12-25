@@ -13,7 +13,8 @@ type record struct {
 	sessions map[string]*session  // by token
 	until    map[string]time.Time // when the cookie of a session token expires
 	links    []usedLink
-	secrets  map[string]string // what must stay out of the logs, and what it is
+	secrets  map[string]string   // what must stay out of the logs, and what it is
+	signUps  map[string][]string // the addresses of the clients that asked for a sign-up, by email
 }
 
 // session is a session that a client was given.
@@ -29,7 +30,14 @@ type session struct {
 type usedLink struct{ path, token string }
 
 func newRecord() *record {
-	return &record{sessions: map[string]*session{}, until: map[string]time.Time{}, secrets: map[string]string{}}
+	return &record{sessions: map[string]*session{}, until: map[string]time.Time{}, secrets: map[string]string{}, signUps: map[string][]string{}}
+}
+
+// signUp records that a client at an address asked to sign up with an email.
+func (r *record) signUp(email, address string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.signUps[email] = append(r.signUps[email], address)
 }
 
 // secretFields are the fields of a request or an answer whose values must stay

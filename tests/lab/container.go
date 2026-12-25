@@ -38,43 +38,44 @@ type limits struct {
 }
 
 // place is where the replicas of a run are. The zero value has them as
-// processes of this machine.
+// processes of this machine, without a gateway.
 type place struct {
-	network string // the Docker network of their containers, or empty for processes
-	gateway string // the address of this machine in that network
-	image   string
+	network string // the Docker network of the replicas' containers and the gateway, or empty without either
+	machine string // the address of this machine in that network
+	subnet  string // the addresses of that network, in CIDR form
+	image   string // of the replicas' containers, or empty for processes
 	limits  limits
 	folder  string // the folder of a SQLite database, or empty
 }
 
 // host returns the address where the replicas reach the lab: the proxies and the
-// fake services listen there.
+// fake services listen there. Replicas that are processes listen there too.
 func (p place) host() string {
 	if p.network == "" {
 		return "127.0.0.1"
 	}
-	return p.gateway
+	return p.machine
 }
 
 // newPlace returns the place of the replicas of components, on the database at
-// dsn. For containers, it creates a network that the test's end removes.
+// dsn. For containers and for a gateway, it creates a network that the test's
+// end removes.
 //
 // The network is an internal one. Its containers reach each other and this
 // machine, and nothing else. This machine has an address in it only when Docker
 // Engine runs here, and not in the virtual machine of Docker Desktop.
 func newPlace(t testing.TB, components combination, dsn string) (place, error) {
 	t.Helper()
-	if components.in != inContainer {
+	if components.in != inContainer && components.gateway == gatewayNone {
 		return place{}, nil
 	}
-	image := replicaImage
-	if set := os.Getenv(variableImage); set != "" {
-		image = set
-	}
-	p := place{image: testutils.PulledImage(t, t.Context(), image), limits: components.limits}
-	if file, ok := strings.CutPrefix(dsn, "file:"); ok {
-		file, _, _ = strings.Cut(file, "?")
-		p.folder = filepath.Dir(file)
+	var p place
+	if components.in == inContainer {
+		p.image, p.limits = testutils.PulledImage(t, t.Context(), testutils.Image(variableImage, replicaImage)), components.limits
+		if file, ok := strings.CutPrefix(dsn, "file:"); ok {
+			file, _, _ = strings.Cut(file, "?")
+			p.folder = filepath.Dir(file)
+		}
 	}
 	created, err := network.New(t.Context(), network.WithInternal())
 	if err != nil {
@@ -82,12 +83,17 @@ func newPlace(t testing.TB, components combination, dsn string) (place, error) {
 	}
 	t.Cleanup(func() { _ = created.Remove(context.Background()) })
 	p.network = created.Name
-	if p.gateway, err = docker("network", "inspect", "--format", "{{(index .IPAM.Config 0).Gateway}}", p.network); err != nil {
+	settings, err := docker("network", "inspect", "--format", "{{with index .IPAM.Config 0}}{{.Gateway}} {{.Subnet}}{{end}}", p.network)
+	if err != nil {
 		return place{}, err
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(p.gateway, "0"))
+	p.machine, p.subnet, _ = strings.Cut(settings, " ")
+	if _, addresses, err := net.ParseCIDR(p.subnet); err != nil || addresses.Contains(net.ParseIP(clientAddress(1))) {
+		return place{}, fmt.Errorf("the Docker network has the addresses %q, and the lab's clients need those from %s", p.subnet, clientAddress(1))
+	}
+	listener, err := net.Listen("tcp", net.JoinHostPort(p.machine, "0"))
 	if err != nil {
-		return place{}, fmt.Errorf("a replica in a container needs Docker Engine on this machine, which Docker Desktop is not: %w", err)
+		return place{}, fmt.Errorf("replicas in containers and a gateway need Docker Engine on this machine, which Docker Desktop is not: %w", err)
 	}
 	return p, listener.Close()
 }
@@ -105,7 +111,7 @@ func (p place) command(name string) (*exec.Cmd, error) {
 	if err != nil {
 		return nil, err
 	}
-	if p.network == "" {
+	if p.image == "" {
 		return exec.Command(binary), nil
 	}
 	args := []string{

@@ -3,6 +3,7 @@ package lab
 import (
 	"errors"
 	"fmt"
+	"net/http"
 	"runtime"
 	"strings"
 	"sync"
@@ -199,6 +200,16 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 		{"a secret in an event", func(l *Lab) {
 			l.record.secret(l.SignUp().Email, "an address")
 		}, "the receiver of the webhooks got a secret (an address)"},
+		{"a client whose address is wrong", func(l *Lab) {
+			l.record.signUps[l.SignUp().Email] = []string{"203.0.113.1"}
+		}, "signed up from [203.0.113.1], and Behemoth took 10.0.0."},
+		{"a session cookie without Secure", func(l *Lab) {
+			c, u := l.Client(), l.SignUp()
+			c.http.Transport = editing{c.http.Transport, func(res *http.Response) {
+				res.Header.Set("Set-Cookie", strings.ReplaceAll(res.Header.Get("Set-Cookie"), "; Secure", ""))
+			}}
+			c.SignIn(u)
+		}, "the session cookie is not Secure and HttpOnly"},
 		{"two passwords that work", func(l *Lab) {
 			u := l.SignUp()
 			u.maySetPassword(u.Password)
@@ -226,6 +237,35 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 			assert.Contains(t, broken(t, tc.change), tc.want)
 		})
 	}
+}
+
+// editing changes each answer that a transport returns.
+type editing struct {
+	http.RoundTripper
+	edit func(*http.Response)
+}
+
+func (e editing) RoundTrip(req *http.Request) (*http.Response, error) {
+	res, err := e.RoundTripper.RoundTrip(req)
+	if err == nil {
+		e.edit(res)
+	}
+	return res, err
+}
+
+// A secret in the path of a request would be in the gateway's log.
+func TestTheGatewaysLogIsChecked(t *testing.T) {
+	outside, err := newOutside()
+	require.NoError(t, err)
+	heard := &complaints{TB: t}
+	l := &Lab{TB: heard, running: &running{record: newRecord(), outside: outside, gateway: &runningGateway{name: "nginx", kept: []string{
+		`10.0.0.1 - - [26/Dec/2026:10:00:00 +0000] "GET /api/auth/session HTTP/1.1" 200 120`,
+		`10.0.0.1 - - [26/Dec/2026:10:00:01 +0000] "GET /api/auth/verify?token=a-secret-token HTTP/1.1" 200 120`,
+	}}}}
+	l.record.secret("a-secret-token", "a token")
+	l.checkLogs()
+	require.Len(t, heard.found, 1)
+	assert.Contains(t, heard.found[0], "the log of nginx, which has the path of each request, has a secret (a token)")
 }
 
 // The checks of a log need lines that Behemoth doesn't write.
@@ -380,11 +420,12 @@ func TestStartReplicaReportsAFailure(t *testing.T) {
 	assert.ErrorContains(t, err, `no router "none"`)
 }
 
-// The replicas take turns, and On chooses one of them.
+// The replicas take turns, and On chooses one of them. A gateway would send some
+// requests of the dead replica to the other one.
 func TestReplicas(t *testing.T) {
 	l := &Lab{TB: t, t: t, running: newRunning()}
 	components := chosen.combinations[0]
-	components.replicas = 2
+	components.replicas, components.gateway = 2, gatewayNone
 	l.start(components)
 	c, u := l.SignedIn()
 	c.MustBe(u)

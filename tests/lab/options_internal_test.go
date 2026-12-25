@@ -33,8 +33,8 @@ func TestNeeds(t *testing.T) {
 	database, _ := databaseNamed("sql/sqlite")
 	gin, _ := routerNamed("gin")
 	both := []combination{
-		{database: database, router: gin, kv: kvNone, replicas: 1},
-		{database: database, router: gin, kv: kvRedis, replicas: 1},
+		{database: database, router: gin, kv: kvNone, replicas: 1, gateway: gatewayNone},
+		{database: database, router: gin, kv: kvRedis, replicas: 1, gateway: gatewayNone},
 	}
 	assert.Len(t, meeting(nil, both), 2)
 	met := meeting([]Need{NeedsRedis, NeedsReplicas(2), SessionsLast(time.Minute), MaxConnections(5)}, both)
@@ -55,7 +55,7 @@ func TestNeeds(t *testing.T) {
 }
 
 func TestOptions(t *testing.T) {
-	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV", "BEHEMOTH_LAB_IN", variableReplicas} {
+	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV", "BEHEMOTH_LAB_IN", "BEHEMOTH_LAB_GATEWAY", variableReplicas} {
 		t.Setenv(name, "") // a run may have them set
 	}
 	names, err := choose(t)
@@ -87,6 +87,12 @@ func TestOptions(t *testing.T) {
 		names, err = choose(t, "-in", "container")
 		require.NoError(t, err)
 		assert.Equal(t, []string{"sql/sqlite,nethttp,none,container"}, names)
+		names, err = choose(t, "-gateway", "all", "-replicas", "2")
+		require.NoError(t, err)
+		assert.Equal(t, []string{
+			"sql/sqlite,nethttp,none,replicas=2", "sql/sqlite,nethttp,none,nginx,replicas=2",
+			"sql/sqlite,nethttp,none,traefik,replicas=2", "sql/sqlite,nethttp,none,haproxy,replicas=2",
+		}, names)
 	}
 
 	t.Setenv("BEHEMOTH_LAB_DB", "gorm/mysql")
