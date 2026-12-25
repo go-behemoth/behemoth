@@ -181,6 +181,33 @@ If several old columns match, you can't pick a rename. You drop all of them or k
 
 If an old column is `NOT NULL` and has no default, the question warns you that every insert into the table fails while the column stays.
 
+#### A primary key that changes
+
+The only change Behemoth can make to an existing table's primary key is to rename one of its columns. When the declared key column has the same type and length as the old one, `generate` asks whether you renamed it. The rename is the only answer, and there is no default:
+
+```
+Question 1 of 1 (rename_column_badges_id_to_badge_id)
+badges: Column "id" appears renamed to "badge_id". It is in the primary key, where a rename is the only change behemoth can make.
+
+  1) Rename id -> badge_id
+Answer:
+```
+
+For any other change, `generate` and `migrate` stop with the error code `primary_key_change` before they write or apply anything:
+
+```
+badges: the primary key changes from "id" to "badge_no". The only change to a primary key that behemoth can make is to rename one of its columns, one at a time. For another key, declare a table with a new name and copy the rows into it
+```
+
+To give a table another key:
+
+1. Declare a table with a new name and the new key, next to the old one.
+2. Generate and apply the migration that creates it.
+3. Copy the rows with your own SQL, and change your code to use the new table.
+4. Remove the declaration of the old table. Behemoth never drops a table, so drop it yourself.
+
+If you apply scripts with your own tool (`migration.PathGenerateOnly`), you can also change the key in the database yourself. `generate` compares your declarations with the database, and accepts the key once they match.
+
 #### Without a terminal
 
 The command asks only when its input is a terminal. In CI, in a script, or in a container started without a TTY, a run with a question that has no answer stops with exit code 1 and lists the question:
@@ -226,7 +253,7 @@ A value without `=`, or an id given twice, is a usage error, with exit code 2.
 
 #### The draft file
 
-The draft file holds each question, its options, and its answer. `chosen` is the position of the answer in `options`, counted from 0. It is `null` until the question is answered. `default` is the answer Behemoth suggests, the one Enter picks:
+The draft file holds each question, its options, and its answer. `chosen` is the position of the answer in `options`, counted from 0. It is `null` until the question is answered. `default` is the answer Behemoth suggests, the one Enter picks, or `-1` when it suggests none:
 
 ```json
 {

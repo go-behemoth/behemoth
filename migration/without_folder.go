@@ -251,6 +251,9 @@ func keepRules(report *IntrospectionReport, issues []PlanIssue) map[string]keepR
 	rules := make(map[string]keepRule, len(issues))
 	for _, issue := range issues {
 		rules[issue.ID] = keepWhenListed
+		if issue.Default == NoDefault { // nothing that Leave could pick
+			rules[issue.ID] = keepNever
+		}
 	}
 
 	for table, found := range report.Tables {

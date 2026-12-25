@@ -123,6 +123,10 @@ func (p *PromptPresenter) ask(ctx context.Context, q Question) (int, error) {
 		if n, err := strconv.Atoi(line); err == nil && n >= 1 && n <= len(q.Options) {
 			return n - 1, nil
 		}
+		if len(q.Options) == 1 {
+			fmt.Fprintln(p.out, "Answer 1 for the only option, or stop the command to change nothing.")
+			continue
+		}
 		fmt.Fprintf(p.out, "Answer with a number from 1 to %d.\n", len(q.Options))
 	}
 }

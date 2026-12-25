@@ -122,7 +122,8 @@ type ForeignKeyFinding struct {
 type TableIntrospection struct {
 	Table              string
 	ExistsLive         bool
-	IncompatibleObject bool // manifesto: "Table found live as incompatible object" branch
+	IncompatibleObject bool     // manifesto: "Table found live as incompatible object" branch
+	Key                []string // the columns of the existing table's primary key, undeclared ones included
 	Columns            []ColumnFinding
 	Renames            []RenameCandidate
 	Indexes            []IndexFinding

@@ -15,6 +15,9 @@ const (
 	CodeMigrationUnmappableColumnType = "unmappable_column_type"
 	// A declared table exists live as a view or another non-table object.
 	CodeMigrationIncompatibleObject = "incompatible_object"
+	// The declared schema changes an existing table's primary key other than
+	// by renaming one of its columns.
+	CodeMigrationPrimaryKeyChange = "primary_key_change"
 	// Migrations depend on each other in a cycle.
 	CodeMigrationDependencyCycle = "dependency_cycle"
 	// The resolution draft file could not be read.

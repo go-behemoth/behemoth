@@ -278,6 +278,74 @@ func oneFolderForSeveralDatabases(t *testing.T, db *sql.DB, d backendDialect, dr
 		run("handle", migration.StatusNoChanges, map[string]string{"drop_column_badges_nick": "Leave as-is"})
 		run("handle", migration.StatusNoChanges, nil)
 	})
+
+	// The key of a table with rows and a table that refers to it: a rename
+	// keeps both. Every other change of the key is refused, before a file is
+	// written. A new table takes the rows instead.
+	t.Run("PrimaryKey", func(t *testing.T) {
+		require.NoError(t, dropAll(ctx))
+		dir := filepath.Join(t.TempDir(), "migrations")
+		exec := func(query string) {
+			t.Helper()
+			_, err := db.ExecContext(ctx, query)
+			require.NoError(t, err, query)
+		}
+		key := func(name string) schema.Column {
+			return schema.Column{Name: name, Type: schema.ColTypeString, Length: 36, PrimaryKey: true}
+		}
+		number := schema.Column{Name: "badge_no", Type: schema.ColTypeInteger, PrimaryKey: true}
+		code := schema.Column{Name: "code", Type: schema.ColTypeString, Length: 20}
+		badges := func(columns ...schema.Column) schema.Table {
+			return schema.Table{Name: "badges", Columns: columns}
+		}
+		holders := func(ref string) schema.Table {
+			return schema.Table{Name: "holders",
+				Columns:     []schema.Column{key("id"), {Name: "badge", Type: schema.ColTypeString, Length: 36}},
+				ForeignKeys: []schema.ForeignKey{{Name: "fk_holders_badge", Columns: []string{"badge"}, RefTable: "badges", RefColumns: []string{ref}, OnDelete: schema.FKCascade}},
+			}
+		}
+		generate := func(answers map[string]string, tables ...schema.Table) (*engine.PreparedApp, *migration.RunResult, error) {
+			app := prepare(t, dir, migration.PathManaged, tables)
+			file := migration.NewFilePresenter(migration.DraftPath(app.Migration))
+			file.Given = answers
+			res, err := migration.Generate(ctx, app.Migration, app.Declared(), ownBackend(d, db, app.Resolver), migration.RunOptions{Confirm: true, Presenter: file})
+			return app, res, err
+		}
+		step := func(answers map[string]string, tables ...schema.Table) {
+			t.Helper()
+			app, res, err := generate(answers, tables...)
+			require.NoError(t, err)
+			require.Equal(t, migration.StatusGenerated, res.Status, res.Message)
+			applied(t, app, res.Migration.ID)
+			requireLiveMatches(t, ctx, app, ownBackend(d, db, app.Resolver))
+		}
+		step(nil, badges(key("id"), code), holders("id"))
+		exec("INSERT INTO badges (id, code) VALUES ('b1', 'gold')")
+		exec("INSERT INTO holders (id, badge) VALUES ('h1', 'b1')")
+
+		step(map[string]string{"rename_column_badges_id_to_badge_id": "Rename id -> badge_id"}, badges(key("badge_id"), code), holders("badge_id"))
+		var got string
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT badges.code FROM badges JOIN holders ON holders.badge = badges.badge_id").Scan(&got))
+		require.Equal(t, "gold", got)
+
+		files := migrationFiles(t, dir)
+		moved, plain := code, key("badge_id")
+		moved.PrimaryKey, plain.PrimaryKey = true, false
+		for name, table := range map[string]schema.Table{
+			"another type":                badges(number, code),
+			"moved to an existing column": badges(plain, moved),
+			"extended":                    badges(key("badge_id"), moved),
+		} {
+			_, _, err := generate(nil, table, holders("badge_id"))
+			require.True(t, errs.IsCode(err, errs.CodeMigrationPrimaryKeyChange), "%s: %v", name, err)
+			require.Equal(t, files, migrationFiles(t, dir), name)
+		}
+
+		step(nil, badges(key("badge_id"), code), holders("badge_id"), schema.Table{Name: "numbered_badges", Columns: []schema.Column{number, code}})
+		exec("INSERT INTO numbered_badges (badge_no, code) SELECT 1, code FROM badges")
+		require.NoError(t, db.QueryRowContext(ctx, "SELECT code FROM numbered_badges WHERE badge_no = 1").Scan(&got))
+		require.Equal(t, "gold", got)
+	})
 }
 
 // foldersAtOnce starts several runs with one folder on a new database, as the

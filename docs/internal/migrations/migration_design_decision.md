@@ -753,6 +753,11 @@ A column-level divergence is planned as follows:
 	- **Widening** (nullable→true, length increases, a default is added or changed) → `[Tier: Auto]`
 	- **Narrowing** (any type change, nullable→false, length decreases, auto-increment added or removed, a default is removed) → `[Tier: Data Dependent]`, raised as a `PlanIssue`. Judged on the normalized declaration (`ColumnFinding.Normalized`), so a type the driver stores identically (uuid in SQLite's BLOB) is not a change, and a string declared without a length is 255, not 0.
 
+- **A changed primary key** → blocking, unless it is a rename of one column. `keyChange` compares the declared key with the key of the existing table (`TableIntrospection.Key`), and `BuildPlan` returns `CodeMigrationPrimaryKeyChange` with every table whose key changes. `[Convention, important]` No driver can change a key. `OpAddColumn` writes `PRIMARY KEY`, which every database but SQLite refuses while the table has a key. `OpAlterColumn` succeeds and leaves the old key in place, or no key at all on SQLite, while the snapshot records the new one. Two differences pass:
+
+	- A table without a key gains one with a single new column.
+	- On Path II, the existing key has a column that nothing declares. It belongs to the application, like any other column that isn't tracked there.
+
 - **Defaults**: compared in the shape introspectors report them, after normalization; adding or changing one is widening, removing one is narrowing. Details, per-driver behavior and the known limitation are in *Column Comparison → Defaults*.
 
 - ~~**Type reverse-mapping ambiguity carried over from Introspection** → `[Convention]` Plan refuses to finalize tiering for that column until the ambiguity is resolved via the draft-review mechanism: an unresolved ambiguity is never silently defaulted to a tier.~~
@@ -809,6 +814,7 @@ type PlanIssue struct {
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
 | Rename candidate (single structural match)                        | Rename · Drop old + Add new independently · Keep `<old>`, add `<new>`                              |
 | Ambiguous rename (multiple equally-plausible candidates)          | Fall back to independent add/drop for all involved · Keep the old columns, add the new ones (`[Deferred]` Manually pair specific columns) |
+| Rename candidate in the primary key                               | Rename (no default)                                                                               |
 | Column in the database that is no longer declared                 | Drop column `<name>` · Leave as-is                                                                |
 | Narrowing alter (type change, nullable→false, length shrinks, auto-increment added or removed, default removed) | Apply alter · Leave as-is (`[Deferred]` Apply alter with a specified default for existing rows) |
 | ~~Type reverse-mapping ambiguity~~                                | ~~Accept Planning's guessed canonical type · Override with a specified type · Leave as-is~~       |
@@ -917,7 +923,7 @@ A confirmed decision whose option set changes is handled as follows:
 How it is built (2026-10-24):
 
 - `ResolveIssues` lists in `ResolvedOperationSet.Consumed` the issues whose chosen option produced operations. After the migration's files are written, `consumeAnswers` passes them to the presenter's `Consume` (`ResolutionConsumer`, which `FilePresenter` implements), and the run's message says how many were removed. A preview removes nothing.
-- "Leave as-is" answers stay. They produce no operation, and the convention above makes them the way to say "don't ask again". No issue's default drops, renames, or alters a column: it is "Leave as-is", or for a rename the option that adds the declared column and keeps the old one. A kept answer never changes the database, and a question that starts over loses nothing.
+- "Leave as-is" answers stay. They produce no operation, and the convention above makes them the way to say "don't ask again". No issue's default drops, renames, or alters a column: it is "Leave as-is", or for a rename the option that adds the declared column and keeps the old one. The question about a renamed key column has only the rename, so it has no default (`NoDefault`). A kept answer never changes the database, and a question that starts over loses nothing.
 - Why it matters: an issue's ID names only its artifact (`alter_column_users_plan`). Before this, an "Apply alter" answer stayed in the draft until a run in which the issue was absent, and a second narrowing of the same column, with no run in between, was altered without a question.
 - `[Limit]` If a written migration is deleted before it is applied and generated again, its questions come back with their defaults and have to be answered again.
 - `[Limit]` A kept "Leave as-is" answer also answers a later, different change to the same column. It changes nothing, but the developer is not told that the change differs. Storing a fingerprint of the divergence with each answer would flag it.
@@ -1221,6 +1227,7 @@ When step 4 or 5 fails, the run reads the snapshot again. If its version has mov
 | Narrowing change | the run stops | leaves the column as it is, and lists it in `RunResult.Left` |
 | Possible rename of one column | the run stops | keeps the old column and adds the new one, unless the old one blocks inserts |
 | Possible rename within a group | the run stops | refused, since the ID doesn't name the columns |
+| Possible rename of a primary key column | the run stops | refused, since its only option is the rename |
 
 `[Convention, important]` `Leave` never drops, renames, or narrows. Its values can live in a configuration file, where they outlast the change they were written for.
 
