@@ -127,16 +127,4 @@ Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted titl
 
 ## Design decisions
 
-### The error code is the contract, the message is not
-
-**Context:** A client has to tell rejections apart: a wrong password, an email that is taken, a session that expired, a rate limit. It needs something that stays the same while the wording improves.
-
-**Options considered:**
-
-- *The status alone.* Nothing to maintain. A `401` is a wrong password, an expired session and a used link, which a client treats differently.
-- *The message.* It is already there. Rewording it breaks clients, and it can't be translated without breaking them.
-- *A code next to the message.* One more constant per rejection, exported so that the tests and the API docs name it.
-
-**Decision:** the code. A rejection a client can cause is a `DomainError` with an exported code, and handlers do not write error bodies themselves.
-
-**Revisit if:** clients need more than a code to act on a rejection, such as the field a validation error is about. The error body would then gain a key, which the guideline on adding allows.
+[ADR-0027](../decisions/0027-serving-http-requests.md) holds the decision *The error code is the contract, the message is not*.

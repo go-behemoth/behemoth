@@ -18,16 +18,16 @@ The code lives in:
 
 ```
  firing site                         dispatcher                          recorder
- ───────────                         ──────────                          ────────
- RunAfter / Fail  ───────────────►  auditEvent ─► Telemetry.RecordAudit ─► Audit.Record        best effort
+ -----------                         ----------                          --------
+ RunAfter / Fail  --------------->  auditEvent -> Telemetry.RecordAudit -> Audit.Record        best effort
  (flows, managers)                                 (normalize, log a failure)
 
- RunAfterTx       ───────────────►  auditEvent ─► NormalizeAuditEvent ──► TxAuditRecorder.RecordTx(hctx.Tx.DB())
+ RunAfterTx       --------------->  auditEvent -> NormalizeAuditEvent --> TxAuditRecorder.RecordTx(hctx.Tx.DB())
  (the store's data hooks)                                                  in the write's transaction
-                                                                      └─► other recorders, after commit
+                                                                      +-> other recorders, after commit
 
  rate limiter, migration runner,
- key manager      ──────────────────────────────► Telemetry.RecordAudit ─► Audit.Record        best effort
+ key manager      ------------------------------> Telemetry.RecordAudit -> Audit.Record        best effort
 ```
 
 | Type | Role |
@@ -109,7 +109,7 @@ The two data events have types of their own (`user.created`, not `data.user.afte
 
 A changed password has no single event, because the hash is on `accounts`, which has no data points. Each flow that changes one declares an audited point: `auth.passwordReset.after`, `auth.phoneNumber.afterPasswordReset`, and `auth.password.afterSet`.
 
-`[Limit]` An admin operation that is refused, for a missing permission or a value that breaks the rules, records nothing. `twofactor.Reset` and `phonenumber.AddNumber` are the exceptions: their failed points are audited, for a refusal that comes after the permission check.
+An admin operation that is refused, for a missing permission or a value that breaks the rules, records nothing. `twofactor.Reset` and `phonenumber.AddNumber` are the exceptions: their failed points are audited, for a refusal that comes after the permission check.
 
 ## How the dispatcher builds an event
 
@@ -157,36 +157,7 @@ A failed operation is never attributed to its subject. A wrong password for an a
 
 `FailureReason.Metadata` carries what was attempted when there is no subject to name. A sign-in for an address with no account records the address there.
 
-`[Limit]` `HookContext.Values` are not used to pass audit detail from a flow, apart from the two keys above that were already part of the hook contract. Handlers see `Values`, and a flow that published extra keys for the dispatcher would change what every handler observes.
-
-### The actor of a write is derived, not passed
-
-**Context:** The dispatcher has to say who did something, and no firing site passes an actor.
-
-**Options considered:**
-
-- *Add an actor to `HookContext`.* Explicit. Every firing site and every caller of a flow would have to set it, and most have nothing to set: sign-in has no session until it succeeds.
-- *Derive it from the request's session and the operation's subject.* No change at firing sites. The rule for unauthenticated success (the subject's user is the actor) is a convention and is wrong for an operation one user performs on another without a session on the request.
-
-**Decision:** Derive it. With `RequireSession` on a route the actor is exact. Without a session the rule is right for the two flows that have none by nature.
-
-**Revisit if:** an admin flow acts on other users through code paths that carry no session, at which point an explicit actor on the context is needed.
-
-That point has come: the actor is now the caller on the context, which the authentication stage sets for a request and code sets with `identity.System`. The rule for unauthenticated success still applies to an anonymous caller. See *The delegate is two columns, and the actor stays the principal* below.
-
-### The delegate is two columns, and the actor stays the principal
-
-**Context:** A caller can act for someone else: an impersonating user, or a job that runs a flow for a user (`identity.System(name).For(userID)`). The event has to say both who the action was done as and who did it.
-
-**Options considered:**
-
-- *The delegate as the actor, and the principal in `Metadata`.* No schema change. A query by `ActorID` for the user would miss what was done as them, and a key in `Metadata` can't be filtered on.
-- *The principal as the actor, and the delegate in `Metadata`.* No schema change. The delegate can't be filtered on either, and `Metadata` is redacted like log fields.
-- *Two nullable columns, `delegate_type` and `delegate_id`.* The principal stays the actor, as the session row stores the impersonated user in `user_id`, and the delegate is a value of its own. Both columns are additions, so the previous version of Behemoth keeps working against the new schema.
-
-**Decision:** two columns. `AuditFilter` does not filter on the delegate yet; that is a field to add when a query needs it.
-
-**Revisit if:** a caller chain longer than one delegate appears, such as an agent acting for a service acting for a user.
+`HookContext.Values` are not used to pass audit detail from a flow, apart from the two keys above that were already part of the hook contract. Handlers see `Values`, and a flow that published extra keys for the dispatcher would change what every handler observes.
 
 ## Reliability
 
@@ -209,20 +180,7 @@ So with the database recorder a user row and its audit row commit together or no
 
 A dispatch with no `HookContext.Tx` (a caller other than the store) has no transaction to join and records best effort.
 
-`[Consequence]` A database without the `audit_log` table cannot write users while the database recorder is in use: the audit insert fails and takes the user write with it. The table is a core table and the migration engine creates it. An application upgrading from a version without it has to run its migrations before it serves requests.
-
-### A failed in-transaction audit write fails the write
-
-**Context:** The audit insert runs in the user write's transaction. It can fail on its own (a missing table, a full disk).
-
-**Options considered:**
-
-- *Log it and let the write commit.* The user is created and the audit row is not, which is the gap in-transaction recording exists to close. On PostgreSQL it is also not possible without a savepoint: a failed statement aborts the transaction.
-- *Return the error.* The write fails with the audit insert. A broken audit table stops sign-ups.
-
-**Decision:** Return the error. The data points promise that the row and its event commit together, and an audit log that silently misses writes is worse than a visible failure.
-
-**Revisit if:** availability of sign-up has to outrank the audit trail, which would call for a configuration switch.
+A database without the `audit_log` table cannot write users while the database recorder is in use: the audit insert fails and takes the user write with it. The table is a core table and the migration engine creates it. An application upgrading from a version without it has to run its migrations before it serves requests.
 
 ## Storage
 
@@ -307,3 +265,11 @@ These parts are deferred:
 - An HTTP route to query events. It needs an authorization model Behemoth does not have. Reading is a Go API: `ac.Store.QueryAuditEvents`.
 - Tamper evidence, such as a hash chain over rows.
 - A fail-closed mode for best-effort events.
+
+## Design decisions
+
+[ADR-0034](../decisions/0034-observing-behemoth.md) holds these decisions:
+
+- The actor of a write is derived, not passed
+- The delegate is two columns, and the actor stays the principal
+- A failed in-transaction audit write fails the write

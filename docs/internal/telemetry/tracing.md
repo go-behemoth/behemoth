@@ -97,7 +97,7 @@ The wrapper behaves as follows:
 
 All four dispatcher methods start with `forPoint`, which gives the dispatch its own copy of the hook context. `chainSpan` starts a span and sets it as that copy's `Ctx`, so the handlers, the rate-limit check of `RunBefore` and the audit record all nest under it.
 
-`[Convention]` A point without handlers gets no chain span. Most dispatches have none, and an empty span per point would bury a trace in noise. The audit record of such a point is then a child of whatever span surrounds the dispatch.
+A point without handlers gets no chain span. Most dispatches have none, and an empty span per point would bury a trace in noise. The audit record of such a point is then a child of whatever span surrounds the dispatch.
 
 `handlerSpan` starts one span per handler call and gives the handler another copy of the hook context carrying it. A handler that passes `hctx.Ctx` on, to the store or to an HTTP client with its own instrumentation, gets its work traced under its own span with no code of its own. The copy shares `Values`, so the operation's scratch space is unaffected.
 
@@ -118,7 +118,7 @@ Because the adapter is called with the span's context, a driver's own instrument
 
 `Transaction` runs the whole callback inside the `transaction` span and hands it a wrapped adapter, so operations inside are children of the transaction span.
 
-`[Limit]` The adapter derives the callback's context from the one it is given. That holds for every adapter in the repository. An adapter that built a fresh context for the callback would cut the operations inside off from the transaction span.
+The adapter derives the callback's context from the one it is given. That holds for every adapter in the repository. An adapter that built a fresh context for the callback would cut the operations inside off from the transaction span.
 
 ### Managers
 
@@ -143,7 +143,7 @@ No request encloses background work, so the first span that it starts is the roo
 
 The senders of the webhooks plugin follow both rules, and its clean-up has no spans at all. The purges that `Boot` starts follow neither. A purge runs up to six deletes, each a trace of its own, and at an interval of an hour that is at most 144 traces a day.
 
-`[Limit]` `ContextWithoutSpans` holds back the spans of `Telemetry.StartSpan` only. A database driver with instrumentation of its own, such as `otelsql`, still starts a span for each statement of a poll. The application can filter those in the driver's options.
+`ContextWithoutSpans` holds back the spans of `Telemetry.StartSpan` only. A database driver with instrumentation of its own, such as `otelsql`, still starts a span for each statement of a poll. The application can filter those in the driver's options.
 
 ### Spans are held back through the context
 

@@ -181,6 +181,7 @@ The number follows the snapshot and isn't read from the ledger. A run that plann
 - `migration/planner.go`: which changes raise a question
 - `migration/resolver.go`: `FilePresenter`, and `consumeAnswers` on why a used answer is dropped
 - `storage/adapters/postgres/driver.go` (`inMigrationTx`) and `storage/adapters/mysql/driver.go` (`withMigrationLock`): the locks and the ledger row
-- [`../migrations/migration_design_decision.md`](../migrations/migration_design_decision.md): the two paths, the run states, and *Apply order under best-effort atomicity*
-- [`../plans/migration_questions.md`](../plans/migration_questions.md): *Stop an unattended run on an open question*, and step 6, answers as data
+- [`../migrations/overview.md`](../migrations/overview.md) and [`../migrations/applying.md`](../migrations/applying.md): the two paths and the run states
+- [ADR-0024](0024-migrating-the-schema.md): *MySQL checks first, runs the DDL, and records last*, and *An unattended run stops on an open question*
+- [`../plans/migration_questions.md`](../plans/migration_questions.md): step 6, answers as data
 - `docs/ongoing.md`: L71 and M53

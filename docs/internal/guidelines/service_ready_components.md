@@ -185,16 +185,4 @@ Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted titl
 
 ## Design decisions
 
-### The service is a second composition root, not a second code base
-
-**Context:** A standalone service needs things a library application writes itself: reading a file, choosing a database by name, sending mail, calling out for hooks, scheduling upkeep.
-
-**Options considered:**
-
-- *A separate server with its own logic.* It could be shaped for a service from the start. Two code bases would then implement sign-in, and a fix in one would have to be repeated in the other.
-- *Service-only code inside the library, switched on by a mode.* One code base. Every component would carry a second path, and the library would pull in the service's dependencies.
-- *A `main` in a module of its own that builds `Prepare` and `Boot` from a file.* What the service needs (a file secret source, a posting mail sender, callouts for hooks) is added to the library as ordinary packages, which a library application can use too. The service module only wires them.
-
-**Decision:** the third. The guidelines above are what keep it possible: a component that takes data, holds its state on a value and can be stopped needs no second path.
-
-**Revisit if:** the service needs behavior a library application should not have, such as tenants sharing one process.
+[ADR-0035](../decisions/0035-running-behemoth-as-a-service.md) holds the decision *The service is a second composition root, not a second code base*.

@@ -6,7 +6,7 @@ This document plans how `behemoth generate`, on the generate-only path, writes e
 
 The documents it builds on are:
 
-- [`../migrations/migration_design_decision.md`](../migrations/migration_design_decision.md): `PathGenerateOnly`, on which Behemoth writes the migration and never changes the database, and the application applies it with its own tool.
+- [`../migrations/overview.md`](../migrations/overview.md): `PathGenerateOnly`, on which Behemoth writes the migration and never changes the database, and the application applies it with its own tool.
 - [`../migrations/cli.md`](../migrations/cli.md): the command line that writes the files.
 - [`migration_questions.md`](migration_questions.md): the questions and the draft file, which this plan leaves as they are.
 

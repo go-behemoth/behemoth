@@ -286,7 +286,7 @@ Step 12 is two commits. The first makes the changes that can be made in place, s
 
 **Context:** a route rule's `KeyFunc` takes the `*http.Request`, so the rule moves to `httpapi`. Plugins declared route rules through `PluginInitContext.RateLimits`, which `core` defines and which can't name an `httpapi` type, and `ratelimit`, which counts them, can't import `httpapi`.
 
-**Decision:** step 12a splits a route rule into the part the router needs, the method, the path, and the key, and the part the rate limiter counts with, a `core.RateLimitRule` declared under the rule's name. The router counts a request through `RateLimiter.CheckRule`. In step 12b, a plugin returns its route rules from the optional `httpapi.RouteRulesPlugin`, and `Prepare` declares each rule's counting part with `DeclareRule`, so names stay unique across hook and route rules and `RateLimitConfig` changes either kind by name. The reasoning is under *The route half counts through `CheckRule`* in [`../ratelimit/rate_limiter.md`](../ratelimit/rate_limiter.md).
+**Decision:** step 12a splits a route rule into the part the router needs, the method, the path, and the key, and the part the rate limiter counts with, a `core.RateLimitRule` declared under the rule's name. The router counts a request through `RateLimiter.CheckRule`. In step 12b, a plugin returns its route rules from the optional `httpapi.RouteRulesPlugin`, and `Prepare` declares each rule's counting part with `DeclareRule`, so names stay unique across hook and route rules and `RateLimitConfig` changes either kind by name. The reasoning is in [ADR-0030](../decisions/0030-limiting-rates.md), under *The route half counts through `CheckRule`*.
 
 ### The token carrier belongs to the router
 

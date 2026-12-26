@@ -53,7 +53,7 @@ The worker behaves as follows:
 
 - The context keeps its values and loses its cancellation. The request is usually over by the time the worker runs, and its context is canceled then. The values stay so that the log line carries the request ID.
 - The lock is held across the channel send. `SendAsync` and `Close` take the same mutex, and the send is non-blocking, so a message can't be written to a closed channel.
-- `Close` closes the channel and waits for the workers, or for its context. Messages already queued are sent. `Instance.Close` closes both queues at shutdown, and a `Boot` that fails closes them before it returns. `Close` is a method of `DefaultMailer` and `DefaultSMS`, not of `core.Mailer` and `core.SMS`: see [Only the instance closes the queues](#only-the-instance-closes-the-queues).
+- `Close` closes the channel and waits for the workers, or for its context. Messages already queued are sent. `Instance.Close` closes both queues at shutdown, and a `Boot` that fails closes them before it returns. `Close` is a method of `DefaultMailer` and `DefaultSMS`, not of `core.Mailer` and `core.SMS`: see [ADR-0033](../decisions/0033-sending-links-and-codes.md).
 - A queue with nothing to send is not named. `pending` counts the messages queued or being sent. `SendAsync` adds one in the same locked section as the channel send, and a worker removes it once the send is counted and logged. When it is zero, `Close` returns nil once the workers have seen the closed channel, without a select on its context. With a context that has already ended, a select would almost always pick the context, because the goroutine waiting for the workers has not run yet. Every call checks `pending`, not only the one that closes the channel.
 
 ### What it is not
@@ -119,57 +119,9 @@ The constructors don't load the secret, since they have no context. `CheckSecret
 
 ## Design decisions
 
-### A sender per channel, not one message type
+[ADR-0033](../decisions/0033-sending-links-and-codes.md) holds these decisions:
 
-**Context:** The phone number plugin needed to send a code by text message.
-
-**Options considered:**
-
-- *Widen `MailMessage` with a channel and a code, and send everything through `MailSender`.* One interface for the application. A mail has a link and a URL, a text has a code and neither; each sender would switch on the channel and ignore half the fields. Applications usually have different providers for the two.
-- *A second sender, `SMSSender`, with its own message.* Two small interfaces. The queue code would exist twice.
-- *The second, over a shared generic queue.* Two interfaces, one implementation of background sending.
-
-**Decision:** The third.
-
-
-### One sender for every plugin
-
-**Context:** The magic link plugin took a `SendLink` callback in its own options. Email verification needed to send too, and so did password reset later.
-
-**Options considered:**
-
-- *A callback per plugin.* No shared surface. Every plugin adds an option to wire, and each defines its own message type.
-- *A mailer interface in core with SMTP and provider adapters.* Works out of the box. A large surface that every application replaces with its own provider and templates.
-- *One sender the application provides, behind a `Mailer` on the `AuthContext`.* Wired once. Core composes no message: it passes a kind, an address, a link and metadata.
-
-**Decision:** The third. `MailKind` tells the sender which template to use, and a plugin can define its own kind.
-
-**Revisit if:** a plugin needs a channel other than email (SMS codes). `MailMessage` is shaped for a link sent to an address.
-
-### The sender is synchronous; not waiting is the plugin's choice
-
-**Context:** A sender that calls SMTP or a provider's API directly takes hundreds of milliseconds. Called inside a request, it holds the request for that long.
-
-**Options considered:**
-
-- *Synchronous only; tell the application to enqueue.* The simplest contract. The simplest sender is a direct SMTP call, so the common case is the slow one.
-- *Always in the background.* No request waits. A failure can't be returned, so the magic link plugin could not revoke a link that was not sent, and an application with a real queue gets a weaker in-memory queue in front of it.
-- *A synchronous sender contract, with `Send` and `SendAsync` on the mailer.* The plugin decides per operation whether a failure is worth waiting for.
-
-**Decision:** The third. Whether to wait depends on the operation and not on the application: an idempotent send whose failure costs a retry (email verification) does not wait, and one whose failure the plugin acts on (a magic link by default) does. The magic link plugin exposes the choice as an option because both answers are reasonable there.
-
-**Revisit if:** applications need retries from the built-in pool. That is a job queue, and should be a separate component with storage.
-
-### Only the instance closes the queues
-
-**Context:** `core.Mailer` and `core.SMS` had a `Close`, which stops the queue from taking background sends and waits for the queued ones, and the application called both at shutdown. `Boot` now returns an `engine.Instance`, whose `Close` closes both queues. Every plugin gets the `AuthContext` in `Init`, and with it the same `Close`.
-
-**Options considered:**
-
-- *Keep `Close` on the interfaces.* Nothing changes for callers. Any plugin can stop a queue that every plugin sends through, and from then on every `SendAsync` is refused, the other plugins' too.
-- *Take `Close` off the interfaces, and keep it on `DefaultMailer` and `DefaultSMS`.* The instance holds the concrete types and is the only caller, and only the composition root holds the instance. No implementation loses anything: `Boot` always builds the mailer and the SMS sender, and the application can't give its own.
-- *Also hide `Close` from the value on the `AuthContext`,* behind a wrapper that has only the interface's methods. A plugin could then not reach `Close` through a type assertion either. It adds a type that guards against code that already holds the store and the database.
-
-**Decision:** The second. The queues serve every plugin, so the instance, which owns what `Boot` started, is what stops them. A plugin that type-asserts the mailer to reach `Close` goes around the contract on purpose. Plugins are trusted code, and the interface says who owns the queues.
-
-**Revisit if:** the application can give `Boot` a mailer or an SMS sender of its own. The instance would then need a way to close it, such as an optional `Close` that it checks for.
+- A sender per channel, not one message type
+- One sender for every plugin
+- The sender is synchronous; not waiting is the plugin's choice
+- Only the instance closes the queues

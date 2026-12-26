@@ -57,7 +57,7 @@ Bun's SQL Server dialect knows this. Its `AppendBool` writes 0 and 1. That metho
 
 **Revisit if:** Bun's `QueryGen.Append` starts using the dialect for `bool`. The wrapper is then redundant and can be removed.
 
-`[Limit]` Only a plain `bool` is wrapped. A `*bool`, or a bool inside a slice passed as one argument, still takes Bun's shortcut. Behemoth's models produce neither; a list condition (`OpIn`) is expanded to one argument per value before it reaches Bun.
+Only a plain `bool` is wrapped. A `*bool`, or a bool inside a slice passed as one argument, still takes Bun's shortcut. Behemoth's models produce neither; a list condition (`OpIn`) is expanded to one argument per value before it reaches Bun.
 
 ## The subquery in `oneRow` does not deadlock here
 

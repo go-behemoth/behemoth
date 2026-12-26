@@ -37,7 +37,7 @@ These come from the Google guide and are non-negotiable.
 - **No humor, idioms, or culture-specific references.** Readers are global and many use translation tools.
 - `[For Agents]` **Keep emphasis plain.** Don't stress a word with capital letters, and don't write "MUST", "ALWAYS", or "NEVER" in capitals. Rephrase the sentence so the requirement is clear from its wording. Use "must" and "never" only for real contractual requirements.
 - `[For Agents]` **Don't force groups of three.** Don't pad a list, a run of adjectives, or a set of examples to three items because three sounds complete. Use as many as the content has.
-- `[For Agents]` **Use plain punctuation.** Limit em dashes. Prefer a comma, a colon, parentheses, or a new sentence. Write an ellipsis as three ASCII periods (`...`), not the single character `…`. Use the inline syntax that is normal for the format, such as backticks for identifiers in Markdown.
+- `[For Agents]` **Use plain punctuation.** Limit em dashes. Prefer a comma, a colon, parentheses, or a new sentence. Write an ellipsis as three ASCII periods (`...`), not the single character `…`. Write `->` for an arrow, and draw diagrams with `-`, `|`, `+`, `>`, `v`, and `^`. Use the inline syntax that is normal for the format, such as backticks for identifiers in Markdown.
 - **Inclusive language.** Use "allowlist/denylist," "primary/replica," and gender-neutral wording.
 - **One idea per sentence.** Prefer sentences under about 25 words.
 - **Lists:** Use numbered lists for ordered steps and bullets for unordered items. Make list items parallel. Introduce every list with a sentence ending in a colon.
@@ -106,7 +106,7 @@ This is the biggest difference. API and website docs are public and must stand a
 | References to design conversations, planning "rounds," "steps," "manifesto," "Path I/II," "earlier correction," or "as discussed" | **No** | **No** | Only if you link to the written decision record |
 | Algorithm names (for example, Kahn's algorithm) | Only if the reader needs it to use the API correctly | Only in concept pages that explain behavior | Yes |
 | Names of maintainers or authors | **No** | **No** | Only via git history or `CODEOWNERS`, not in prose |
-| Unreleased or deferred features (`[Deferred]`, "intent: add later") | **No** | **No** | Yes, clearly labeled with status |
+| Unreleased or deferred features (`Deferred:`, "intent: add later") | **No** | **No** | Yes, clearly labeled with status |
 | Third-party tools (goose, golang-migrate, Atlas) | Only when integration is a documented, supported feature | Yes, in integration guides | Yes |
 | TODOs and unresolved questions | **No** | **No** | Yes, with an issue link |
 
@@ -144,6 +144,9 @@ This is the biggest difference. API and website docs are public and must stand a
 
 - Architecture and design docs: context, goals, non-goals, design, alternatives considered, consequences.
 - Decision records (ADRs): record every significant design decision as an Architecture Decision Record in `docs/internal/decisions/`. Each record states the problem, the options considered with their trade-offs, the chosen option and why, and when to reconsider. Never rewrite an accepted decision. Add a new record that supersedes it. Follow the conventions and template in `docs/internal/decisions/README.md`.
+- Put related decisions in one record, and keep a choice that concerns one page on that page, under *Design decisions*. The decisions README has the conventions.
+- Give each page one topic. When a page grows past about 5,000 words, move a topic to a page of its own and link to it.
+- Don't label a sentence with a tag in brackets, such as `[Convention]` or `[Limit]`. Write the sentence plainly. Put a rule that must hold under *Invariants*, and a limit under *Limits*.
 - Link code to the decision that shaped it with a `// See ADR-NNNN.` comment, as described in the decisions README. Use these references in internal docs and comments on unexported code only, never in API or website docs.
 - `[For Agents]` Draft ADRs with status `Proposed` when asked. Never set a status to `Accepted`, and never edit or supersede an accepted record unless the user explicitly asks. The maintainers own decisions.
 - Document invariants explicitly (for example, migration safety rules, plugin lifecycle ordering, transaction nesting). State what breaks if the invariant is violated.

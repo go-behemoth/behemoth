@@ -10,8 +10,8 @@ Every symmetric key Behemoth uses comes from one master secret per version, thro
 | `DefaultKeyManager`, `NewDefaultKeyManager` | `crypto/key_manager.go` | holds the master secrets by version, and derives a key per purpose and version |
 | `StaticSecretSource` | `crypto/secret_source.go` | a fixed set of secrets, without rotation |
 | `PollingWatcher` | `crypto/polling_watcher.go` | makes any source watchable by loading it every interval |
-| `Dir`, `Env`, `File`, `Variable`, `Decode` | `secretsource/` | read the secrets from mounted files and the environment, and `Decode` builds a `File` or a `Variable` from a key of a configuration file; see *Secret sources* |
-| `secretcmd.Run` | `internal/secretcmd/` | runs `behemoth secret generate`, which prints a new master secret; see *Secret sources* |
+| `Dir`, `Env`, `File`, `Variable`, `Decode` | `secretsource/` | read the secrets from mounted files and the environment, and `Decode` builds a `File` or a `Variable` from a key of a configuration file; see [Secret sources](#secret-sources) |
+| `secretcmd.Run` | `internal/secretcmd/` | runs `behemoth secret generate`, which prints a new master secret; see [Secret sources](#secret-sources) |
 | `Argon2idHasher` | `crypto/password_hasher.go` | password hashes, peppered with the `password_hash` key; see [`passwords.md`](passwords.md) |
 | `NewSecretHasher` | `crypto/secret_hasher.go` | the hash of a token, a session token, a one-time code, or a recovery code |
 | `HMACSigner` | `crypto/signer.go` | signs internal JWTs (`jwt_sign`). `Services.CookieSign` (`cookie_sign`) is built, and no flow uses it yet |
@@ -35,7 +35,7 @@ The purpose strings are `password_hash`, `token_hash`, `cookie_sign`, `encrypt_a
 | --- | --- | --- |
 | Secret hasher | `hex(HMAC-SHA256(key token_hash, secret))`: 64 lowercase hex characters | the key version, next to the hash |
 | Signer | `HMAC-SHA256(key of its purpose, payload)`: 32 bytes | the key version, as the JWT's `kid` |
-| Encryptor | `nonce (12 bytes) ‖ AES-256-GCM ciphertext ‖ tag (16 bytes)`, a random nonce from the randomizer. The tag also covers the associated data the caller gives, which is not stored. | the key version, in the sealed form `v<version>:<base64>` (`store/seal.go`). The store's associated data is the value's binding, which the caller names again to open it. |
+| Encryptor | `nonce (12 bytes) || AES-256-GCM ciphertext || tag (16 bytes)`, a random nonce from the randomizer. The tag also covers the associated data the caller gives, which is not stored. | the key version, in the sealed form `v<version>:<base64>` (`store/seal.go`). The store's associated data is the value's binding, which the caller names again to open it. |
 | Randomizer | `n` bytes from `crypto/rand`; as a string, unpadded base64url | |
 
 Every comparison of a hash or a signature uses `hmac.Equal`. The secret hasher compares the hex strings, and the signer the raw bytes.
@@ -47,10 +47,10 @@ Every comparison of a hash or a signature uses `hmac.Equal`. The secret hasher c
 A source that implements `WatchableSecretSource` reports new secrets to the key manager (`applyUpdate`), which then:
 
 1. Validates the update like the first load. An invalid update is logged at Error and ignored; the manager keeps its secrets.
-2. Refuses an update that gives a version it holds another secret, whatever else the update holds. It is logged at Error like an invalid update, and nothing of it is applied. See *A version's secret never changes*.
+2. Refuses an update that gives a version it holds another secret, whatever else the update holds. It is logged at Error like an invalid update, and nothing of it is applied. See [ADR-0029](../decisions/0029-refusing-weak-settings.md).
 3. Ignores an update that changes nothing: the same current version, and no version it lacks. A polling watcher reports every load, so this is what keeps a poll from counting as a rotation.
 4. Adds the new versions, sets the current version, logs `secret rotation applied` at Info, and records a `crypto.secret.rotated` audit event.
-5. Releases its lock, then calls each function given to `OnRotation`, in the order given, with the versions the update added and the current version. `Boot` gives it one that records the versions in `secret_versions` ([Recording on each rotation](../models/models.md#recording-on-each-rotation)).
+5. Releases its lock, then calls each function given to `OnRotation`, in the order given, with the versions the update added and the current version. `Boot` gives it one that records the versions in `secret_versions` ([Recording on each rotation](../models/sealed_columns.md#recording-on-each-rotation)).
 
 An update never removes a version: what was signed or sealed under an old version stays readable. `RemoveVersion` removes one explicitly, and refuses the current one.
 
@@ -74,37 +74,11 @@ A watch calls `onUpdate` one call at a time, and never after it returns. `applyU
 
 `WatchableSecretSource.Watch` takes no telemetry, so a source logs through one that it was built with. A `Dir` from `secretsource.Decode` has none, because `Decode` gets a value from a file and nothing else. Such a source implements the optional `LoggingSecretSource`, whose `WithTelemetry` returns the source with the given telemetry, or as it is when it has one. `Dir` and `PollingWatcher` implement it. `SourceWithTelemetry` calls it, for the key manager and for `Boot`'s service keys.
 
-`[Subtle]` A source that embeds a `Dir` or a `*PollingWatcher` and has a `Load` of its own gets the embedded `WithTelemetry` too, which returns the embedded source alone, without that `Load`. `SourceWithTelemetry` compares the types, and keeps the outer source.
+A source that embeds a `Dir` or a `*PollingWatcher` and has a `Load` of its own gets the embedded `WithTelemetry` too, which returns the embedded source alone, without that `Load`. `SourceWithTelemetry` compares the types, and keeps the outer source.
 
 ## Secret sources
 
-`crypto` reads no file and no environment variable. It has two sources: `StaticSecretSource`, a fixed map the application fills, and `PollingWatcher`, which makes another source watchable. Package `secretsource` holds the sources that read what a platform mounts or sets, as [ADR-0015](../decisions/0015-reading-secrets-from-files-or-the-environment.md) decides:
-
-| Source | Reads | Watchable |
-| --- | --- | --- |
-| `Dir` | a directory with one file per version, named by its number, and `current`, which holds the current version's number | yes: its `Watch` loads it every `Interval`, 30 seconds by default, through a `PollingWatcher` |
-| `Env` | two variables the caller names: the versions, as `1:<hex>,2:<hex>`, and the current version's number | no: the environment doesn't change while the process runs |
-| `File` | one file, as version 1 | no |
-| `Variable` | one variable, as version 1 | no |
-
-Each source reads at each `Load`, and returns what it read. The key manager checks a master secret's encoding and length, so those rules stay in one place. The sources share these rules:
-
-- A wrong setting, a missing file or variable, and an empty value are configuration errors. An error names the file or the variable, and the version or the entry's position. It never holds any part of a secret: `Dir` doesn't quote `current`, and `Env` doesn't quote an entry it can't read, since a secret may have been written there by mistake.
-- One trailing `\n` or `\r\n` is removed from a file's content.
-- `Dir` and `File` refuse a file whose mode lets other users read it, checked on the file a link leads to. Windows has no such mode, and the check is skipped there.
-- A version is a positive integer in plain decimal, with no sign and no leading zero.
-
-`Dir` reads `current` before the versions. Every change in a rotation adds a version, or moves `current` to a version the directory already holds, so an update that lands between the reads only adds versions. `Dir` skips the names that start with a dot, such as Kubernetes' `..data`, and refuses any other name that is neither a version nor `current`.
-
-`Decode` is the function a composition root passes to `config.With` for a key that holds a `crypto.SecretSource`, such as an OAuth provider's `client_secret`. It takes a map with exactly one key: `{file: <path>}` gives a `File`, `{dir: <path>}` a `Dir`, and `{env: <variable>}` a `Variable`. Each consumer decides what to do with a directory's versions: the OAuth plugin and `database.Open` use the current one, and a `webhook.Poster` signs under all of them, so that its receiver can change secrets at another time (ADR-0017). The path has to be absolute, and the name made of ASCII letters, digits and underscores, not starting with a digit; *`Decode` and `Config` check the form of a path and a name* below says why. Nothing is read until the source's first `Load`, which the OAuth plugin makes at `Init`, so a missing file fails there. A string is refused, since it could be the secret itself written into the file. The errors show no value from the file, and no key but those three, because YAML reads `{<secret>}` as a map whose key is the secret.
-
-`Config` is the section of a configuration file that names the master secret's source, a `Dir` or an `Env`. `File` and `Variable` are left out, since a master secret in one of them can't be rotated. `Validate` checks the section without I/O, by the rules of `Decode` for a path and a name, and its errors show neither. `Source` runs the same checks, so a section that names nothing can't become an `Env` without names. It takes the telemetry of the composition root: a `Dir` without one logs no failed read, and `Decode`, which has none to give, leaves it nil. That does no harm for a single secret, whose consumer loads it at each use and returns the error.
-
-`behemoth secret generate` prints a new master secret: 32 bytes from `crypto/rand`, as 64 hex characters and a newline. That line is a file's content for `Dir` and `File`, which remove the newline, or the secret of an entry in `Env`. The secret has 32 bytes, the floor, so an application that raises `MinSecretBytes` needs a longer one, made another way. Package `internal/secretcmd` holds the command, and [`../migrations/cli.md`](../migrations/cli.md) describes how `cli` and the launcher run it. The standalone service runs it too, as `behemothd secret generate`. With `-webhook` it prints a secret that signs webhooks (ADR-0017), which is no master secret: the key manager refuses it, since it is not hex.
-
-When the first load fails, the key manager's error ends with the source's error, which names what an operator has to fix.
-
-[`docs/api/secrets.md`](../../api/secrets.md) is the guide for applications: choosing a source, mounting a directory on Kubernetes or Docker Compose, and rotating step by step. Its *Retire a version* section gives the steps of a routine retirement and of a compromised version's, the check at `Boot` with `BootConfig.AllowMissingSecretVersions`, and describes `Reseal`, `VersionUsage`, and `RetireVersion` (ADR-0016). [`docs/api/plugin-secrets.md`](../../api/plugin-secrets.md) is the page for plugin authors on `core.SealedValuesPlugin` and `core.HashedValuesPlugin`.
+[`secret_sources.md`](secret_sources.md) explains where the master secret is read from, and how a source is watched for a new version.
 
 ## Invariants
 
@@ -130,62 +104,11 @@ The tests pin each of them with known answers computed outside the code under te
 
 ## Design decisions
 
-### A version's secret never changes
+[ADR-0029](../decisions/0029-refusing-weak-settings.md) holds these decisions:
 
-**Context:** An update could give a version the key manager holds another secret. The manager replaced the secret and kept the keys it had derived from the old one, so it signed with old keys for some purposes and new ones for others until it restarted, and replicas that started later disagreed with it.
-
-**Options considered:**
-
-- *Apply it, and remove the version's derived keys from the cache.* Every replica that gets the update agrees. But a new secret for a version in use makes everything under it unusable: sealed two-factor secrets and OAuth tokens can't be decrypted, token, session, and code hashes stop verifying, and passwords hashed with the old pepper fail.
-- *Refuse it.* A key version names one secret, as in key management systems (Vault's transit engine, Google Tink, AWS KMS), and as a JWK `kid` names one key. Behemoth publishes its external keys under the version, so a changed secret would also change a published key under the same `kid`.
-
-**Decision:** Refuse it, and the whole update with it. A changed secret for a version in use is almost always a mistake: a secret edited in place, or a store that returns its latest value under a fixed version. Refusing keeps the process serving with the keys it has, and the Error line tells the operator.
-
-**Revisit if:** a deployment needs to replace a compromised secret without a new version. Then the data under it is lost anyway, and a forced apply that clears the cache would fit.
-
-### A master secret has at least 32 bytes
-
-**Context:** `KeyManagerConfig.MinSecretBytes` set the floor of a secret's length, 32 by default. A lower value was accepted, and a negative one turned the check off. A configuration could then run on a secret weaker than the 256-bit keys derived from it, and nothing at start said so.
-
-**Options considered:**
-
-- *Keep the floor configurable both ways.* A test could run on a published vector's short key. Every derived key would be as weak as the secret.
-- *Let `MinSecretBytes` only raise the floor,* for every version.
-- *Check the floor on the current version only,* so that an older, shorter version still verifies what it signed during a migration. A forged signature under that version would verify until the version was removed.
-
-**Decision:** Let `MinSecretBytes` only raise the floor, for every version. An application that lowered it has to remove its shorter versions before it upgrades, and what was hashed, signed, or sealed under them stops verifying or opening. Only an application that set `MinSecretBytes` under 32 can hold such a version, since the default was always 32. The RFC 5869 test builds its key manager without the constructor's checks (`crypto/export_test.go`).
-
-**Revisit if:** an application needs to keep a shorter version while it moves off it.
-
-### `Decode` and `Config` check the form of a path and a name
-
-**Context:** `Decode` refused a secret written straight under `client_secret`, and its errors showed no value. A secret written one level down, as `{env: <secret>}` or `{file: <secret>}`, passed, since any string could be a name or a path. The source's first load then failed, at the OAuth plugin's `Init`, and its error named the variable or the file, which was the secret. `Boot` returned that error, and an application logs it.
-
-**Options considered:**
-
-- *Refuse an `env` value that isn't a portable name of a variable* (`[A-Za-z_][A-Za-z0-9_]*`), with an error that doesn't show it. A secret with a `-`, a `.` or a `/`, such as Google's `GOCSPX-…`, is caught, and so is one that starts with a digit. A secret of letters, digits and underscores that starts with a letter is not. Kubernetes accepts names with `-` and `.`, which this refuses.
-- *Refuse a `file` value that isn't an absolute path.* A secret rarely starts with `/`, so nearly every pasted secret is caught. Mounted secrets have absolute paths. A relative path also depends on the process's working directory, though a development setup may use one.
-- *Leave the checks out,* and say in the API guide that the value under `env` or `file` is where the secret is, and that a failed load's error names it.
-
-**Decision:** Both checks, in `Decode` and in `Config`. A path on Windows may also start with a slash or a backslash, on the current drive, so that a path such as `/run/secrets/google` is accepted on every platform. The API guide states both rules and the secrets that still pass as a name.
-
-**Revisit if:** a deployment needs a variable whose name has a `-` or a `.`, or a relative path.
-
-### A secret hashed under a version the key manager doesn't hold is refused
-
-**Context:** For a version the key manager doesn't hold, `SecretHasher.Verify` returns the key manager's security error, `unknown_key_version`. The session, token, and code managers, and two-factor's recovery codes, returned it as it was, so a route answered `500`, and a session's cookie stayed: the client sent it with every request. Such rows outlive their version. Under ADR-0016, a retirement leaves the version's revoked and expired sessions, its used and expired tokens, its expired codes, and the sessions it ends itself, until `Store.Purge` removes them.
-
-**Options considered:**
-
-- *`Verify` returns false with no error,* as for a hash that doesn't match. Every caller refuses the secret, and nothing records why.
-- *Each caller refuses the secret with a code of its own,* as the internal JWT verifier does with `unknown_signing_key`. Operators see the code in logs and metrics, and so do clients. It adds codes to the HTTP contract, `sessionIsGone` has to know the session one, and a one-time code would no longer answer `code_invalid` to every refusal.
-- *Each caller refuses the secret as one that doesn't match, with the key manager's error as the cause.* The client gets the answer it gets for a wrong secret. A cause in `Original` reaches no log line or metric by itself, since `DomainError.Error()` is the outer message and `telemetry.ErrorFields` reads the outer code, so each caller writes the reason where an operator reads it.
-
-**Decision:** The third. A session is refused as not found, which `Authenticate` turns into `session_invalid`, and `behemoth.session.validated` counts it with the reason `unknown_key_version`. A token is refused with `token_not_found` and a code with `code_invalid`, and the message of each names the version. A recovery code under such a version is passed over. When no code matches, the key manager's error is the cause of the `verifyFailed` event, whose `causeCode` is then `unknown_key_version`.
-
-A password hash or a sealed value under such a version still fails with the key manager's error, which a route answers with `500`. Under ADR-0016, a retirement refuses while one is left under the version, unless it drops the hashes, so only a lost secret leaves one behind. For a password, a refusal would also tell the user that a right password was wrong, and count toward the lockout.
-
-**Revisit if:** a client needs to treat a credential under a retired version differently from a wrong one. A code of its own, the second option, would then fit.
+- A version's secret never changes
+- A master secret has at least 32 bytes
+- A secret hashed under a version the key manager doesn't hold is refused
 
 ## Tests
 

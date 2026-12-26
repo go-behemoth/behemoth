@@ -9,7 +9,7 @@ Behemoth is a plugin-based authentication library for Go. You choose the plugins
 
 Behemoth is at `v0.x`, and the API can change between minor versions until `v1.0.0`. The [changelog](./CHANGELOG.md) lists every change. Pin the version in your `go.mod` and read the changelog before you upgrade.
 
-[Website](https://go-behemoth.dev) · [Guides](https://go-behemoth.dev/docs) · [Reference](https://go-behemoth.dev/reference) · [Go package documentation](https://pkg.go.dev/github.com/go-behemoth/behemoth)
+[Website](https://go-behemoth.dev) | [Guides](https://go-behemoth.dev/docs) | [Reference](https://go-behemoth.dev/reference) | [Go package documentation](https://pkg.go.dev/github.com/go-behemoth/behemoth)
 
 ## Features
 

@@ -250,7 +250,8 @@ func (s *Store) Transaction(ctx context.Context, fn func(ctx context.Context, tx
 //
 // Callbacks run in the caller's goroutine. Running them elsewhere (an
 // executor supplied by the application) and a durable queue (an outbox) are
-// not built; docs/internal/models/models.md records both.
+// not built. docs/internal/models/data_hook_transactions.md has the
+// reasons.
 func (s *Store) runCommitted(ctx context.Context, fn func(ctx context.Context)) {
 	defer func() {
 		r := recover()

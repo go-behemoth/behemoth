@@ -104,56 +104,9 @@ Open questions that came up during the work are in `docs/ongoing.md`, each marke
 
 ## Design decisions
 
-### Telemetry is a thin taxonomy over external backends
+[ADR-0034](../decisions/0034-observing-behemoth.md) holds these decisions:
 
-**Context:** Behemoth needs logs, audit events, metrics, and traces, and applications already run a logging and observability stack of their own.
-
-**Options considered:**
-
-- *Depend on the OpenTelemetry API in the root module.* One standard interface for all three signals. Every user of Behemoth pulls in the OpenTelemetry dependency tree, including those who only want stdout logs.
-- *Take a `*slog.Logger` directly and define nothing for metrics and traces.* No interface to maintain for logging. Leaves metrics and tracing without a seam, and call sites pick field names freely.
-- *Define small interfaces and a naming taxonomy in core, with backends as adapters.* More code to maintain. The root module stays on the standard library, and the names (field keys, event types, metric names) are owned by Behemoth and stay the same across backends.
-
-**Decision:** The third option, the same split as the error taxonomy and the storage adapters. Core ships the slog-backed logger; OpenTelemetry lives in `telemetry/adapters/otel` with its own `go.mod`. Jaeger is reached through the OpenTelemetry adapter over OTLP and has no adapter of its own.
-
-**Revisit if:** the interfaces start to mirror the OpenTelemetry API method for method, at which point depending on it directly is simpler.
-
-### Audit is recorded by default
-
-**Context:** `BootConfig.Telemetry == nil` currently means a no-op audit recorder, so an application that configures nothing has no audit trail, and `audit_log` is not declared by any schema.
-
-**Options considered:**
-
-- *Opt-in.* Keeps today's default and adds no writes. An application finds out it has no audit trail when it first needs one.
-- *On by default, with an opt-out.* `audit_log` is a core table and the database recorder is the default. Each audited action costs one extra insert, and the table grows until the application purges it.
-
-**Decision:** On by default. `audit_log` is declared by core and created by the migration engine like the other core tables. When `Telemetry.Audit` is nil, `Boot` uses the database recorder. An application opts out, or sends events elsewhere, by setting `Telemetry.Audit` to another recorder (a no-op recorder is exported for this).
-
-**Revisit if:** the extra insert shows up as a measurable cost on the sign-in path.
-
-### Audit rows for data writes commit with the write
-
-**Context:** An audit event recorded after commit is lost if the process stops between the commit and the callback. An event recorded before commit through a separate connection can describe a row that was rolled back. This was raised in `docs/ongoing.md` as "Should data points be audited, and how reliably".
-
-**Options considered:**
-
-- *Best effort everywhere.* One code path. A crash at the wrong moment loses the record of a user being created or changed.
-- *In the transaction for data writes, best effort elsewhere.* The dispatcher records through the transaction-bound store (`hctx.Tx`) when there is one. Needs the recorder to accept a transaction-bound store, and `RunAfterTx` to record where today it deliberately does not.
-- *An outbox table drained by a worker.* Reliable for every event. Needs a background worker, which Behemoth does not run.
-
-**Decision:** The second option. Events for data points are written inside the write's transaction and commit or roll back with the row. Events with no transaction (a failed sign-in, a rate-limit rejection, an applied migration) are best effort: a failed write is logged at Error and counted, and the request proceeds.
-
-**Revisit if:** a compliance requirement needs every event to be durable, which would call for the outbox or a fail-closed mode.
-
-### Email addresses in logs
-
-**Context:** Logs are often shipped to third-party services and kept under looser access control than the database. An email address identifies a person; a user ID does not without database access.
-
-**Options considered:**
-
-- *Log emails.* Easiest to debug from logs alone. Spreads personal data into every log sink.
-- *Log user IDs only.* Logs hold no personal data by default. Debugging a sign-in problem for a known email needs a lookup of the ID first, or the audit log.
-
-**Decision:** Logs carry user IDs only by default. Audit rows keep the email, because the audit log is in the application's database and is the record of who did what. A logging option lets an application allow emails in logs.
-
-**Revisit if:** other personal fields (IP address, user agent) need the same treatment in logs.
+- Telemetry is a thin taxonomy over external backends
+- Audit is recorded by default
+- Audit rows for data writes commit with the write
+- Email addresses in logs

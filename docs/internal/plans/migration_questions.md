@@ -6,7 +6,7 @@ This document plans how a developer answers the questions migration planning rai
 
 The documents it builds on are:
 
-- [`../migrations/migration_design_decision.md`](../migrations/migration_design_decision.md), *Resolution stage*: the draft file is the default medium, a terminal prompt is allowed as a front-end that writes every answer through to it, and an unattended run with an open question fails closed.
+- [`../migrations/resolution.md`](../migrations/resolution.md): the draft file is the default medium, a terminal prompt is allowed as a front-end that writes every answer through to it, and an unattended run with an open question fails closed.
 - [`../migrations/cli.md`](../migrations/cli.md): the command line, and the parts of it deferred so far ("Asking the questions").
 - `docs/ongoing.md`, M20: a new question is answered with its default in the run that first raises it.
 
@@ -37,7 +37,7 @@ The people who answer are in different places:
 ## Non-goals
 
 - Changing which questions planning raises, or their options.
-- The richer answers the design document defers: pairing the columns of an ambiguous rename, a value for existing rows when a column becomes `NOT NULL`, a type override. They need a draft format that holds more than an index (step 5).
+- The richer answers that [`planning.md`](../migrations/planning.md) defers: pairing the columns of an ambiguous rename, a value for existing rows when a column becomes `NOT NULL`, a type override. They need a draft format that holds more than an index (step 5).
 - A shared registry of answers, or a bot that asks on a pull request.
 
 ## The front-ends
@@ -62,7 +62,7 @@ The web page waits for the richer answers of step 5, where a form does what a pr
 
 ### Questions stay open until answered (M20)
 
-`FilePresenter.Present` writes a new question with `"chosen": null` and the planner's suggestion in a field of its own, `"default"`. `Collect` skips an open question, so `ResolveIssues` fails closed with `unresolved_issues`, as the design document asks of an unattended run. An answered question keeps its answer, and a stale one still waits for review, as before.
+`FilePresenter.Present` writes a new question with `"chosen": null` and the planner's suggestion in a field of its own, `"default"`. `Collect` skips an open question, so `ResolveIssues` fails closed with `unresolved_issues`. An answered question keeps its answer, and a stale one still waits for review, as before.
 
 ```json
 {
@@ -130,37 +130,26 @@ behemoth generate -confirm -answer 'alter_column_users_plan=Apply alter'
 - Before the prompt: given answers are applied first. In a terminal, the prompt asks only the questions still open. Without one, a question still open stops the run as in step 1.
 - Usage errors: a value without `=`, with an empty ID or label, or an ID given twice, is a usage error (exit code 2), reported before the database is opened.
 - The Docker example: `migrate.sh` passes its arguments to `generate`, so `docker compose run --rm migrate -answer '...'` answers, writes, and applies in one job.
-- `[Limit]` On the managed path, a run that finds a written, unapplied migration plans nothing and reads no answer, so its flags have no effect. Its message already says to run `migrate` first.
+- On the managed path, a run that finds a written, unapplied migration plans nothing and reads no answer, so its flags have no effect. Its message already says to run `migrate` first.
 
 ## Later steps
 
 - Step 3, an editor round trip: a text file with one line per question and its explanation in comments, opened in `$EDITOR` and parsed back into the draft. To decide after step 2.
 - Step 4, a local web page: with the security requirements above. After step 5.
-- Step 5, richer answers: a draft entry that holds a value as well as an index, for the options the design document defers.
+- Step 5, richer answers: a draft entry that holds a value as well as an index, for the options that `planning.md` defers.
 - Step 6, answers as data: for the standalone service, which has no migrations folder and so no draft. The engine's side is built ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)): `RunOptions.Answers` settles one run, and `RunOptions.Leave` can come from a configuration file, since it never drops, renames, or narrows. The service's keys and flags come with its `migrate` command.
 
 ## Design decisions
 
-### Stop an unattended run on an open question
+[ADR-0024](../decisions/0024-migrating-the-schema.md) holds the decision *An unattended run stops on an open question*.
 
-**Context:** M20. A new question is answered with its default in the same run, so nobody decides it, and the run does not say that a change was left out.
-
-**Options considered:**
-
-- *Keep the default, and report the questions answered by default.* No run stops. The caller has to refuse to write until the draft has been reviewed, which needs a "reviewed" mark in the draft and a rule for when it is set.
-- *Leave a new question open, and fail closed.* The design document's rule for an unattended run. The prompt asks the developer, so only a run with nobody to ask stops.
-
-**Decision:** leave it open and fail closed.
-
-**Cost:** CI and the `docker compose up` job stop until someone answers. A scripted run needs a committed draft, or the flags of step 2.
-
-**Revisit if:** unattended runs need to settle a known kind of question on their own. Step 2's flags, or answers as data, would do it without a default.
+The decisions below concern this page alone.
 
 ### A prompt before a web page
 
 **Context:** the draft file is hard to answer by hand, and the developer is already in a terminal when a question comes up.
 
-**Decision:** the prompt first. It works over SSH and in `docker compose run`, needs no listener, and is the front-end the design document names. The web page follows the richer answers, where a form is worth its cost.
+**Decision:** the prompt first. It works over SSH and in `docker compose run`, needs no listener, and is the front-end that `resolution.md` names. The web page follows the richer answers, where a form is worth its cost.
 
 **Revisit if:** the questions grow beyond picking an option before step 5 is planned.
 

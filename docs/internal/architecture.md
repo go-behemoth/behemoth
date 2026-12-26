@@ -8,54 +8,54 @@ An arrow shows the direction of a call.
 
 ```text
       HTTP clients                        Your Go code, or behemothd (service/)
-           │                                │                        │
-           ▼                                │                        ▼
-┌─────────────────────────────────┐         │         ┌────────────────────────────┐
-│ Router adapter                  │         │         │ engine                     │
-│ net/http, Gin, Echo, chi, Fiber │         │         │                            │
-├─────────────────────────────────┤         │         │ Prepare and Boot build     │
-│ httpapi                         │         │         │ the boxes of this diagram  │
-│ routes, tracing, errors, origin │         │         │ and connect them           │
-│ check, rate limit, caller       │         │         │                            │
-└────────────────┬────────────────┘         │         └────────────────────────────┘
-                 ▼                          ▼
-┌──────────────────────────────────────────────────────────────────────────────────┐
-│ Plugins                                                                          │
-│ emailpassword, username, phonenumber, magiclink, emailverification, oauth,       │
-│ twofactor, and your own                                                          │
-└────────────────────────────────────────┬─────────────────────────────────────────┘
-                                         │ core.AuthContext
-                                         ▼
-┌──────────────────────────────────────────────────────────────────────────────────┐
-│ Services on the AuthContext                                                      │
-│                                                                                  │
-│ ┌──────────────────────┐ ┌─────────────────────────┐ ┌─────────────────────────┐ │
-│ │ auth                 │ │ dispatch                │ │ ratelimit               │ │
-│ │ sessions, tokens,    │ │ hooks and audit events  │ │ limits on routes and    │ │
-│ │ one-time codes       │ │                         │ │ hook points             │ │
-│ └──────────────────────┘ └─────────────────────────┘ └─────────────────────────┘ │
-│ ┌──────────────────────┐ ┌─────────────────────────┐ ┌─────────────────────────┐ │
-│ │ crypto               │ │ messaging               │ │ outbound                │ │
-│ │ keys from the secret │ │ mail and SMS to your    │ │ HTTP calls to other     │ │
-│ │ source, hashes, JWTs │ │ senders                 │ │ services, such as OAuth │ │
-│ └──────────────────────┘ └─────────────────────────┘ └─────────────────────────┘ │
-│ ┌──────────────────────────────────────────────────────────────────────────────┐ │
-│ │ store: Behemoth's tables, data hooks, sealed values, transactions            │ │
-│ └──────────────────────────────────────────────────────────────────────────────┘ │
-└───────────────────┬───────────────────────────────────────────┬──────────────────┘
-                    ▼                                           ▼
-┌──────────────────────────────────────┐     ┌─────────────────────────────────────┐
-│ behemoth.Database                    │     │ behemoth.KeyValueStorage (optional) │
-│ PostgreSQL, MySQL, SQLite,           │     │ Redis                               │
-│ SQL Server, MongoDB, GORM, Bun       │     │ session cache, tokens, counters     │
-└──────────────────────────────────────┘     └─────────────────────────────────────┘
-                    ▲
-┌───────────────────┴──────────────────┐
-│ migration                            │
-│ plans and applies schema changes,    │
-│ run by the behemoth CLI and          │
-│ behemothd                            │
-└──────────────────────────────────────┘
+           |                                |                        |
+           v                                |                        v
++---------------------------------+         |         +----------------------------+
+| Router adapter                  |         |         | engine                     |
+| net/http, Gin, Echo, chi, Fiber |         |         |                            |
++---------------------------------+         |         | Prepare and Boot build     |
+| httpapi                         |         |         | the boxes of this diagram  |
+| routes, tracing, errors, origin |         |         | and connect them           |
+| check, rate limit, caller       |         |         |                            |
++----------------+----------------+         |         +----------------------------+
+                 v                          v
++----------------------------------------------------------------------------------+
+| Plugins                                                                          |
+| emailpassword, username, phonenumber, magiclink, emailverification, oauth,       |
+| twofactor, and your own                                                          |
++----------------------------------------+-----------------------------------------+
+                                         | core.AuthContext
+                                         v
++----------------------------------------------------------------------------------+
+| Services on the AuthContext                                                      |
+|                                                                                  |
+| +----------------------+ +-------------------------+ +-------------------------+ |
+| | auth                 | | dispatch                | | ratelimit               | |
+| | sessions, tokens,    | | hooks and audit events  | | limits on routes and    | |
+| | one-time codes       | |                         | | hook points             | |
+| +----------------------+ +-------------------------+ +-------------------------+ |
+| +----------------------+ +-------------------------+ +-------------------------+ |
+| | crypto               | | messaging               | | outbound                | |
+| | keys from the secret | | mail and SMS to your    | | HTTP calls to other     | |
+| | source, hashes, JWTs | | senders                 | | services, such as OAuth | |
+| +----------------------+ +-------------------------+ +-------------------------+ |
+| +------------------------------------------------------------------------------+ |
+| | store: Behemoth's tables, data hooks, sealed values, transactions            | |
+| +------------------------------------------------------------------------------+ |
++-------------------+-------------------------------------------+------------------+
+                    v                                           v
++--------------------------------------+     +-------------------------------------+
+| behemoth.Database                    |     | behemoth.KeyValueStorage (optional) |
+| PostgreSQL, MySQL, SQLite,           |     | Redis                               |
+| SQL Server, MongoDB, GORM, Bun       |     | session cache, tokens, counters     |
++--------------------------------------+     +-------------------------------------+
+                    ^
++-------------------+------------------+
+| migration                            |
+| plans and applies schema changes,    |
+| run by the behemoth CLI and          |
+| behemothd                            |
++--------------------------------------+
 ```
 
 The application owns the HTTP server, the database connection, and the process. Behemoth adds its routes to the application's router. Go code can also call a plugin's flows without HTTP.
@@ -120,7 +120,7 @@ The flow holds the rules: it checks the caller's permissions, fires its hook poi
 | Hooks | [`hooks/hooks.md`](hooks/hooks.md) |
 | Sessions, tokens, and codes | [`sessions/token_delivery.md`](sessions/token_delivery.md), [`sessions/caller_sessions.md`](sessions/caller_sessions.md), [`sessions/introspection.md`](sessions/introspection.md), [`codes/codes.md`](codes/codes.md) |
 | Cryptography | [`crypto/keys.md`](crypto/keys.md), [`crypto/passwords.md`](crypto/passwords.md), [`crypto/key_sets.md`](crypto/key_sets.md) |
-| Data | [`models/models.md`](models/models.md), [`database/adapters/transactions.md`](database/adapters/transactions.md), [`migrations/migration_design_decision.md`](migrations/migration_design_decision.md) |
+| Data | [`models/models.md`](models/models.md), [`database/adapters/transactions.md`](database/adapters/transactions.md), [`migrations/overview.md`](migrations/overview.md) |
 | Rate limiting | [`ratelimit/rate_limiter.md`](ratelimit/rate_limiter.md) |
 | Telemetry | [`telemetry/telemetry.md`](telemetry/telemetry.md) |
 | Standalone service | [`service/service.md`](service/service.md) |

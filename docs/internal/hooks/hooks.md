@@ -13,7 +13,7 @@ For how to use hooks from a plugin or an application, read [`../../api/hooks.md`
 | [5. Hook Dispatching](<5. Hook Dispatching.md>) | `Dispatcher`, `DefaultDispatcher`, rate limits and audit at dispatch, `WithLifecycle`, the firing sites |
 | [6. Data Hooks](<6. Data Hooks.md>) | `store.Hooks`, `dataHooks`, how a table write becomes a dispatch, the after-commit points |
 
-The transaction rules of data hooks (what `HookContext.Tx` is bound to, what a rollback undoes, the commit queue) are described in full in [`../models/models.md`](../models/models.md#data-hooks-and-transactions). Document 6 covers the bridge between the store and the dispatcher and links there for the rest.
+The transaction rules of data hooks (what `HookContext.Tx` is bound to, what a rollback undoes, the commit queue) are described in full in [`../models/data_hook_transactions.md`](../models/data_hook_transactions.md). Document 6 covers the bridge between the store and the dispatcher and links there for the rest.
 
 The code lives in:
 
@@ -67,7 +67,7 @@ The example follows `POST /sign-up/email` from the email/password plugin with on
 | 2 | `handleSignUp` decodes the body into a `SignUpRequest` and calls `Plugin.SignUp(rctx.Ctx, req)`, which builds the flow's `HookContext` and calls the wrapped flow | |
 | 3 | `WithLifecycle` | `RunBefore(auth.signUp.before)` with the request fields as payload |
 | 4 | `signUpBody` validates, hashes the password, opens `Store.Transaction` | |
-| 5 | `tx.CreateUser` → `Store.create` → `dataHooks.BeforeCreate` | `RunBefore(data.user.beforeCreate)` with the user row |
+| 5 | `tx.CreateUser` -> `Store.create` -> `dataHooks.BeforeCreate` | `RunBefore(data.user.beforeCreate)` with the user row |
 | 6 | the user row is inserted | |
 | 7 | `dataHooks.AfterCreate` | `RunAfterTx(data.user.afterCreate)`: `profile` writes its row through `hctx.Tx` |
 | 8 | `tx.CreateAccount` inserts the credential account | none: `accounts` fires no hooks |

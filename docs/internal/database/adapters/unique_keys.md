@@ -79,19 +79,9 @@ A unique index, a primary key, and a key the adapter could not name stay duplica
 
 ## Design decisions
 
-### The adapter names the columns, the schema gives the code
+[ADR-0025](../../decisions/0025-storing-models.md) holds the decision *A duplicate key names its columns, and the schema gives the code*.
 
-**Context:** A flow checks a value before it writes, and a concurrent write can take the value in between. The database then refuses the write, and the error has to tell the flow which value was taken. The email/password sign-up can't know the unique columns other plugins add to `users`.
-
-**Options considered:**
-
-- *Map every duplicate key of the sign-up to `email_taken`.* Wrong as soon as a plugin adds another unique column, such as the username.
-- *Have each flow map the columns it knows.* The sign-up would still answer a taken username with the store's code.
-- *Name the columns in the error, and let the schema say what a duplicate value of a column means.* The adapter knows its engine, and the column's declaration knows its code. The store, which every write goes through, joins the two.
-
-**Decision:** The third. The code is derived as `<column>_taken`, which the three existing codes already followed (`email_taken`, `username_taken`, `phone_number_taken`), with `ConflictCode` to set another.
-
-**Revisit if:** a unique column needs a message of its own in the store's answer, not only a code.
+The decisions below concern this page alone.
 
 ### Names are matched first, the catalog second
 

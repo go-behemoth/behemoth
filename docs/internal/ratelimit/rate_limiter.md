@@ -1,6 +1,6 @@
 # Rate limiter
 
-This document explains how rate limiting works: how a rule becomes a check, what a rule does when its count fails or is slow, the fixed-window algorithm, the two places counters are kept (Redis and the `rate_limits` table), how the database counter behaves when many requests hit one key at once, how old counters are removed, and what is not built.
+This document explains how rate limiting works: how a rule becomes a check, what a rule does when its count fails or is slow, the fixed-window algorithm, and what is not built. [`counters.md`](counters.md) covers the two places counters are kept, Redis and the `rate_limits` table.
 
 The code lives in:
 
@@ -25,20 +25,20 @@ The code lives in:
 | Redis counter (`RedisAdapter.Increment`) | works; used when Redis is the configured key-value storage |
 | Core rules | three hook rules per client address: sign-in and sign-up, each 10 attempts a minute per method, and session token issues, 30 a minute |
 | Changing a rule by name (`RateLimitConfig.Rules`): its limit, whether it is off, its failure mode and its timeout | works, for route and hook rules |
-| Lockout (`ActionLockout`) | `[Not built]` the catalog rejects a rule that asks for it; see *Lockout is declared and rejected* |
-| Sliding window, token bucket | `[Not built]` |
+| Lockout (`ActionLockout`) | Not built. The catalog rejects a rule that asks for it; see [Building the lockout](#building-the-lockout) |
+| Sliding window, token bucket | Not built |
 | Removal of old database counters | built: `Store.Purge`, on a timer when `BootConfig.Purge` has an interval |
 
 ## How a check flows
 
 A check passes through these steps:
 
-1. A rule is declared at `Prepare` time: a `HookRateLimitRule` (attached to a before-phase hook point), which a plugin declares in `Declare`, or an `httpapi.RouteRateLimitRule` (matched by method and path), which a plugin returns from `httpapi.RouteRulesPlugin`. `Prepare` declares a route rule's counting part, a `RateLimitRule`, under its name (`httpapi.DeclareRouteRules`; see *A transport counts its own rules*). Each carries a `Limit{Max, Window}`, the name of an algorithm, and an action. The catalog rejects an unknown algorithm name, a limit without a positive `Max` and `Window`, and any action other than `ActionReject` (the empty value means `ActionReject`).
+1. A rule is declared at `Prepare` time: a `HookRateLimitRule` (attached to a before-phase hook point), which a plugin declares in `Declare`, or an `httpapi.RouteRateLimitRule` (matched by method and path), which a plugin returns from `httpapi.RouteRulesPlugin`. `Prepare` declares a route rule's counting part, a `RateLimitRule`, under its name (`httpapi.DeclareRouteRules`; see [A transport counts its own rules](#a-transport-counts-its-own-rules)). Each carries a `Limit{Max, Window}`, the name of an algorithm, and an action. The catalog rejects an unknown algorithm name, a limit without a positive `Max` and `Window`, and any action other than `ActionReject` (the empty value means `ActionReject`).
 2. At `Boot`, `NewDefaultRateLimiter` checks `RateLimitConfig` (`checkRateLimitConfig`): the names in `Rules` against the catalog (`HasRule`), each limit, each failure mode, and each timeout. It picks the counter storage (`resolveRateLimitStore`), and builds one `Limiter` per algorithm over it (`newLimiters`).
 3. At request time `DefaultRateLimiter` (`CheckHookLimit`, or `CheckRule` for a route rule) applies `RateLimitConfig` to the rule (`settingsFor`). It skips a rule whose entry in `Rules` turns it off. The limit, the failure mode, and the timeout come from the entry, else from `RateLimitConfig`'s defaults, else from Behemoth's: the declared limit, `FailClosed`, and `DefaultRateLimitTimeout`. It builds the key as `<rule name>:<KeyFunc result>`, for example `core.signin.address:1.2.3.4|emailpassword`, and `limiterFor` picks the rule's limiter. A hook rule's `KeyFunc` also returns whether the rule applies; when it does not, the rule is skipped and the steps below don't run for it.
 4. `evaluate` calls `limiter.Allow(ctx, key, limit)` through `allowWithin`, which waits no longer than the rule's timeout. `Allow` returns a `core.LimitDecision`: whether the attempt is allowed, the retry-after, and whether it is the window's first refusal.
-5. If the attempt is not allowed, it returns a `rate_limited` error with a retry-after: the time left in the window. The router answers `429` and sets `Retry-After` to that time in whole seconds, rounded up. On the window's first refusal (`FirstRefusal`) it also records a `ratelimit.exceeded` audit event (outcome `denied`, best effort) with the rule's name, the counter key, and the client address. The later refusals of the window are counted in `behemoth.ratelimit.checks` and not recorded; see *One audit event per window*. With `AuditConfig.OmitIPAndAgent` the event has neither the address nor the key, which for a rule per address is the address.
-6. If `Allow` fails, or takes longer than the rule's timeout, the rule's failure mode decides (`countFailed`): `FailClosed`, the default, refuses the request with `server_busy`, and `FailOpen` lets it through. If the caller's context ends first, the check returns the context's error and no mode applies. See *A failed or slow count*.
+5. If the attempt is not allowed, it returns a `rate_limited` error with a retry-after: the time left in the window. The router answers `429` and sets `Retry-After` to that time in whole seconds, rounded up. On the window's first refusal (`FirstRefusal`) it also records a `ratelimit.exceeded` audit event (outcome `denied`, best effort) with the rule's name, the counter key, and the client address. The later refusals of the window are counted in `behemoth.ratelimit.checks` and not recorded; see [ADR-0030](../decisions/0030-limiting-rates.md). With `AuditConfig.OmitIPAndAgent` the event has neither the address nor the key, which for a rule per address is the address.
+6. If `Allow` fails, or takes longer than the rule's timeout, the rule's failure mode decides (`countFailed`): `FailClosed`, the default, refuses the request with `server_busy`, and `FailOpen` lets it through. If the caller's context ends first, the check returns the context's error and no mode applies. See [A failed or slow count](#a-failed-or-slow-count).
 
 Route rules and hook rules differ in one way. For a route, the single most specific matching rule applies. For a hook point, every declared rule is evaluated and all must pass.
 
@@ -103,7 +103,7 @@ With a limit of 10 a minute, a client's attempts look like this:
 
 - A refused attempt is counted. The count keeps rising, but the window ends when it was going to. A client that keeps trying is not punished with a longer wait, and does not get through earlier.
 - Retry-after is the time left, from the `resetAt` the counter returns. It is capped at the window's length and never negative, because the counter's clock may not be this process's.
-- One attempt per key and window is the first refusal. The database counter never returns the same count twice in a window (see *`IncrementRateLimit(ctx, key, ttl)`*), and Redis's `INCR` is atomic. So only one attempt sees `Max+1`, whichever replica counts it. On Redis, none may: see *The Redis counter*.
+- One attempt per key and window is the first refusal. The database counter never returns the same count twice in a window (see [`IncrementRateLimit(ctx, key, ttl)`](counters.md#incrementratelimitctx-key-ttl)), and Redis's `INCR` is atomic. So only one attempt sees `Max+1`, whichever replica counts it. On Redis, none may: see [The Redis counter](counters.md#the-redis-counter).
 
 ### The core rules
 
@@ -211,124 +211,6 @@ A count fails when the counter storage returns an error, and is late when it tak
 
 The reasoning, and the options that lost, are in [ADR-0012](../decisions/0012-failing-closed-when-a-rate-limit-count-fails.md).
 
-## The database counter
-
-### Table
-
-```go
-type RateLimit struct {
-	Key       string    // column limit_key, primary key
-	Count     int64     // column count
-	ExpiresAt time.Time // column expires_at, indexed
-}
-```
-
-- One row per key. `Count` is the number of attempts in the window that ends at `ExpiresAt`.
-- The key column is `limit_key`, not `key`. The SQL adapters emit column names unquoted, and `KEY` is a reserved word in MySQL and SQL Server.
-- The table is always declared, even when a key-value store does the counting. See [`../models/models.md`](../models/models.md).
-
-### `IncrementRateLimit(ctx, key, ttl)`
-
-It counts one attempt and returns the count in the current window and the window's end (the row's `expires_at`). This is a fixed window:
-
-- The first attempt for a key creates the row with count 1 and `expires_at = now + ttl`.
-- Each later attempt inside the window adds one.
-- The first attempt after `expires_at` resets the count to 1 and opens a new window.
-
-`[Decision]` It does not use a transaction, a database-specific upsert, or `count = count + 1`. The `Database` interface has none of those in a portable form. Instead it is a compare-and-swap built on the `UpdateOne` convention, which re-checks its condition in the write itself:
-
-1. Read the row for the key.
-2. No row: insert one with count 1. If the insert fails with `DuplicateKey`, another call created it first, so start again.
-3. Row found, window still open: update to `count + 1` **where the count is still the value that was read**.
-4. Row found, window passed: update to count 1 and a new `expires_at` **where the count is still the value that was read and `expires_at` is still in the past**.
-5. If the update matched no row, another call wrote first, so start again.
-
-The guarantee is that no two calls return the same count for one window. The contract test runs 20 concurrent calls on SQLite and Postgres, through the raw SQL, GORM, and Bun adapters, and checks that the counts are exactly 1 to 20.
-
-The extra `expires_at` condition in step 4 is what stops two calls from both resetting an expired window. The second one finds `expires_at` in the future again, fails its guard, re-reads, and increments to 2.
-
-## Behavior on contention
-
-Each attempt costs one read and one write, and a call that loses a race repeats both.
-
-Contention behaves as follows:
-
-- Every lost race is someone else's success. When several calls read the same count, exactly one write matches. The others retry. The counter always moves forward; no call blocks another.
-- Retries are bounded. `rateLimitAttempts` is 32. A call gives up only after losing 32 races in a row, which needs at least that many other calls to have incremented the same key in the meantime.
-- Giving up returns an error, not a count. The limiter treats it as a store failure, so the rule's failure mode decides what happens to the request.
-- The rule's timeout also ends the retries. The loop runs under the context `allowWithin` gives it, so a call still retrying at the deadline fails, and the check counts as `timeout`.
-
-The situation that exhausts the retries is a flood of requests on one key, which is what a limit is meant to stop. Under the default `FailClosed`, the requests that give up are refused with `server_busy`. A rule set to `FailOpen` lets them through, so keep the rules that protect sign-in and similar endpoints closed. For high-traffic keys, prefer a key-value store with a native atomic increment: the database counter is the fallback, and the slower path by design, with two round trips per attempt at best.
-
-In practice the number of calls contending for one key is limited by the database connection pool, so 32 consecutive losses needs a pool and a burst both well above that size.
-
-Other things to know:
-
-- Do not call it inside a transaction. On Postgres a `DuplicateKey` error aborts the enclosing transaction, so the retry in step 2 would fail. `dbCounterStore` uses a store of its own that is never bound to a transaction.
-- The clock is the application's, not the database's. `expires_at` is computed from the store's clock, in UTC. Application servers with skewed clocks disagree about when a window ends by the amount of the skew.
-- Fixed windows allow a burst across the boundary. A client can make `Max` attempts at the end of one window and `Max` more at the start of the next.
-
-## Removing old counters
-
-A counter row is reused when its key is seen again: the expired window is reset in place. So a key that keeps coming back never needs cleaning up.
-
-Rows only accumulate for keys that never return. With keys built from client IP addresses or emails, that is most of them, and the table grows without bound.
-
-`Store.PurgeExpiredRateLimits(ctx)` deletes every row whose `expires_at` is at or before now. `expires_at` is indexed for this.
-
-The purge follows these rules:
-
-- It is safe to run at any time and from several processes. Deleting an expired row loses nothing: the next attempt for that key starts at 1 either way.
-- It can race with an increment that is resetting the same expired row. The increment's update then matches no row, and it retries and inserts.
-
-`Store.Purge` calls it on every run, with the store's other purges. An instance runs `Purge` on a timer when `BootConfig.Purge` has an interval (`engine/purge.go`). Without one, the application runs it from a schedule of its own, such as a Kubernetes CronJob. For the counters alone, an interval about as long as the longest configured window is enough.
-
-## `AtomicIncrementer`: where counters are kept
-
-```go
-type AtomicIncrementer interface {
-	Increment(ctx context.Context, key string, ttl time.Duration) (count int64, resetAt time.Time, err error)
-}
-```
-
-A fixed-window counter needs "add one and return the new count" as one atomic step. `KeyValueStorage` only has `Get`, `Set`, and `Delete`, and get-then-set loses updates under concurrency. `AtomicIncrementer` is that step, and `resolveRateLimitStore` picks the implementation at `Boot`:
-
-| Configured | Counter | Cost per attempt |
-| --- | --- | --- |
-| a key-value storage that implements `AtomicIncrementer` (the Redis adapter) | Redis | one round trip |
-| no key-value storage, or one without it | `dbCounterStore`, which calls `Store.IncrementRateLimit` | a read and a write, repeated on a lost race |
-
-### Why it returns the window's end
-
-A refused client is told how long to wait. With only a count, the limiter knows the window's length and not how much of it has passed, so it could only answer with the whole window: a client refused 50 seconds into a one-minute window would be told to wait 60 seconds instead of 10. Both counters already know the end (the row's `expires_at`, the key's remaining lifetime), so `Increment` returns it.
-
-It is a time and not a duration. A duration starts going stale when it is computed; a time stays right however long the call took.
-
-### The Redis counter
-
-`RedisAdapter.Increment` runs one Lua script:
-
-```lua
-local count = redis.call('INCR', KEYS[1])
-local ttl = redis.call('PTTL', KEYS[1])
-if count == 1 or ttl < 0 then
-	redis.call('PEXPIRE', KEYS[1], ARGV[1])
-	ttl = tonumber(ARGV[1])
-end
-return {count, ttl}
-```
-
-- One script, so the expiry is set with the first increment. `INCR` followed by a separate `EXPIRE` leaves a counter that never resets if the process stops between the two.
-- A counter without an expiry is given one (`ttl < 0`). It should not exist, and if it does it would otherwise count forever.
-- `resetAt` is this process's clock plus the key's remaining lifetime. Redis's clock and the application's don't have to agree.
-- Keys are prefixed `ratelimit:`, apart from the session cache's `session:` keys.
-- Redis removes the key itself. There is nothing to purge.
-- An attempt can count more than once. When a connection ends before the reply, go-redis sends the script again, up to three times by default. Redis may have run it already, so the count can be too high. It is never too low. A count that goes from `Max` to `Max+2` this way skips `Max+1`, and the window gets no `ratelimit.exceeded` event. Turning the repeat off would be worse for the user: the attempt has counted all the same, and under `FailClosed` the request would get a `503`. `TestLibraryRepeatsACommandWithoutAReply` in `storage/adapters/redis` checks when go-redis repeats a command.
-
-### Limit of the interface
-
-`Increment(key, ttl)` can only express fixed-window counting. A sliding window or a token bucket needs more state than one counter: a script on Redis, a different table shape in the database. Those should be separate optional capabilities with their own fallbacks, not extensions of this one. For throttling sign-in, sign-up, and password reset, a fixed window is usually enough.
-
 ## Limits to know
 
 These limits apply:
@@ -337,13 +219,13 @@ These limits apply:
 - A burst across the window boundary: a client can make `Max` attempts at the end of one window and `Max` at the start of the next.
 - Sign-up's limit equals sign-in's. Sign-ups are rarer than sign-ins, so a lower number would fit; 10 a minute was chosen to match. The password reset routes have rules of their own, declared by the email/password plugin when reset is on.
 - A deployment without the `rate_limits` table and without Redis refuses every request a rule covers. The counter fails, and under the default `FailClosed` the request gets `503 server_busy`, with a Warn line under the `ratelimit` component. `behemoth.ratelimit.checks{result="error"}` counts it. `Boot` does not check the counter storage, so this shows at the first request.
-- Rules wait one after another. The rules of a hook point are checked in turn, so a request that two rules cover can wait twice the timeout. During an outage, every request a rule covers waits the full timeout before its mode applies. `[Not built]` A circuit breaker in each replica, which skips the store for a while after several failed or late counts in a row, would cut both waits.
-- A hook rule keys on what its point publishes. `HookRateLimitRule.KeyFunc` receives the `HookContext` and not the payload. The firing sites in *What a hook rule can key on* publish values for it in `hctx.Values`. On any other point a rule has the caller and whatever an enclosing operation published.
+- Rules wait one after another. The rules of a hook point are checked in turn, so a request that two rules cover can wait twice the timeout. During an outage, every request a rule covers waits the full timeout before its mode applies. Deferred: a circuit breaker in each replica, which skips the store for a while after several failed or late counts in a row, would cut both waits.
+- A hook rule keys on what its point publishes. `HookRateLimitRule.KeyFunc` receives the `HookContext` and not the payload. The firing sites in [What a hook rule can key on](#what-a-hook-rule-can-key-on) publish values for it in `hctx.Values`. On any other point a rule has the caller and whatever an enclosing operation published.
 - A hook rule runs after the input is decoded. A route rule refused a request before its body was read; a hook rule on the flow's before point runs once the wrapper has decoded the body and the flow has started. A flood of requests now costs a decode each, and for the magic link and OAuth completions a token read, before it is refused. Malformed input that a flow refuses before its before point, such as a phone number that does not parse, is not counted.
 - A skipped hook rule does not limit the call. That is the point of skipping, and it means a rule attached to a point that never publishes what it reads limits nothing. `result="skipped"` in `behemoth.ratelimit.checks` shows it.
 - An empty key from a route rule is still one shared count. Only a hook rule's `KeyFunc` can say it does not apply.
 - A plugin can't add an algorithm by name. `knownAlgorithms` is fixed. A rule's own `Limiter` is the extension point.
-- Old database counters are not removed unless `BootConfig.Purge` has an interval, or the application schedules `Store.Purge` or `PurgeExpiredRateLimits` (above).
+- Old database counters are not removed unless `BootConfig.Purge` has an interval, or the application schedules `Store.Purge` or `PurgeExpiredRateLimits` ([`counters.md`](counters.md#removing-old-counters)).
 - A refusal still writes the counter. Only the audit event is limited to one per window. With the counters in the `rate_limits` table, each refused attempt is one update of the key's row, which does not grow the table.
 - A rule's own `Limiter` decides what is audited. One that never sets `FirstRefusal` gets no `ratelimit.exceeded` event; its refusals are still counted in the metric.
 - A lower limit can skip a window's event. When `RateLimitConfig.Rules` lowers a rule's `Max` at a restart, a key whose count in the current window is already past the new `Max+1` gets no event until that window ends.
@@ -375,45 +257,16 @@ These limits apply:
 
 ## Design decisions
 
-### Fixed window first
+[ADR-0030](../decisions/0030-limiting-rates.md) holds these decisions:
 
-**Context:** No algorithm counted. The limits core needs are "at most N attempts per window per key" on sign-in and similar routes.
+- Fixed window first
+- A rule names its algorithm; `Boot` builds the limiter
+- A hook rule keys on `Values`, not on the payload
+- The limits per address are hook rules
+- The route half counts through `CheckRule`
+- One audit event per window
 
-**Options considered:**
-
-- *Fixed window.* One counter per key. The counter existed already, tested on every database. Allows a burst across the boundary.
-- *Sliding window counter.* No boundary burst. Two counters per key and a weighted sum, which is a new table shape and a Redis script.
-- *Sliding window log.* Exact. One row per attempt, heavy on a database.
-- *Token bucket.* A burst, then a steady rate. Fractional state and a timestamp per key, updated atomically: a Redis script and a new compare-and-swap on SQL.
-
-**Decision:** Fixed window. For throttling password guesses, up to twice `Max` in a short span at a boundary is acceptable. `Limiter` stays an interface, so another strategy is a second implementation and a second name.
-
-**Revisit if:** a limit has to hold exactly across a boundary, or an API-style limit needs smooth traffic.
-
-### A rule names its algorithm; `Boot` builds the limiter
-
-**Context:** Rules held a ready `Limiter` value and are declared during `Prepare`, before a store or key-value connection exists. A limiter that counts needs one.
-
-**Options considered:**
-
-- *Pass the counter to `Limiter.Allow`.* The smaller change. Every algorithm is then tied to the fixed-window counter's shape.
-- *Rules name a strategy and `Boot` builds it.* `Prepare` stays free of connections, and each algorithm can take the storage it needs. Rules can't name a strategy core does not know.
-- *Both a name and an optional `Limiter` on the rule.* The name for what core builds, the instance for what it doesn't.
-
-**Decision:** The third. An empty name means the fixed window, so a rule that only sets a `Limit` works.
-
-### A hook rule keys on `Values`, not on the payload
-
-**Context:** `KeyFunc` receives the `HookContext`. On `auth.signIn.before` the email was in the payload only, so a rule could count per client address and not per account. An address-based key is also empty when the flow runs without a request, which is the case hook rules exist for.
-
-**Options considered:**
-
-- *Pass the payload to `KeyFunc`.* Every key in the payload becomes available with no code at the firing site. It changes the signatures of `KeyFunc` and `RateLimiter.CheckHookLimit`. Each rule reads untyped keys and has to normalize what it reads: two rules on sign-in could disagree on whether `Ada@Example.com` is `ada@example.com`. A renamed payload key turns a rule's key into `""` without an error.
-- *The firing site publishes the values in `Values`.* No signature changes. The site normalizes once and decides what is safe to count per. A rule can only key on what a site chose to publish, so each site has a short published list to keep. The entries are visible to handlers and are copied into nested operations.
-
-**Decision:** `Values`. It is what `SignOut` and the data hooks already did with the session id and the row id, and the published list is small: one or two entries per site. The sites covered are the ones that create something a caller can ask for repeatedly: sign-up, sign-in, session create and token issue.
-
-**Revisit if:** rules need payload fields that sites keep having to add one by one, or a plugin's own firing sites find publishing a burden. The payload can be passed as well; the two do not exclude each other.
+The decisions below concern this page alone.
 
 ### A hook rule's `KeyFunc` says whether the rule applies
 
@@ -429,44 +282,9 @@ These limits apply:
 
 **Revisit if:** a route rule needs to say it does not apply (a rule per session on a path that also serves anonymous requests, for example). The two `KeyFunc` signatures would then be made the same.
 
-### The limits per address are hook rules
+### Building the lockout
 
-**Context:** Core's limits per client address, and each plugin's, were route rules: matched by method and path, and applied by the router. A flow called from anywhere else, such as an application's GraphQL resolver or another transport's wrapper, ran without them. A hook rule could not count per address, because it had no resolved address: only the raw request, without the router's proxy settings.
-
-**Options considered:**
-
-- *Keep the route rules and document that an application exposing a flow itself limits it.* No change. Every wrapper has to repeat the limit, against the guideline that a protection belongs to the operation.
-- *Hook rules on the flows' before points, keyed by the caller's address.* Every call of a flow counts, however it arrived. The authentication stage puts the address on the caller first. A hook rule runs after the input is decoded, where a route rule ran before.
-- *Both.* Two counts for one HTTP request, and the hook rule alone for other transports.
-
-**Decision:** hook rules, with `core.KeyByClientIP`, under names that end in `.address`. The old route rules are removed. A flow without a before point keeps its route rule (`username.available.route`). Sign-in has one core rule keyed by address and method in place of a route rule per plugin, so each method keeps a count of its own. Hook rules are cumulative and can't be overridden by a more specific rule, so `RateLimitConfig` changes any rule by name.
-
-**Revisit if:** the cost of decoding before the limit matters, such as a flood of large bodies. A route rule with a higher limit in front would bound it.
-
-### The route half counts through `CheckRule`
-
-**Context:** `RateLimiter.CheckRouteLimit` took a `RouteRateLimitRule` and the `*http.Request`, and resolved the client's address itself. The rate limiter's package depended on HTTP, and the router's types could not leave `core` while the rate limiter's contract named them. A second transport that wanted a limit of its own had no way to count against a named rule.
-
-**Options considered:**
-
-- *Keep `CheckRouteLimit`, and move the rate limiter's route half to the HTTP package.* The HTTP package would repeat the counting: the limiter per algorithm, `RateLimitConfig`, the failure mode, the metric, and the audit event.
-- *A counting call that takes a rule's name and a key.* The router matches the request and computes the key, and the rate limiter counts as it does for hook rules. The rule's counting part is declared under its name, so names, `HasRule`, and `RateLimitConfig` cover every rule.
-
-**Decision:** the second: `RateLimitRule`, `RateLimitCatalog.DeclareRule` and `Rule`, and `RateLimiter.CheckRule`. Part 2 of [`../plans/package_layout.md`](../plans/package_layout.md) moved the route rules to `httpapi`, which declares their counting part through `DeclareRule`.
-
-**Revisit if:** a transport needs a key that the rate limiter computes, such as one that reads the counter store. Today every transport has its key before it counts.
-
-### Lockout is declared and rejected
-
-**Context:** `ActionLockout` was documented as blocking a key for `LockoutFor`, whatever the window does. `evaluate` only replaced the retry-after it returned with `LockoutFor`. Nothing was stored, so with a 1-minute window and a 15-minute lockout a client that ignored the header was let in after a minute. The lockout held only for clients that obeyed it. No core rule used the action.
-
-**Options considered:**
-
-- *Build it.* A second key per rule key, `lockout:<key>`, that lives for `LockoutFor`. It needs a "set if absent, with expiry" on both counter backends, which `AtomicIncrementer` does not have, and one more read on every attempt. Nothing needs a lockout yet.
-- *Remove the action and `LockoutFor`.* Nothing can ask for what it does not get. The rule types change now and again when the lockout is built.
-- *Keep the types and reject the rule.* `checkRateLimitRule` refuses `ActionLockout` at `Prepare`, so the mistake is found at startup and not in production. The rule types keep their shape.
-
-**Decision:** Keep and reject. The same check refuses an action it does not know, which before was treated as a rejection without a word. The retry-after swap is removed from `evaluate`; its `action` and `lockoutFor` parameters stay, unread, so the call sites don't change when the lockout is built.
+`Prepare` refuses a rule with `ActionLockout`, because nothing holds a key after its window ends. [ADR-0030](../decisions/0030-limiting-rates.md) has the reasons.
 
 To build it:
 
@@ -477,25 +295,8 @@ To build it:
 
 The lockout sits in `evaluate` and not in a `Limiter`, so it also covers a rule that brings its own `Limiter`. That is why the check rejects the action before it accepts such a rule.
 
-**Revisit if:** a rule needs a penalty longer than its window. Decide the key with it: a lockout per account lets anyone lock a user out for the whole `LockoutFor`, which is worse than the same trade for a plain limit (see *What a hook rule can key on*).
-
-### One audit event per window
-
-**Context:** `evaluate` recorded a `ratelimit.exceeded` event for every refused attempt. With the database recorder, the default, that is one insert into `audit_log` per refused request. A client that kept sending past its limit made Behemoth write at the rate it sent, which the limit was meant to prevent, and filled the table with identical rows. `behemoth.ratelimit.checks{result="limited"}` already counted every refusal.
-
-**Options considered:**
-
-- *Drop the event.* The metric counts refusals, but by rule only. The audit log would no longer say which address or account was limited, and when.
-- *Sample the refusals.* Fewer rows, but which ones are kept is chance, and a query can't tell a limited client from one that was not sampled.
-- *Record the first refusal of each window.* One row per rule, key, and window, however many attempts follow. The counter already tells: its count is `Max+1` exactly once per window, on every replica. `Limiter.Allow` returned only a boolean and a retry-after, so the answer needed a field for it.
-
-**Decision:** Record the first refusal of each window. `Allow` returns a `core.LimitDecision` with `FirstRefusal`, which `FixedWindow` sets when the count is `Max+1`. The signature changed before any release had the interface. The lockout, when it is built, sets its key on the same signal.
-
-**Revisit if:** an application needs the number of refusals per key, not per rule. The event could then carry the count when the window ends, which needs a sweep that nothing schedules today.
+**Revisit if:** a rule needs a penalty longer than its window. Decide the key with it: a lockout per account lets anyone lock a user out for the whole `LockoutFor`, which is worse than the same trade for a plain limit (see [What a hook rule can key on](#what-a-hook-rule-can-key-on)).
 
 ### A failed or slow count fails closed, per rule
 
 See [ADR-0012](../decisions/0012-failing-closed-when-a-rate-limit-count-fails.md): `FailClosed` by default, a `503 server_busy` refusal that is not a rejection, a mode and a timeout per rule in `RateLimitConfig.Rules`, and a timeout that applies the rule's mode as an error does.
-
-### `Increment` returns the end of the window
-See *Why it returns the window's end*. The alternative kept the interface and reported the whole window as the retry-after, which tells a client to wait up to a window too long.

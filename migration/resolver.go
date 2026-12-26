@@ -101,7 +101,7 @@ func (p *FilePresenter) Present(ctx context.Context, issues []PlanIssue, priorDe
 		// New, or still open: written without an answer. The default is a
 		// hint for whoever answers, not an answer: a run with nobody to ask
 		// stops on the question (Collect skips it, ResolveIssues fails
-		// closed), as the design document asks of an unattended run.
+		// closed), as docs/internal/migrations/resolution.md explains.
 		out.Entries = append(out.Entries, openEntry(issue))
 	}
 
@@ -234,7 +234,7 @@ type Question struct {
 // Open reports whether q waits for an answer: it has none, the one it has
 // was given for options that have changed since (it is stale, and the index
 // may now name another option), or it names no option (a hand edit out of
-// range, which the design document's input validation treats as no answer).
+// range, which counts as no answer).
 func (q Question) Open() bool {
 	return q.Chosen == nil || q.Stale || *q.Chosen < 0 || *q.Chosen >= len(q.Options)
 }
@@ -432,7 +432,7 @@ func ResolveIssues(
 	if len(unresolved) > 0 {
 		// Fail-closed: an open question has no default answer. A presenter
 		// that could ask has asked in Present; what is still open stops the
-		// run, which is the design document's rule for an unattended one.
+		// run, so that an unattended one never answers for a person.
 		return nil, errs.NewMigrationError("Resolution.ResolveIssues", errs.CodeMigrationUnresolvedIssues,
 			fmt.Errorf("%d question(s) have no answer: %s", len(unresolved), strings.Join(unresolved, ", ")))
 	}

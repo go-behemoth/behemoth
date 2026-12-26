@@ -27,12 +27,12 @@ Behemoth's part is thin. It defines four small interfaces and the names used thr
 
 ```
  components                     telemetry package                         backends
- ──────────                     ─────────────────                         ────────
- router, dispatcher,   ───►  Telemetry
- store, managers,              ├─ Logger   (redaction, request ID)  ───►  slog: stdout, zap, zerolog
- rate limiter, crypto,         ├─ Audit    (normalize, log failures) ───►  store.AuditRecorder: audit_log table
- migration runner,             ├─ Metrics                            ───►  behemothotel.NewMetrics: OTLP
- plugins                       └─ Tracer                             ───►  behemothotel.NewTracer:  OTLP
+ ----------                     -----------------                         --------
+ router, dispatcher,   --->  Telemetry
+ store, managers,              +- Logger   (redaction, request ID)  --->  slog: stdout, zap, zerolog
+ rate limiter, crypto,         +- Audit    (normalize, log failures) --->  store.AuditRecorder: audit_log table
+ migration runner,             +- Metrics                            --->  behemothotel.NewMetrics: OTLP
+ plugins                       +- Tracer                             --->  behemothotel.NewTracer:  OTLP
 ```
 
 This is the split the error taxonomy and the storage layer use. `errors/` defines categories and an `ErrorMapper` adapts them to HTTP. `storage.go` defines `Database` and each adapter lives in its own module. Here `telemetry/` defines the interfaces and names, and the OpenTelemetry adapter lives in its own module, so the root module depends on the standard library only.
@@ -88,27 +88,27 @@ New call sites take their names from the constants or add one there. An attribut
 
 ```
 POST /api/auth/sign-up/email                                  (otelgin)
-└─ behemoth.request                    route=/api/auth/sign-up/email status=201
-   ├─ behemoth.hook.chain              auth.signUp.before
-   │  ├─ behemoth.hook.handler         plugin=activity
-   │  └─ behemoth.hook.handler         plugin=app
-   ├─ behemoth.store.find_one          users          error_code=users_not_found, not failed
-   ├─ behemoth.password.hash
-   ├─ behemoth.store.transaction
-   │  ├─ behemoth.store.create         users
-   │  ├─ behemoth.hook.chain           data.user.afterCreate
-   │  │  ├─ behemoth.hook.handler      plugin=activity
-   │  │  │  └─ behemoth.store.create   activity_events   the plugin's own table, through hctx.Tx.DB()
-   │  │  ├─ behemoth.hook.handler      plugin=app
-   │  │  │  └─ behemoth.store.create   todos
-   │  │  └─ behemoth.store.create      audit_log      user.created, in the transaction
-   │  └─ behemoth.store.create         accounts
-   ├─ behemoth.hook.chain              data.user.created
-   │  └─ behemoth.hook.handler         plugin=app
-   └─ behemoth.hook.chain              auth.signUp.after
-      ├─ behemoth.hook.handler         plugin=activity
-      ├─ behemoth.hook.handler         plugin=app
-      └─ behemoth.store.create         audit_log      auth.signUp.after, best effort
++- behemoth.request                    route=/api/auth/sign-up/email status=201
+   +- behemoth.hook.chain              auth.signUp.before
+   |  +- behemoth.hook.handler         plugin=activity
+   |  +- behemoth.hook.handler         plugin=app
+   +- behemoth.store.find_one          users          error_code=users_not_found, not failed
+   +- behemoth.password.hash
+   +- behemoth.store.transaction
+   |  +- behemoth.store.create         users
+   |  +- behemoth.hook.chain           data.user.afterCreate
+   |  |  +- behemoth.hook.handler      plugin=activity
+   |  |  |  +- behemoth.store.create   activity_events   the plugin's own table, through hctx.Tx.DB()
+   |  |  +- behemoth.hook.handler      plugin=app
+   |  |  |  +- behemoth.store.create   todos
+   |  |  +- behemoth.store.create      audit_log      user.created, in the transaction
+   |  +- behemoth.store.create         accounts
+   +- behemoth.hook.chain              data.user.created
+   |  +- behemoth.hook.handler         plugin=app
+   +- behemoth.hook.chain              auth.signUp.after
+      +- behemoth.hook.handler         plugin=activity
+      +- behemoth.hook.handler         plugin=app
+      +- behemoth.store.create         audit_log      auth.signUp.after, best effort
 ```
 
 The same run leaves four audit events about the new user after a failed and a successful sign-in (`user.created`, `auth.signUp.after`, `auth.signIn.failed`, `auth.signIn.after`), which the example's `audit` command prints.

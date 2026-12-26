@@ -52,44 +52,8 @@ A new setting that relaxes a protection follows the settings above:
 
 ## Design decisions
 
-### No development mode
+[ADR-0029](../decisions/0029-refusing-weak-settings.md) holds these decisions:
 
-**Context:** `behemoth.Environment` named the kind of deployment, production or development. Only the key manager read it: in production, an empty secret got an error of its own. Elsewhere the length check refused an empty secret too, with an error about its length. Each relaxation in the table already had a setting of its own, and none of them read `Environment`.
-
-**Options considered:**
-
-- *Keep `Environment`, with production as its zero value, and have each relaxed setting require the development value.* `Boot` would fail on a relaxed setting left on in production. A configuration copied from development brings its `Environment` along, so the check would only catch a setting turned on by hand in production. Each relaxation would also take two changes.
-- *Let `Environment` turn the relaxations on.* A developer changes one value. A production configuration with the wrong value turns several protections off at once, and nothing in it names them.
-- *Remove it.* Each relaxation stays a setting of its own: off by default, named for what it relaxes, refused where it can't be safe, and logged at every start.
-
-**Decision:** Remove it. The check of the first option misses a development configuration copied to production, and with the second option, that copy turns several protections off at once. The key manager now gives an empty secret its own error in every deployment. The planned standalone service can offer a development preset in its configuration file: a set of these settings, each still logged at every start.
-
-**Revisit if:** an operator needs `Boot` to fail on every relaxed setting. A setting that turns these warnings into errors would do that, and relaxes nothing itself.
-
-### A plain-HTTP page needs a setting of the plugin
-
-**Context:** The pages of the link plugins and of the OAuth plugin could be `http` on any host. A wrong scheme in a production configuration would send every link's token over the network in clear text, and nothing would say so. A redirect to `https` at that address does not help, because the first request already carries the token.
-
-**Options considered:**
-
-- *Log a warning at every start.* No configuration breaks, but the links go out in clear text until someone reads the log.
-- *Refuse it, with a setting that allows it.* The check is in `Options.Validate`, so a file is refused without a database. Four plugins get one more option.
-- *Allow it when `RouterConfig.BaseURL` is `http`.* It needs no new option. But the base URL can be empty, the page can be on another origin than Behemoth, and `Options.Validate` doesn't see the base URL.
-
-**Decision:** Refuse it, with the setting. `outbound.CheckURL` has the same rule for the URLs that Behemoth calls, without a setting. A page needs one because people open it on other devices, such as a developer's phone, or on an internal network without TLS.
-
-**Revisit if:** more plugins get such a page. One setting of `RouterConfig` could then replace the option in each.
-
-### Weak password hashes get a warning
-
-**Context:** `crypto.Params` accepts everything Argon2id can run, down to 8 KiB and one pass. A configuration copied from a test that keeps hashing fast would start in production, and nothing would say that its hashes are weak.
-
-**Options considered:**
-
-- *Refuse weak parameters, with a setting that allows them.* Every test that keeps hashing fast would need the setting. It would be in the same struct as the weak values, so whoever copies them copies it too.
-- *Compare each field with OWASP's minimum of 19 MiB and 2 passes.* It is the simplest check, but it warns about 12 MiB and 3 passes, which OWASP counts as equally strong.
-- *Compare the memory with OWASP's minimum for the number of passes, and warn.* It accepts all five of OWASP's settings, and refuses nothing.
-
-**Decision:** The third. The warning gives the minimum memory for the configured passes, so the reader knows what to change.
-
-**Revisit if:** OWASP changes its list. `leastHashMemory` in `engine/init.go` names the date it was read.
+- No development mode
+- A plain-HTTP page needs a setting of the plugin
+- Weak password hashes get a warning

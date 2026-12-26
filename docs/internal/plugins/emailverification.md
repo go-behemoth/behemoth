@@ -68,7 +68,7 @@ Both sends run in after-commit handlers. `sendVerification` logs a link that cou
 
 - Step 5 does not wait. `afterSend` means the message was queued, not delivered. A send that fails later is logged by the mailer.
 - A handler can't change who the link goes to. `SendRequest.FromMap` reads the redirect URL and the metadata back from the payload and ignores `email` once the request is in the flow.
-- The result says whether a link went out. `sendVerification` turns a `notSentError` into a `SendResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleSend` ignores the result and answers `200`. [`magiclink.md`](magiclink.md) has the reasoning, under *A link that was not sent is a result*.
+- The result says whether a link went out. `sendVerification` turns a `notSentError` into a `SendResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleSend` ignores the result and answers `200`. [ADR-0033](../decisions/0033-sending-links-and-codes.md) has the reasoning, under *A link that was not sent is a result*.
 
 ## Verifying a link
 
@@ -82,6 +82,14 @@ Both sends run in after-commit handlers. `sendVerification` logs a link that cou
 Every refusal answers with one typed unauthorized error, `invalid_verification_link`. No session is created.
 
 ## Design decisions
+
+[ADR-0032](../decisions/0032-identifying-users.md) holds these decisions:
+
+- An email change sends a revert link to the old address at the request
+- The older revert link wins
+- The old address is reserved while its link works
+
+The decisions below concern this page alone.
 
 ### A plugin of its own
 
@@ -163,12 +171,12 @@ No table or column holds the pending change. The two addresses travel in the tok
 | 6 | issue the change token and `Mailer.SendAsync` the confirmation to the new address | `Fail` with `issue_failed`, or revoke the token and `Fail` with `send_failed`; return a `notSentError` with that reason |
 
 - Nothing in `users` changes.
-- Revert tokens are never revoked when a new one is issued. Each belongs to its request. Why is under *The older revert link wins*.
+- Revert tokens are never revoked when a new one is issued. Each belongs to its request. [ADR-0032](../decisions/0032-identifying-users.md) has the reason, under *The older revert link wins*.
 - Step 5 comes after the notice. A request for a taken address then does the same work as one for a free address up to the last step.
 - A failure in steps 2 to 4 is an error. These steps run for every address, so the user can be told that the change did not start.
 - A failure in step 6 is a result. The step runs only for a free address, so an error from it would show a signed-in user that no account has the address. The route answers `200`, and the user has to ask again when the message does not arrive.
 - Step 5 makes both lookups for every address. If it looked for a reservation only when no user has the address, a database error from that lookup would show that the address is free.
-- The current address is reserved at the request, not at the confirm. The account holds the address until the confirm, so there is no moment in which it is free and not reserved, and no transaction is needed around the confirm's write. A request that fails after step 3 leaves the reservation to expire: an earlier request's link may need the same address reserved. Why the address is reserved at all is under *The old address is reserved while its link works*.
+- The current address is reserved at the request, not at the confirm. The account holds the address until the confirm, so there is no moment in which it is free and not reserved, and no transaction is needed around the confirm's write. A request that fails after step 3 leaves the reservation to expire: an earlier request's link may need the same address reserved. [ADR-0032](../decisions/0032-identifying-users.md) says why the address is reserved at all.
 - The new address is not reserved. Step 5 is a courtesy check. The confirm finds out for real, from the unique constraint and the data handlers.
 
 ### Confirm
@@ -228,52 +236,6 @@ Step 3.2 comes after the read in 3.1 on purpose. An older revert revokes this to
 **Decision:** The metadata. The token already is the pending change: it has the lifetime, the single use and the revocation.
 
 **Revisit if:** applications need to query pending changes across users.
-
-#### One link at the old address, issued at the request
-
-**Context:** The old address has to be able to stop a change it did not ask for.
-
-**Options considered:**
-
-- *A notice without a link.* The owner learns of it and can do nothing.
-- *A cancel link that works until the confirm.* Someone who took over a session confirms from their own mailbox within seconds, so the link is nearly always too late.
-- *Approval from the old address before the change.* The strongest. A user who lost the old mailbox, which is a common reason to change, can't change at all.
-- *A link that works before and after the confirm, for some days.* It drops a pending change and undoes an applied one. The old mailbox keeps a say over the account for that long.
-
-**Decision:** The fourth, sent when the change is requested and not when it is applied, so the owner hears of an attempt as early as possible. `RevertTTL` is 72 hours by default.
-
-**Revisit if:** the window proves too long for users who change address because the old mailbox is compromised. A shorter default, or an option to send the notice without a link, would cover that.
-
-#### The older revert link wins
-
-**Context:** After two changes, `a@` to `b@` to `c@`, two revert links exist: one at `a@` that restores `a@`, one at `b@` that restores `b@`. If someone took the account over at the first change, `b@` is theirs.
-
-**Options considered:**
-
-- *A new request revokes the earlier revert links.* One live link per user, as for the other tokens. Whoever took the account over makes a second request and the owner's link is dead.
-- *Using a revert link revokes all the others.* The holder of `b@` uses their link first and kills the owner's.
-- *Links never affect each other.* The owner restores `a@`, and the holder of `b@` then uses their link to put `b@` back.
-- *Using a link revokes the links issued after it.* A link can cancel later ones and never earlier ones.
-
-**Decision:** The fourth. The address that held the account earliest has the last word, in whatever order the links are used. It needs to revoke a subset of a subject's tokens, which is what `ListForSubject` was added for. The comparison is "not created before" and not "created after", because some databases store the creation time to the second.
-
-A used link is revoked too, since its revert may still be running: *Writes are guarded on the address that was read* explains why that is enough for the older link to win when the two reverts run at the same time.
-
-#### The old address is reserved while its link works
-
-**Context:** After a change from `a@` to `b@`, the revert link at `a@` puts `a@` back. If another account takes `a@` first, the revert can't. Someone who took an account over could sign up with `a@` on purpose; that needs no access to its mailbox.
-
-**Options considered:**
-
-- *Nothing.* The revert answers `email_taken`, and the owner goes to support.
-- *At the revert, take the address from an account that never verified it*, and give that account a placeholder address. A sign-up with the address can only be unverified, since its mailbox is the owner's. The other account was given the address and loses it later, which is unfair to someone who signed up with it by mistake while verification is off.
-- *Reserve the address while the link works*, and refuse it to every other account from the data handlers. The other account is refused at the start, before it has built anything on the address. Someone with a real claim to the address waits up to `RevertTTL`.
-
-**Decision:** Reserve it, in a core table generic over the column (`column_name`, `column_value`), so that the username plugin can keep released usernames the same way. The reservation lasts as long as the link that can restore the address: it is written with the link's expiry and released when the revert puts the address back, or revokes the link. The data handlers refuse a reserved address with the same conflict as a taken one, so sign-up, OAuth, a confirm and a direct write all answer `email_taken` without knowing about reservations.
-
-The handlers are registered only with the change flow on, so an application that does not use it never reads the table. `Store.DeleteUser` does delete from it for every user, which makes the migration a requirement for every application, as for `verification_codes`.
-
-**Revisit if:** an address the account never verified should not be reserved (`docs/ongoing.md`), or applications want to release an address early.
 
 #### Writes are guarded on the address that was read
 

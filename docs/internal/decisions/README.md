@@ -1,6 +1,6 @@
 # Architecture decision records
 
-This directory holds the design decisions that shape Behemoth. Each decision lives in its own numbered file. The goal is simple: when you (or a new contributor) ask "why is it built this way?", the answer is written down, including the options that were rejected and the conditions under which the decision should change.
+This directory holds the design decisions that shape Behemoth, in numbered files. A file holds one decision, or a group of related ones about the same component. The records answer the question "why is it built this way?", with the options that were rejected and the conditions under which a decision should change.
 
 These instructions apply to every developer and contributor.
 
@@ -24,7 +24,9 @@ Don't write an ADR for routine implementation choices, bug fixes, or decisions t
 
 ## Conventions
 
-- One decision per file: keep each file in this directory, named `NNNN-short-title.md` (for example, `0007-ledger-snapshot-atomicity.md`). Numbers are sequential and never reused.
+- One topic per file: keep each file in this directory, named `NNNN-short-title.md` (for example, `0007-ledger-snapshot-atomicity.md`). Numbers are sequential and never reused.
+- Group related decisions. Before you add a file, look for a `Proposed` record on the same topic that the decision fits into. A decision with a long analysis, or one that others will cite by number, gets a file of its own.
+- Keep small decisions out. A choice that concerns one file or one component, and that is cheap to change, stays in the "Design decisions" section of that component's page.
 - Immutable once accepted. Never rewrite the substance of an accepted decision. Add a new record that supersedes it, and update the old record's status to `Superseded by NNNN`. You may fix typos and broken links in an accepted record.
 - Status values: `Proposed`, `Accepted`, `Rejected`, `Deprecated`, `Superseded by NNNN`.
 - Write for a reader with no context. That reader might be you in a year or a new contributor. Don't write "as discussed." Spell out the reasoning.
@@ -99,6 +101,32 @@ Concrete, observable triggers, not "someday." For example:
 Links to code, issues, prior ADRs, external articles.
 ```
 
+### Template for a group of decisions
+
+A record that groups decisions keeps the header and the sections of the first template, except these: "Decisions" replaces "Options considered", "Decision", and "Rationale", and each decision has its own condition for a revisit.
+
+```markdown
+## Decisions
+
+### A sentence that states the first decision
+
+**Context:** What forces this decision.
+
+**Options considered:**
+
+- *Option one.* What it gives, and what it costs.
+- *Option two.* ...
+
+**Decision:** Chosen - option two. Why it beats the others.
+
+**Revisit if:** A concrete trigger.
+
+### A sentence that states the second decision
+...
+```
+
+Refer to one decision of a group by the number and the heading: `See ADR-0025, "Data hooks run inside the write's transaction".`
+
 ## Why these additions
 
 Behemoth's template extends the standard Nygard/MADR sections with the following.
@@ -169,3 +197,15 @@ Keep this list current, newest last.
 | [0021](0021-calling-hook-handlers-over-http.md) | Call hook handlers in other processes over HTTP, and deliver events from an outbox | Accepted |
 | [0022](0022-limiting-the-wait-for-the-session-cache.md) | Limit how long an operation waits for the session cache | Proposed |
 | [0023](0023-refusing-a-deletion-that-cant-clear-the-session-cache.md) | Refuse a user's deletion that can't clear the session cache | Proposed |
+| [0024](0024-migrating-the-schema.md) | Migrate the schema in reviewed steps, from declared tables | Proposed |
+| [0025](0025-storing-models.md) | Write core tables through the store, inside one transaction with their hooks | Proposed |
+| [0026](0026-running-hooks.md) | Give every hook point one phase, one owner, and one contract | Proposed |
+| [0027](0027-serving-http-requests.md) | Keep HTTP a thin layer over flows, on a server the application owns | Proposed |
+| [0028](0028-delivering-the-session-token.md) | Deliver the session token through a carrier in the HTTP layer | Proposed |
+| [0029](0029-refusing-weak-settings.md) | Refuse a weak setting at start, and name each exception | Proposed |
+| [0030](0030-limiting-rates.md) | Count attempts by named rules on the flows | Proposed |
+| [0031](0031-signing-in-with-an-oauth-provider.md) | Trust an OAuth provider for the identity only, unless the application says more | Proposed |
+| [0032](0032-identifying-users.md) | Let one plugin own each identifier, and store it only once confirmed | Proposed |
+| [0033](0033-sending-links-and-codes.md) | Send links and codes through the application's senders | Proposed |
+| [0034](0034-observing-behemoth.md) | Own the names of telemetry, and leave its backends to the application | Proposed |
+| [0035](0035-running-behemoth-as-a-service.md) | Run the service as a program over the library, set up by one file | Proposed |

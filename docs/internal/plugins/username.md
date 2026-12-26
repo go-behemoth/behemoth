@@ -114,26 +114,19 @@ The tests run on SQLite, with `_txlock=immediate`: the data handlers read in the
 
 These limits apply:
 
-- `[Not built]` A route to change the caller's username or its spelling. `SetUsername` is the flow such a route would call.
-- `[Limit]` The availability route's limit is a route rule, so `Available` called from code has none: the flow fires no hook point for a hook rule to sit on. A sign-in by username is counted by core's `core.signin.address` under the method `username`, which `SignIn` passes to `emailpassword.SignInWith`.
-- `[Limit]` A released username is free at once. `docs/ongoing.md` has the entry.
+- No route changes the caller's username or its spelling. `SetUsername` is the flow such a route would call.
+- The availability route's limit is a route rule, so `Available` called from code has none: the flow fires no hook point for a hook rule to sit on. A sign-in by username is counted by core's `core.signin.address` under the method `username`, which `SignIn` passes to `emailpassword.SignInWith`.
+- A released username is free at once. `docs/ongoing.md` has the entry.
 - The validation messages are sent to the client, unlike `emailpassword`'s `invalid email`: they are the plugin's own text and say which rule was broken.
 
 ## Design decisions
 
-### The username column belongs to the plugin, not to core
+[ADR-0032](../decisions/0032-identifying-users.md) holds these decisions:
 
-**Context:** `users.username` was a core column: nullable, not unique, written by sign-up as the client sent it. An empty one was stored as `""`. Signing in by it needs it unique and normalized.
+- The username column belongs to the plugin, not to core
+- A username is stored in lowercase, with the typed form in a second column
 
-**Options considered:**
-
-- *A unique index on the core column.* One column. `User.ToMap` writes an empty string for an empty field, so a unique index would allow one user without a username; core would have to write `NULL` for this one field. The typed casing would be lost, and every application would keep a column that only this plugin gives a meaning.
-- *Keep the core column for display and add a unique lookup column.* No change to core, and the casing is kept. Two columns have to stay in step, and the core one still has no rules without the plugin.
-- *Remove the column from core and let the plugin contribute it.* One column with one owner. A contributed column that is not set is left out of the insert, so "no username" is `NULL` without special handling. It changes `models.User`, which no application depended on yet.
-
-**Decision:** The third. `models.User` lost `Username`, `GetUsername`, and `UserUsername`, sign-up stopped copying the field, and `FromUserInfo` (removed later with the OAuth provider code) stopped setting it to the email.
-
-**Revisit if:** core needs a username without the email/password plugin, for a sign-in plugin that has no passwords.
+The decisions below concern this page alone.
 
 ### Sign-in goes through the email/password plugin
 
@@ -161,18 +154,6 @@ These limits apply:
 **Decision:** The first. `PluginMeta.Dependencies` names `emailpassword` as well, which orders the two and fails `Prepare` when it is missing. `username.Factory`, which builds the plugin from a configuration file, names `emailpassword` in its `Needs` and gets that plugin through `FactoryInput.Plugin` ([ADR-0013](../decisions/0013-building-plugins-from-a-configuration-file.md)). The phone number plugin gets it the same way.
 
 **Revisit if:** several plugins need another plugin's value. A lookup on `AuthContext` would then be worth its cost.
-
-### One stored form, lowercase
-
-**Context:** Users expect `Ada` and `ada` to be the same account, and some expect to see `Ada`.
-
-**Options considered:**
-
-- *Store as typed and compare case-insensitively.* Needs a case-insensitive unique index, which each database and MongoDB do differently.
-- *Store the lowercase form only.* A plain unique constraint works everywhere. The typed form is lost.
-- *Two columns: the lowercase form and the typed one.* Both needs are met, at the cost of a second column on every user.
-
-**Decision:** The second at first, then the third: `display_username` was added next to `username` without changing it. See *The display username spells the username*.
 
 ### The display username spells the username
 
