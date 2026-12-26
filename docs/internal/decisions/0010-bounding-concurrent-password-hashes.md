@@ -58,7 +58,7 @@ A count in Redis or the database, like the rate-limit counters.
 
 ### Option E: a semaphore in the hasher, per process, weighted by memory
 
-`Argon2idHasher` holds a weighted semaphore of `PasswordLimit.MaxConcurrent × Params.Memory` KiB. Each call takes the memory it hashes with and waits up to `PasswordLimit.MaxWait`, or until its context ends. A call that waits the whole `MaxWait` fails with a new error category, `unavailable`, which the router answers with `503` and `Retry-After`. `Hash` and `Verify` take a context.
+`Argon2idHasher` holds a weighted semaphore of `PasswordLimit.MaxConcurrent * Params.Memory` KiB. Each call takes the memory it hashes with and waits up to `PasswordLimit.MaxWait`, or until its context ends. A call that waits the whole `MaxWait` fails with a new error category, `unavailable`, which the router answers with `503` and `Retry-After`. `Hash` and `Verify` take a context.
 
 - **Pros:** One bound per process for every caller. No round trip. Capacity grows with the replicas. The setting is an integer and a duration.
 - **Cons:** `PasswordHasher` changes, and an application's own implementation breaks. A new error category and a new dependency (`golang.org/x/sync`). The default bound depends on `GOMAXPROCS`, which is wrong for a container without a CPU limit.
@@ -69,7 +69,7 @@ A count in Redis or the database, like the rate-limit counters.
 The same, with a semaphore of `MaxConcurrent` slots, one per hash.
 
 - **Pros:** Simpler. A hand-written channel would do.
-- **Fails when:** stored hashes were made with other params. Nothing rehashes at sign-in, so after `Params.Memory` goes down, old hashes keep their larger memory, and N slots hold more than N × `Params.Memory`.
+- **Fails when:** stored hashes were made with other params. Nothing rehashes at sign-in, so after `Params.Memory` goes down, old hashes keep their larger memory, and N slots hold more than N * `Params.Memory`.
 
 ## Decision
 
@@ -87,7 +87,7 @@ For driver 3, the decoy hash of an unknown email returns the hasher's error, as 
 
 ## Consequences
 
-- **Gains:** The memory held by hashes stays within `MaxConcurrent × Params.Memory` in each process. A burst queues, and what doesn't fit in `MaxWait` gets `503` with `Retry-After` before the process runs out of memory. Every caller of the hasher is traced under its own span.
+- **Gains:** The memory held by hashes stays within `MaxConcurrent * Params.Memory` in each process. A burst queues, and what doesn't fit in `MaxWait` gets `503` with `Retry-After` before the process runs out of memory. Every caller of the hasher is traced under its own span.
 - **Costs and risks:**
   - `PasswordHasher` takes a context, which breaks implementations outside this repository. `crypto.Config` has no field for another hasher, so only code that builds `Services` itself is affected.
   - A new category, `errs.CategoryUnavailable`, and a code, `server_busy`. A client sees a `503` it did not see before. The router logs it at Warn, and spans don't fail on it.
@@ -114,5 +114,5 @@ For driver 3, the decoy hash of an unknown email returns the hasher's error, as 
 - `crypto/password_hasher.go`: `PasswordLimit`, `Argon2idHasher.acquire`
 - `plugins/emailpassword/email-and-password.go`: `decoyHash`
 - [`../crypto/passwords.md`](../crypto/passwords.md)
-- [`../plans/performance_testing.md`](../plans/performance_testing.md), *Password hashes in flight*
+- [`../plans/performance_measurements.md`](../plans/performance_measurements.md), *Password hashes in flight*
 - [`../guidelines/service_ready_components.md`](../guidelines/service_ready_components.md)

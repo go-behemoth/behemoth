@@ -10,7 +10,7 @@ The code lives in:
 
 The caller is a service with a key of its own ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)). The page for an application is [Service keys](../../api/service-keys.md). The flows on the caller's own session are in [`caller_sessions.md`](caller_sessions.md).
 
-`[Status]` Built. Not built: the request and answer of RFC 7662, for clients that expect the standard. See *JSON with Behemoth's own keys* below.
+The flow and its route are built. Not built: the request and answer of RFC 7662, for clients that expect the standard. See *JSON with Behemoth's own keys* below.
 
 ## The flow
 
@@ -30,8 +30,6 @@ The two lookups of step 4 differ:
 | Reads | the session cache, then the database | the database |
 | State, expiry, key version | checked by the session manager | checked by `findByID` |
 
-`[Invariant]` A session is active by ID only if its token would still be accepted. The session manager refuses a token whose key version the key manager no longer holds, so `findByID` refuses such a session too. A new reason for the manager to refuse a session needs a check in `findByID`.
-
 `findByID` also compares the ID it found with the ID it was asked for. MySQL and SQL Server can match an ID in another case. An ID with a control character is unknown without a lookup, because PostgreSQL answers a NUL with an error.
 
 A session that is unknown, revoked, expired, or pending, or whose user is gone, gives the zero `Introspection`. A lookup that fails is an error, so that a service doesn't sign its users out during an outage.
@@ -45,6 +43,12 @@ The flow never calls `Touch`, and fires no hook point. It writes no audit event,
 `Boot` mounts the route when `BootConfig.Services` lists a service. Without one, every call over HTTP would be refused. The flow is on the `AuthContext` in every application, and a system caller may run it. The permission is declared in every application too, so that the catalog doesn't depend on `BootConfig`.
 
 The route has no rate limit. Every user of a service shares the service's address, so a limit per address would count them together.
+
+## Invariants
+
+These invariants hold:
+
+- A session is active by ID only if its token would still be accepted. Otherwise a service that asks by ID would keep a session that Behemoth refuses. The session manager refuses a token whose key version the key manager no longer holds, so `findByID` refuses such a session too. A new reason for the manager to refuse a session needs a check in `findByID`.
 
 ## Design decisions
 

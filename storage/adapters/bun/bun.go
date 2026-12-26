@@ -479,9 +479,8 @@ func (ba *BunAdapter) recount(ctx context.Context, m behemoth.Model, expr clause
 //
 // The savepoint is bun's behaviour and differs from the plain SQL and MongoDB
 // adapters, which join the open transaction. The results match as long as
-// the caller passes fn's error on. Making this adapter join too is deferred;
-// see "Nested transactions keep each library's behaviour" in
-// docs/internal/database/adapters/transactions.md.
+// the caller passes fn's error on. Making this adapter join too is deferred:
+// docs/internal/database/adapters/transactions.md has the details.
 func (ba *BunAdapter) Transaction(ctx context.Context, fn behemoth.TransactionFunc) error {
 	pool := ba.pool
 	if pool == nil {

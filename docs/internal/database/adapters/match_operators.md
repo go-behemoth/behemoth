@@ -50,7 +50,7 @@ Each operator becomes a `$regex` on the field:
 
 ## Letter case
 
-`[Limit]` Whether letter case counts depends on the engine. The contract backends give these results:
+Whether letter case counts depends on the engine. The contract backends give these results:
 
 - PostgreSQL and MongoDB: case counts. `mixed` doesn't match `MiXeD`.
 - SQLite: case doesn't count for ASCII letters, since its `LIKE` ignores their case.

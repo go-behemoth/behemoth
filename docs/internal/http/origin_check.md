@@ -111,32 +111,18 @@ These parts are deferred:
 
 ## Design decisions
 
-### An origin check, not a token
+[ADR-0027](../decisions/0027-serving-http-requests.md) holds these decisions:
 
-**Context:** A cookie-authenticated route has to tell a request of the application's own page from one another page caused.
+- An origin check, not a token
+- A request with neither header passes
+- Form types are refused, and JSON is not required
 
-**Options considered:**
+[ADR-0029](../decisions/0029-refusing-weak-settings.md) holds these decisions:
 
-- *A CSRF token.* A value the page reads and sends back in a header. It works in a browser that sends no `Origin`. It adds a cookie, a header and a way to fetch the token to the HTTP contract, every client has to carry it, and a sign-in needs a token that is bound to no session.
-- *The `Origin` header.* The browser sets it and a script can't change it. It needs nothing from the client, so it changes no client later.
+- The base URL is optional
+- `CookieInsecure` has to match the base URL's scheme
 
-**Decision:** the origin check. A token can be added next to it without changing it.
-
-**Revisit if:** applications have to support browsers that send neither `Origin` nor `Sec-Fetch-Site` on a `POST`.
-
-### A request with neither header passes
-
-**Context:** Command-line tools, mobile apps and other servers send no `Origin`. The planned SvelteKit package calls Behemoth from its server with the browser's cookie.
-
-**Options considered:**
-
-- *Refuse a request without `Origin`.* The strictest. Every non-browser client has to set the header, and one that forgets gets a `403` that is hard to explain.
-- *Pass when `Sec-Fetch-Site` is absent too.* Current browsers send `Sec-Fetch-Site` with every request to an HTTPS site and a script can't set it, so a request without both headers did not come from one. Go's `http.CrossOriginProtection` decides the same way.
-- *A setting that allows a missing `Origin`.* One more switch, and one that turns the protection off for browsers as well.
-
-**Decision:** pass when both are absent. A browser too old to send either also predates `SameSite=Lax` as a default, so the application is exposed there with or without this check.
-
-**Revisit if:** a current browser turns out to send a state-changing request with neither header.
+The decisions below concern this page alone.
 
 ### `null` is refused
 
@@ -151,34 +137,6 @@ These parts are deferred:
 
 **Revisit if:** a supported front end is shown to send `null` for its own requests.
 
-### The base URL is optional
-
-**Context:** Behemoth does not own the server, and learns its public origin only if the application says it. Requiring the setting would fail `Boot` for every application on a cookie delivery.
-
-**Options considered:**
-
-- *Require `BaseURL` under the cookie deliveries.* Exact, scheme included. Every existing application and test has to set it before it boots again.
-- *List the own origin in `TrustedOrigins`.* No new field. The list would then mix where a browser may be sent with where Behemoth lives, and later uses of the base URL, such as an OAuth callback, would need the field anyway.
-- *Optional, with the `Host` header as the fallback.* Works unconfigured for an application reached directly. The scheme is not compared, because behind a proxy that ends TLS the request arrives over plain HTTP. A proxy that rewrites `Host` makes every browser request fail, which is visible at once.
-
-**Decision:** optional, with a Warn line at `Boot`. The fallback fails closed.
-
-**Revisit if:** the Warn line is ignored in practice and applications run in production on the fallback. `BaseURL` would then become required under the cookie deliveries.
-
-### `CookieInsecure` has to match the base URL's scheme
-
-**Context:** Nothing compared `CookieInsecure` with the base URL. With an `https` base URL it only took protections away, and a proxy that terminates TLS invites the mistake, since Behemoth itself then receives plain HTTP. With an `http` base URL and the default `Secure`, every sign-in seemed to work and left no session.
-
-**Options considered:**
-
-- *Warn only.* The behavior before. A production deployment could keep the weakened cookie, with a line in its log at each start.
-- *Refuse each mismatch.* Two settings have to agree before the cookie loses `Secure`. One setup can't be configured: Behemoth at an `https` base URL and also at a second, plain-HTTP address listed in `TrustedOrigins`. That setup takes `Secure` off the cookie of every user, the users of the `https` address too. TLS on the second address fixes it.
-- *Set `Secure` from the base URL's scheme, and remove `CookieInsecure`.* One setting less, and nothing to mismatch. One wrong value in `BaseURL`, such as the address a proxy forwards to, would then turn `Secure` off in production, with only a warning.
-
-**Decision:** refuse each mismatch, `localhost` included. An exception for `localhost` would let a setup start that Safari can't sign in with.
-
-**Revisit if:** applications need Behemoth at a plain-HTTP and an HTTPS address at once, or every major browser keeps a `Secure` cookie on `http://localhost`.
-
 ### Installed for the cookie deliveries only
 
 **Context:** `RouterConfig.Carrier.Delivery` decides whether a request is ever authenticated by a cookie.
@@ -189,20 +147,6 @@ These parts are deferred:
 - *When the delivery reads a cookie.* The check runs where a forged request can do something.
 
 **Decision:** `cookie` and `both`. Under `both` a request that carries a bearer token is checked as well, because the stage runs before anything reads the token.
-
-### Form types are refused, and JSON is not required
-
-**Context:** A second layer against a forged body should not depend on the `Origin` header. It changes what a client may send, which is part of the HTTP contract.
-
-**Options considered:**
-
-- *Require `application/json` on every route that reads a body.* The strictest, and it forces a preflight for every cross-origin request. It refuses every client that sends no `Content-Type` today.
-- *Refuse the three types a form can send.* Those are the only ones that reach Behemoth from another origin without a preflight. A client that sends JSON under one of them is refused, which in practice is `curl -d` without a header.
-- *Leave it to the origin check.* Nothing breaks, and there is one layer.
-
-**Decision:** refuse the three, under the cookie deliveries only. A bearer-only API gains nothing from it, and its `curl -d` callers would break.
-
-**Revisit if:** a route has to accept a form, or a contract file makes each route's content type explicit and the check can move there.
 
 ### A status of its own for the refused content type
 

@@ -226,7 +226,8 @@ A map for `client_secret` says what the value is. Its key names a place to read 
 - `crypto/polling_watcher.go` and `crypto/secret_source.go`
 - `plugins/oauth/protocol.go` (`currentSecret`) and `plugins/oauth/builtin.go` (`ProviderConfig.ClientSecret`)
 - `config/config.go`: `With`
-- [`../crypto/keys.md`](../crypto/keys.md): *Rotation* and *A version's secret never changes*
+- [`../crypto/keys.md`](../crypto/keys.md): *Rotation*
+- [ADR-0029](0029-refusing-weak-settings.md): *A version's secret never changes*
 - [ADR-0003](0003-remote-jwt-verification-and-outbound-calls.md): `keysource`, and `crypto` without network calls
 - [ADR-0013](0013-building-plugins-from-a-configuration-file.md): the `client_secret` key and `config.With`
 - [`../guidelines/service_ready_components.md`](../guidelines/service_ready_components.md): *Core reads no environment, file, or flag*

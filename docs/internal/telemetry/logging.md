@@ -72,7 +72,7 @@ default:
 
 `wrapWithErrorMapping` takes the `Route` for this, where it used to take only the next handler.
 
-`[Limit]` The router logs only what is returned to it. A handler that writes its own error response returns nil and is not seen.
+The router logs only what is returned to it. A handler that writes its own error response returns nil and is not seen.
 
 ## The email/password plugin
 
@@ -120,9 +120,9 @@ Argument values are never logged. They hold password hashes, token hashes and pe
 
 The logger is opt-in per adapter and separate from `BootConfig.Telemetry`, because the application builds the adapter before `Boot`. Passing the same `tel.Logger` to both gives statement lines the same redaction and request ID as every other line.
 
-`[Cost]` `Logger` has no level check, so with a logger set, each statement builds a small field map even when the backend discards Debug lines. An application that does not want statement logs leaves `WithLogger` out.
+`Logger` has no level check, so with a logger set, each statement builds a small field map even when the backend discards Debug lines. An application that does not want statement logs leaves `WithLogger` out.
 
-`[Not covered]` The `gorm`, `bun`, and `mongo` adapters have no statement logging of their own; GORM and Bun have their own query logging. The migration drivers and introspectors do not log their statements.
+The `gorm`, `bun`, and `mongo` adapters have no statement logging of their own; GORM and Bun have their own query logging. The migration drivers and introspectors do not log their statements.
 
 ### Statement logging wraps the connection
 

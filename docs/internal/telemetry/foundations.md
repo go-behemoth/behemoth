@@ -58,13 +58,13 @@ The third row is why `Boot` calls `OrDefault` and does not only check for nil: a
 
 ```
 call site
-  │  log.Warn(ctx, "session cache write failed", fields)
-  ▼
+  |  log.Warn(ctx, "session cache write failed", fields)
+  v
 namedLogger            adds component, unless the line set it      (telemetry.Named, optional)
-  ▼
+  v
 guardedLogger          copies and redacts the fields,              (telemetry.New, always)
-  │                    adds request_id from ctx unless the line set it
-  ▼
+  |                    adds request_id from ctx unless the line set it
+  v
 backend                slogLogger, an OpenTelemetry adapter, the application's own Logger
 ```
 

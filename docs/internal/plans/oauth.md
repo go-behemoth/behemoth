@@ -157,13 +157,13 @@ With storage turned on, the tokens go into the sealed columns of `accounts`, and
 - hand the application a valid access token through a flow
 - revoke the tokens at the provider when the account is unlinked
 
-[`../plugins/oauth.md`](../plugins/oauth.md#provider-tokens) describes how step 6 built them. The option lists provider ids, the access token is refreshed when the flow asks for it, the flow has no route, and an unlink revokes the tokens once the account is removed.
+[`../plugins/oauth_tokens.md`](../plugins/oauth_tokens.md) describes how step 6 built them. The option lists provider ids, the access token is refreshed when the flow asks for it, the flow has no route, and an unlink revokes the tokens once the account is removed.
 
 ### Account routes
 
 Three routes let a signed-in user manage provider accounts: link, unlink, and list. Each requires a session. Unlink refuses to remove the last way the user can sign in.
 
-[`../plugins/oauth.md`](../plugins/oauth.md#linking) describes how step 5 built them. A link starts at its own route and completes through `Complete`, like a sign-in. A user has one account per provider, and unlink counts a password and the accounts at the configured providers as ways to sign in.
+[`../plugins/oauth_linking.md`](../plugins/oauth_linking.md) describes how step 5 built them. A link starts at its own route and completes through `Complete`, like a sign-in. A user has one account per provider, and unlink counts a password and the accounts at the configured providers as ways to sign in.
 
 ## Sign-in sequence
 
@@ -261,60 +261,14 @@ The cost is the extra step. A user who signed up with a password and later choos
 
 ## Design decisions
 
-### Linking is explicit by default
+[ADR-0031](../decisions/0031-signing-in-with-an-oauth-provider.md) holds these decisions:
 
-**Context:** A user who signed up with a password later signs in with a provider that reports the same email. `Complete` has to decide whether that is the same person.
+- Linking is explicit by default
+- Provider tokens are not stored by default
+- The provider redirects to a page of the application
+- A provider that returns no email is refused
 
-**Options considered:**
-
-- *Auto-link on a matching email.* No extra step for the user. An unverified email on either side is an account takeover.
-- *Auto-link when both emails are verified.* Closes both takeovers. Every enabled provider can then open any account with a matching address, and a reassigned address passes the check.
-- *Explicit linking only.* The user proves control of the existing account by signing in to it. A user who forgot how they signed up gets a refusal first, and an application that trusts its provider has no way to skip the step.
-- *Explicit by default, with auto-link as an option per provider.* The application decides which providers it trusts that far. The option needs a clear description of what it trades away.
-
-**Decision:** explicit by default. Auto-link is an option per provider, off unless the application turns it on, and it requires a verified email on both sides.
-
-**Revisit if:** applications report that the `account_not_linked` refusal turns users away, and most of them turn auto-link on for the same providers.
-
-### Provider tokens are not stored by default
-
-**Context:** `accounts` has sealed columns for an access token, a refresh token, and an ID token. Signing in needs only the identity. An application that calls the provider's API on the user's behalf needs the tokens later.
-
-**Options considered:**
-
-- *Always store them.* The application can call the provider at any time. Every application then holds credentials for its users' provider accounts, including those that only wanted sign-in.
-- *Never store them.* Nothing to steal, refresh, or revoke. An application that needs the provider's API has to build its own storage around the plugin.
-- *An option, off by default.* An application that only wants sign-in holds nothing worth stealing. One that needs the tokens opts in, and takes on refresh and revocation with it.
-
-**Decision:** an option, off by default.
-
-**Revisit if:** most applications turn the option on. The cost of the default is that tokens of earlier sign-ins are gone: users have to sign in again before the application can call the provider for them.
-
-### The provider redirects to a page of the application
-
-**Context:** The provider sends the browser to a redirect URI with the authorization code. Something has to receive that request and finish the sign-in. `http_contract.md` says that every flow is a JSON call, that no route redirects a browser, and that a sign-in route answers through `WriteSignIn`.
-
-**Options considered:**
-
-- *A callback route of Behemoth that redirects.* The application builds no page. The route is a `GET` that signs the user in, and it can deliver a session only by cookie. The header and body deliveries then need a single-use handoff code that the client redeems, with a verifier of its own. A failure reaches the application as a query parameter and not as a typed error. A wrapper for another transport still depends on this HTTP route.
-- *A page of the application that posts the code and the state.* The route answers through `WriteSignIn` under every delivery, a failure is a typed error, and a gRPC wrapper can expose both flows. Each application builds the page, and the redirect URI becomes an option. The code passes through the page's scripts, and a provider that posts the callback reaches the application and not Behemoth.
-
-**Decision:** the page of the application. An earlier plan to support only the cookie delivery in the first version is dropped with it. That limit came from the handoff code, which this design does not need.
-
-**Revisit if:** applications without a front end of their own need the flow. A callback route that redirects can then be added as a second HTTP wrapper over the same `Complete`.
-
-### A provider that returns no email is refused
-
-**Context:** Some providers return no email for some users. A GitHub user can keep every address private, for example. `users.email` is unique and not nullable, and core writes an empty email as `""`, so the unique index allows one such user at most. The magic link, email verification, and password reset flows all assume an address.
-
-**Options considered:**
-
-- *Refuse the sign-in with a typed error.* No change to core. A user without a public address at the provider can't sign in until they share one.
-- *Create a user without an email.* Nobody is turned away. Core needs a nullable email and a rule for every flow that sends mail.
-
-**Decision:** refuse, with an error code of its own.
-
-**Revisit if:** core supports a user without an email. "No sign-up with a phone number alone" in `docs/ongoing.md` raises the same need from the phone number plugin.
+The decisions below concern this page alone.
 
 ### The first providers are generic OpenID Connect, Google, and GitHub
 

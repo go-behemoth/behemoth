@@ -98,19 +98,12 @@ Verification follows these rules:
 
 ## Design decisions
 
-### The link points at the application and verify is a POST
+[ADR-0033](../decisions/0033-sending-links-and-codes.md) holds these decisions:
 
-**Context:** Mail servers and clients open the links in a message to scan or preview them. A link that signs in on a `GET` is consumed by the scanner, and the user finds it already used.
+- A link points at the application, and verifying is a `POST`
+- A link that was not sent is a result
 
-**Options considered:**
-
-- *A `GET` route that verifies and redirects.* The shortest path: the link is the whole flow. Scanners use the link up.
-- *A `GET` route that serves a confirmation page and a `POST` that verifies.* Scanner-proof, and Behemoth would serve HTML, which it does nowhere else.
-- *The link points at a page of the application, which posts the token.* Scanner-proof, and the page is the application's to design. The application has to build that page.
-
-**Decision:** The third. `Options.LinkURL` names the page. Behemoth stays an API.
-
-**Revisit if:** applications without a front end of their own (a server-rendered site with no script) need the flow. A confirmation page could be added as an option.
+The decisions below concern this page alone.
 
 ### The token's subject is the user, not the email
 
@@ -137,19 +130,6 @@ Verification follows these rules:
 **Decision:** Core's points, which is what they were declared in core for. `SignInResult` moved from `emailpassword` to `core` so that `auth.signIn.after` hands every handler one type, and it gained `Method`. The request for a link is not a sign-in and has the plugin's own points.
 
 **Revisit if:** the differing `auth.signIn.before` payloads cause handler bugs. A `method` key on the email/password payload would let a handler tell them apart there too; today it is set only by this plugin.
-
-### A link that was not sent is a result
-
-**Context:** `RequestLink` returned `ErrNoAccount` for an unknown email, and an error for a failed send, which only a known email can have. `handleRequest` hid both. Another wrapper that returned the flow's error told a client which emails have an account.
-
-**Options considered:**
-
-- *A second method for wrappers that hides these outcomes.* `RequestLink` keeps its behavior. A wrapper is safe only when its author picks the right method.
-- *A result that says whether a link went out and why not, as the phone number plugin's `SendCode` returns.* A wrapper that passes the error on is safe. A caller in code that checks only the error takes an unsent link for a sent one.
-
-**Decision:** The second. A caller who forgets to check `Sent` does not notice that no message went out. That does less harm than showing strangers who has an account. The phone number plugin already works this way.
-
-**Revisit if:** callers in code need the cause of a failed send. `LinkResult` could then carry it.
 
 ### The link is sent through the shared mailer
 

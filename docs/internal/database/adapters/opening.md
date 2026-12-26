@@ -83,7 +83,7 @@ Seen on 2026-12-24 with lib/pq 1.12.3, pgx 5.13.0, and go-sql-driver/mysql 1.11.
 
 With a malformed DSN, a failure that has another cause, such as a database that is down, gets the fixed text too. The text says that the driver's error is left out. Once the DSN is corrected, a failure shows the driver's error again.
 
-`[Limit]` A DSN with two mistakes can be well formed. `postgres://app:X@Y/app` may be the password `X@Y` with the host forgotten, and it reads as the password `X` and the host `Y`, so the error names `Y`. The same goes for `app:X@Ytcp(db)/app` in MySQL's form.
+A DSN with two mistakes can be well formed. `postgres://app:X@Y/app` may be the password `X@Y` with the host forgotten, and it reads as the password `X` and the host `Y`, so the error names `Y`. The same goes for `app:X@Ytcp(db)/app` in MySQL's form.
 
 A third-party opener has to do the same for its own syntax; the comment of `Opener.Open` says so.
 

@@ -392,8 +392,7 @@ func (ga *GormAdapter) recount(ctx context.Context, m behemoth.Model, expr claus
 // The savepoint is GORM's behaviour and differs from the plain SQL and
 // MongoDB adapters, which join the open transaction. The results match as
 // long as the caller passes fn's error on. Making this adapter join too is
-// deferred; see "Nested transactions keep each library's behaviour" in
-// docs/internal/database/adapters/transactions.md.
+// deferred: docs/internal/database/adapters/transactions.md has the details.
 func (ga *GormAdapter) Transaction(ctx context.Context, fn behemoth.TransactionFunc) error {
 	pool := ga.pool
 	if pool == nil {

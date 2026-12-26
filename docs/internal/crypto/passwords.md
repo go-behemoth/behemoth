@@ -33,7 +33,7 @@ $argon2id$v=19$m=65536,t=3,p=4,kv=1$<salt>$<key>
 
 A zero `Iterations` also panicked at the first hash, and now takes the default.
 
-`Memory` and `Iterations` have no floor above Argon2id's own, and the tests run with 1 MiB and one pass. `Boot` warns at every start while they are under OWASP's minimum (`leastHashMemory` in `engine/init.go`). OWASP lists five pairs that it counts as equally strong, so the minimum memory depends on the passes: 46 MiB for 1, 19 MiB for 2, 12 MiB for 3, 9 MiB for 4, and 7 MiB for 5. See [*Weak password hashes get a warning*](../security/relaxed_settings.md#weak-password-hashes-get-a-warning).
+`Memory` and `Iterations` have no floor above Argon2id's own, and the tests run with 1 MiB and one pass. `Boot` warns at every start while they are under OWASP's minimum (`leastHashMemory` in `engine/init.go`). OWASP lists five pairs that it counts as equally strong, so the minimum memory depends on the passes: 46 MiB for 1, 19 MiB for 2, 12 MiB for 3, 9 MiB for 4, and 7 MiB for 5. See [ADR-0029](../decisions/0029-refusing-weak-settings.md), *Weak password hashes get a warning*.
 
 The floors apply to the hasher's own params. `Verify` runs with the params written in the stored hash, so a hash made before a change still verifies.
 
@@ -41,7 +41,7 @@ The floors apply to the hasher's own params. `Verify` runs with the params writt
 
 `NeedsRehash` reports a hash made with weaker params, or under a pepper version other than the current one: an older version after a rotation, and a newer one after the rotation is rolled back. Sign-in in `emailpassword` calls it after a password matches, and stores a new hash; see *The password hashes* in [`../plugins/emailpassword.md`](../plugins/emailpassword.md).
 
-`[Limit]` A hash made with stronger params than the current ones isn't reported. After `Params.Memory` goes down, such hashes keep their memory until their users set a new password. The bound counts them at the memory they were made with, since `Verify` takes the `m` of the stored hash.
+A hash made with stronger params than the current ones isn't reported. After `Params.Memory` goes down, such hashes keep their memory until their users set a new password. The bound counts them at the memory they were made with, since `Verify` takes the `m` of the stored hash.
 
 ### The key version mark
 
@@ -49,7 +49,7 @@ The floors apply to the hasher's own params. `Verify` runs with the params writt
 
 ## The bound on hashes in flight
 
-Each running hash holds `Params.Memory`. `Argon2idHasher` holds a weighted semaphore (`golang.org/x/sync/semaphore`) of `MaxConcurrent × Params.Memory` KiB, the room. Every call takes the memory it hashes with before it starts Argon2id, and gives it back when Argon2id returns:
+Each running hash holds `Params.Memory`. `Argon2idHasher` holds a weighted semaphore (`golang.org/x/sync/semaphore`) of `MaxConcurrent * Params.Memory` KiB, the room. Every call takes the memory it hashes with before it starts Argon2id, and gives it back when Argon2id returns:
 
 | Call | Takes |
 | --- | --- |
@@ -69,7 +69,7 @@ The semaphore serves waiters in order, so a verify of a large stored hash is not
 
 `deriveKey` gives the room back with a `defer`. `argon2.IDKey` panics on some params, such as zero iterations. The hasher's own params can't have them, but a stored hash edited in the database can, and a panic does not keep the room.
 
-`[Limit]` A hash that has started runs to the end. `argon2.IDKey` takes no context.
+A hash that has started runs to the end. `argon2.IDKey` takes no context.
 
 ### Defaults
 
@@ -79,7 +79,7 @@ With a memory limit, which `GOMEMLIMIT` or `debug.SetMemoryLimit` sets, the runn
 
 `MaxWait` is two seconds. Nothing in Behemoth sets a request deadline, and net/http cancels a request's context only when the client goes away, so the context alone would let requests queue for as long as clients wait.
 
-`[Limit]` Go doesn't set its memory limit from a container's. A container without a CPU limit sees every CPU of its host, and when its process has no memory limit either, the default can need more memory than the container has. `behemothd` reads the container's limit itself (`service/memory.go`).
+Go doesn't set its memory limit from a container's. A container without a CPU limit sees every CPU of its host, and when its process has no memory limit either, the default can need more memory than the container has. `behemothd` reads the container's limit itself (`service/memory.go`).
 
 A negative field is a configuration error. `New` checks it before the key manager starts its watch, which would otherwise outlive a failed `New` until its context ends.
 
@@ -102,6 +102,8 @@ It is neither a rejection nor a system failure:
 Sign-in hashes the attempted password and throws the hash away when it refuses before checking one: an unknown email, or a user without a credential account. Sign-up does the same for a taken email. The decoy's error is returned like `Verify`'s; see *The password hashes* in [`../plugins/emailpassword.md`](../plugins/emailpassword.md).
 
 ## Invariants
+
+These invariants hold:
 
 - Every password hash goes through `PasswordHasher` with the operation's context. Code that calls `argon2` itself is not counted in the room.
 - A decoy hash's error is returned. Dropped, a busy server answers `401` for an unknown email and `503` for a known one.

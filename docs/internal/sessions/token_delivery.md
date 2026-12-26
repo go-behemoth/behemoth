@@ -97,7 +97,7 @@ Set-Cookie: session_token=; Path=/; Expires=Thu, 01 Jan 1970 00:00:00 GMT; Max-A
 
 It has two callers: a route that ended its caller's own session, and the authentication stage when the session a request carries is gone.
 
-`[Convention, important]` **A route calls it only after the session has ended.** `POST /sign-out` is the one route that does:
+A route calls it only after the session has ended. `POST /sign-out` is the one route that does:
 
 1. The authentication stage resolves the caller's session.
 2. `CallerSessions.SignOut` requires a caller with a session, fires the sign-out points, and revokes the session. See [`caller_sessions.md`](caller_sessions.md).
@@ -107,7 +107,7 @@ A sign-out that did not go through returns at step 2: a hook handler on `auth.si
 
 `SignOut` does not call `Clear` itself: it is a flow, which takes a context and writes no response, and it also runs from code or another transport, where there is no cookie to remove.
 
-**A session that ends in another request** leaves its cookie in the browser at first: one revoked from another device, by `RevokeAllForUser` (the email change revert), by eviction over `MaxConcurrent`, expired, or deleted with its user. No response went to that browser when it ended. The authentication stage takes the cookie back on the next request that carries it, whatever the route: see *What the session check answers* below. Until that request the cookie is a dead token that grants nothing.
+A session that ends in another request leaves its cookie in the browser at first: one revoked from another device, by `RevokeAllForUser` (the email change revert), by eviction over `MaxConcurrent`, expired, or deleted with its user. No response went to that browser when it ended. The authentication stage takes the cookie back on the next request that carries it, whatever the route: see *What the session check answers* below. Until that request the cookie is a dead token that grants nothing.
 
 ## Following a rolling session
 
@@ -133,7 +133,7 @@ The authentication stage is where both are called, for every request that carrie
 - The header and body deliveries need nothing. Their clients keep the token without a date, and the server alone decides when it ends. `Extend` returns false, and no `Set-Auth-Token` is sent: that header is for a sign-in.
 - `no-store` is set after the handler, and overrides it. The response carries the session token. A handler that marks its responses cacheable does so for the content it wrote and does not know the stage added a credential. A shared cache that stored such a response would hand the token to its next reader. `WriteSignIn` marks its response the same way. This affects the one response per extension.
 
-`[Implementation Detail]` **One `Set-Cookie` per response.** The sign-out route is authenticated like every route. A sign-out of a session that is due would queue two cookies: the extended one from step 3 and the expired one from `Clear`. `TokenCarrier.setCookie`, which all three writers use, removes a session cookie already queued on the recorder before it adds the new one, so the last write is the only one sent. A response should not set one cookie twice (RFC 6265, section 4.1.1), and here the two would contradict each other.
+A response has one `Set-Cookie`. The sign-out route is authenticated like every route. A sign-out of a session that is due would queue two cookies: the extended one from step 3 and the expired one from `Clear`. `TokenCarrier.setCookie`, which all three writers use, removes a session cookie already queued on the recorder before it adds the new one, so the last write is the only one sent. A response should not set one cookie twice (RFC 6265, section 4.1.1), and here the two would contradict each other.
 
 ## What the session check answers
 
@@ -216,21 +216,18 @@ A response carries a user as `AuthContext.Public.Of(user)`: a flat map of the us
 
 ## Design decisions
 
+[ADR-0028](../decisions/0028-delivering-the-session-token.md) holds these decisions:
+
+- The token travels with a carrier of its own, not the session manager
+- `TransportHeader` delivers the token in a response header
+- The body is a transport of its own
+- The session check removes the cookie of a session that is gone
+- The cookie is written again when the session is extended
+- One body for every sign-in route
+
+The decisions below concern this page alone.
+
 The decisions written before the token carrier existed use the names of that time. `SessionConfig.Transport` and its values `TransportCookie`, `TransportHeader`, `TransportBody`, and `TransportBoth` are now `RouterConfig.Carrier.Delivery` and `DeliveryCookie`, `DeliveryHeader`, `DeliveryBody`, and `DeliveryBoth`. The session manager's `WriteToken`, `ExtractToken`, `ClearToken`, and `ExtendToken` are now `TokenCarrier.Write`, `Extract`, `Clear`, and `Extend`. The first two decisions below explain the move.
-
-### The token travels with a carrier of its own, not the session manager
-
-**Context:** `SessionManager` had four methods that take HTTP types: `WriteToken`, `ExtractToken`, `ClearToken`, and `ExtendToken`. `SessionConfig` held the delivery and the cookie's attributes next to the session lifetimes. A job or another transport that uses the session manager got an interface tied to HTTP, against the guideline that a method on a core interface takes a context ([`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md)). The router's origin check had to read the session settings to learn whether a cookie is in use.
-
-**Options considered:**
-
-- *Keep the methods on the session manager.* No change. The interface stays tied to HTTP, and package `auth` keeps importing `net/http` for them.
-- *A `TokenCarrier` interface, implemented in `auth`.* An application could replace it. What it does follows from its settings alone, and nothing calls for a second implementation.
-- *A `TokenCarrier` struct in the HTTP layer, built from a section of `RouterConfig`.* The settings sit with the router, which also reads them for the origin check. The type moves with the HTTP types when they get a package of their own ([`../plans/package_layout.md`](../plans/package_layout.md)).
-
-**Decision:** the struct, `httpapi.TokenCarrier`, built from `RouterConfig.Carrier`. It was put on `AuthContext.TokenCarrier` at first; when the HTTP types left `core`, the router took it over and hands it to every handler as `RequestContext.TokenCarrier`. The delivery and the cookie's settings moved from `SessionConfig` to `TokenCarrierConfig`. The methods take the session's expiry instead of a `*models.Session`, which was all they read of it. `SessionManager` has no method that takes an HTTP type.
-
-**Revisit if:** an application needs to carry the token in a way the four deliveries and the cookie's settings can't express, such as another header name. An interface would then be the place to extend.
 
 ### `TokenTransport` is `TokenDelivery`
 
@@ -242,33 +239,6 @@ The decisions written before the token carrier existed use the names of that tim
 - *`TokenDelivery`.* It names what the setting chooses: where the token is delivered, and where it comes back.
 
 **Decision:** `TokenDelivery`, with `DeliveryCookie`, `DeliveryHeader`, `DeliveryBody`, and `DeliveryBoth`, set in `RouterConfig.Carrier.Delivery`. The values are the same strings as before.
-
-### `TransportHeader` delivers the token in a response header
-
-**Context:** With the header transport, `WriteToken` put the token in `rctx.Values["token"]` and nothing read it. A client signed in and never received its token.
-
-**Options considered:**
-
-- *The routes add the token to their JSON body.* It is where API clients look first. The setting says "header", and the application that chose it would get something else.
-- *A response header.* It is what the setting names, and it mirrors the cookie: the server sets a credential in a header and the client stores it. A cross-origin browser script reads it only if CORS exposes it.
-- *The router merges the token into JSON bodies.* No route has to remember. The body is already serialized by then, the merge works only for JSON objects, and for a route that answered with a bare user it would put `token` among the user's columns.
-
-**Decision:** The header, named `Set-Auth-Token`. Whether a header is the right place for a given client is the application's decision, and it made it by choosing the transport. The transport now names both directions, where before it described only how the client sends the token.
-
-**Revisit if:** applications need another header name. It is a constant, `httpapi.SessionTokenHeader`.
-
-### The body is a transport of its own
-
-**Context:** Delivering the token in the JSON body is still what some clients want.
-
-**Options considered:**
-
-- *Always put it in the body as well.* Convenient. Under the cookie transport it would hand scripts the token an `HttpOnly` cookie keeps from them.
-- *A fourth transport, `TransportBody`.* The application asks for it. It needs the routes' cooperation, because the session manager does not write bodies.
-
-**Decision:** `TransportBody`. `WriteToken` returns whether the token belongs in the body, and `WriteSignIn` acts on it. A returned value is visible in the signature; the value parked in `rctx.Values` that this replaces was not, and nothing read it.
-
-**Revisit if:** an application wants the body together with the cookie or the header. `Transport` would then become a set of places and not one of four names.
 
 ### The sign-out route takes the cookie back, through the session manager
 
@@ -284,38 +254,6 @@ The decisions written before the token carrier existed use the names of that tim
 **Decision:** `ClearToken` on the session manager, called by the sign-out handler after `SignOut` returned without an error.
 
 **Revisit if:** a route ends sessions other than its caller's and wants to remove a cookie anyway. `ClearToken` acts on the token the request presented, and would need to be told otherwise.
-
-### The session check removes the cookie of a session that is gone
-
-**Context:** Sign-out removes the cookie because the response goes to the browser that signed out. A session that ends in another request (revoked elsewhere, expired, deleted with its user) has no response to that browser. Its `HttpOnly` cookie stayed until it expired or a sign-in replaced it, and went out with every request in between.
-
-**Options considered:**
-
-- *Leave it.* The token is dead and grants nothing. The browser keeps sending it, and a sign-out from that browser is refused and cannot remove it either.
-- *Remove the cookie where the session ends.* `Revoke` and `RevokeAllForUser` run in the request of whoever ended the session, a different client or no client at all, so there is nothing to write to.
-- *Remove it on any error of `Validate`.* A pending session and a failed lookup are errors too, and both clients still need their cookie.
-- *Remove it in `RequireSession` when the error says the session is gone.* The next request that carries the dead cookie cleans it up. It needs the errors to be told apart, which the typed refusals now allow, and it needs to know that the dead token is the one in the cookie.
-
-**Decision:** the last. `RequireSession` calls `ClearToken` for `session_invalid`, `session_revoked`, and `session_expired`. `ClearToken` removes the cookie only for the request that presented its token in it, which also made the sign-out route exact under `TransportBoth`: a sign-out with a bearer token no longer removes a cookie that belongs to another session.
-
-**Revisit if:** sessions are read from a store that can lag behind its writes, such as a read replica. A session created a moment ago could then be reported as not found, and the refusal would remove a cookie that is good. `session_invalid` would have to leave the cookie alone there; revoked and expired are read off a row and are not affected.
-
-### The cookie is written again when the session is extended
-
-**Context:** `Touch` extended a rolling session in the database and the cache. It takes a context and has no response, so the cookie kept the date of its sign-in. For a cookie client `UpdateAge` had no effect: the browser dropped the cookie `ExpiresIn` after the sign-in.
-
-**Options considered:**
-
-- *Document that rolling expiration does not apply to the cookie transport.* No code. The cookie is the default transport, so the setting would not work where most applications use it.
-- *A session cookie without a date*, which the browser keeps until it closes, with the server alone deciding the expiry. It removes the mismatch for good. It changes how long a sign-in survives for every application: closing the browser would sign the user out, and browsers that restore sessions keep such cookies indefinitely.
-- *Write the cookie on every request through `RequireSession`.* No coupling to `Touch`. Every response of every protected route would carry the token and would have to be kept out of caches.
-- *Have `Touch` write it.* One call for the middleware. `Touch` would need the request and the raw token, and persistence and response writing are separate elsewhere in the manager (`Create` and `WriteToken`, `Revoke`, and `ClearToken`).
-- *Call `WriteToken` again.* No new method. It also sets `Set-Auth-Token` under the header transports and reports a token for the body, which are answers to a sign-in.
-- *`Touch` reports the extension, and a new `ExtendToken` writes the cookie.* Two changes to the interface. Each method keeps one job, and the cookie is written only on the request that extended the session.
-
-**Decision:** the last. `Touch` returns the extended session or nil, and `RequireSession` passes it to `ExtendToken`.
-
-**Revisit if:** something other than `RequireSession` has to extend sessions. `Touch` and `ExtendToken` are always called together today, and a second caller would be the reason to fold them into one call.
 
 ### `Touch` decides from the session it is given
 
@@ -345,17 +283,6 @@ The decisions written before the token carrier existed use the names of that tim
 **Decision:** the last. Two codes were added for the cases the middleware names itself: `session_missing` and `session_invalid`.
 
 **Revisit if:** a route needs to tell an unauthenticated visitor from a failed lookup without the router, such as a middleware that lets anonymous requests through. It would then want a helper that returns the session or the reason, and `RequireSession` would be built on it.
-
-### One body for every sign-in route
-
-**Context:** The email/password sign-in answered with the bare user, and the magic link verify with `{"user": ..., "redirect_url": ...}`. A token in the body needs an object to sit in.
-
-**Options considered:**
-
-- *Wrap only under the body transport.* No change for existing clients. The shape of a response would depend on a server setting.
-- *Always `{"user": ...}`.* One shape for every plugin and transport. It changes the email/password responses.
-
-**Decision:** Always the wrapper, written by `WriteSignIn` so that a new sign-in plugin gets it without repeating it. Sign-up answers `{"user": ...}` too, so a client parses a user the same way wherever it gets one.
 
 ### The session manager applies the defaults
 

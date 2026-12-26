@@ -1,6 +1,6 @@
 # The command line
 
-This document explains how `behemoth generate` reaches an application's declarations and its database: which parts exist, what each does, and why they are built this way. The migration pipeline the command drives is described in [`migration_design_decision.md`](migration_design_decision.md). This document also covers `behemoth secret generate`, the one command that needs no application.
+This document explains how `behemoth generate` reaches an application's declarations and its database: which parts exist, what each does, and why they are built this way. The migration pipeline the command drives is described in [`overview.md`](overview.md). This document also covers `behemoth secret generate`, the one command that needs no application.
 
 The code lives in:
 
@@ -12,7 +12,7 @@ The code lives in:
 - `internal/secretcmd/`: `secret generate`, which `cli`, the launcher, and the standalone service run
 - `examples/cli/`: an application that uses both
 
-`[Status]` This is a prototype. It has two migration commands, `generate` and `migrate`, and `secret generate`. Its dialect constructors are for PostgreSQL and MySQL. What is left out is listed under *Deferred*.
+The command line is a prototype. It has two migration commands, `generate` and `migrate`, and `secret generate`. Its dialect constructors are for PostgreSQL and MySQL. What is left out is listed under *Deferred*.
 
 ## The problem
 
@@ -50,7 +50,7 @@ A hand-written main takes cli.Main to the same secretcmd.Run, and calls
 neither of the application's functions.
 ```
 
-**`migration.Backend`, `migration.Generate`, and `migration.Migrate`.** `Backend` holds what the pipeline needs from one database: `Introspector`, `Renderer`, `Driver`, `DB`, and `Close`. `Generate` and `Migrate` take it with the configuration and the declarations, and do the wiring. They are described in the design document under *Entry points*. `postgres.MigrationBackend(db, resolver)` and `mysql.MigrationBackend(db, resolver)` fill a `Backend` from one `*sql.DB`.
+**`migration.Backend`, `migration.Generate`, and `migration.Migrate`.** `Backend` holds what the pipeline needs from one database: `Introspector`, `Renderer`, `Driver`, `DB`, and `Close`. `Generate` and `Migrate` take it with the configuration and the declarations, and do the wiring. [`overview.md`](overview.md#entry-points) describes them. `postgres.MigrationBackend(db, resolver)` and `mysql.MigrationBackend(db, resolver)` fill a `Backend` from one `*sql.DB`.
 
 **The `cli` package.** The commands as a library. An application gives it two functions:
 
@@ -109,10 +109,6 @@ Its steps (`run` in `cmd/behemoth/main.go`):
 
 In `examples/cli`, `behemoth generate` takes about half a second with a warm build cache, the build and the link included.
 
-`[Convention, important]` The launcher has no logic of its own. The commands that run are those of the Behemoth version in the application's `go.mod`, the version that also boots the application. A newer launcher does not bring newer commands, and an older one does not hold them back. `secret generate` is the one exception, and runs from the launcher's own version. It reads nothing of the application, and prints the same forms, whichever version runs it: 64 hex characters, a `whsec_` secret with `-webhook`, or a `bhsvc_` key with `-service`. A launcher from before a flag existed refuses the flag. Keep it that way: a command whose output depends on the version belongs in `cli` alone.
-
-`[Convention]` The launcher links no database driver. It imports the standard library and `internal/secretcmd`, which imports only the standard library, so `go install` works without cgo whatever database the application uses. `TestLauncherNeedsOnlyTheStandardLibrary` checks the imports of both packages. `TestPackageLayout` can't: it skips imports from outside the module, and its row lets the launcher import `cli`, `engine` and every earlier row.
-
 **`secret generate`, in `internal/secretcmd`.** `secretcmd.Run(program, args, random, stdout, stderr)` runs `behemoth secret` and returns its exit code. `program` is the name in the usage and the messages, `behemothd` for the standalone service. Its one command, `generate`, reads 32 bytes from `random` with `io.ReadFull`, and prints them as 64 lowercase hex characters and a newline. With `-webhook` it prints the bytes as `whsec_` and standard base64, the form `webhook.ParseSecret` takes (ADR-0017). The package can't import `webhook`, so it has the prefix as a constant of its own, and `TestGenerateFeedsAWebhook` checks the output against `webhook`. With `-service` it prints `bhsvc_` and the same hex, a service key ([ADR-0020](../decisions/0020-authenticating-services-with-keys.md)). That prefix is a constant of its own too, and `TestGenerateFeedsAService` checks the output against `auth.ServiceKeys`. The exit codes match `cli`'s:
 
 - 0: it printed the secret, or the usage that `secret help`, `secret -h` or `secret generate -h` asks for
@@ -121,24 +117,23 @@ In `examples/cli`, `behemoth generate` takes about half a second with a warm bui
 
 An error on stderr holds no part of the secret, and a failed read prints nothing on stdout. `cli.Run`, the launcher, and the service pass `crypto/rand.Reader`. The tests pass their own readers, to check the encoding and the failures. The package is under `internal/`, so no application can import it.
 
+## An application without a migrations folder
+
+For an application with `MigrationConfig.NoFolder`, the commands change roles: `generate` refuses to run before the database is opened, and `migrate` plans and applies ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)). `report` then prints `RunResult.Script`, which no file holds, the columns of `RunResult.Left` and `RunResult.Undeclared`, and doesn't look for a draft. `migrate` takes `-answer` for such an application, as `RunOptions.Answers`, and asks nothing in a terminal: `PromptPresenter` saves its answers to a draft. With a folder it refuses `-answer`, since `generate` raises the questions there.
+
+## Invariants
+
+These invariants hold:
+
+- The launcher has no logic of its own. The commands that run are those of the Behemoth version in the application's `go.mod`, the version that also boots the application. A newer launcher does not bring newer commands, and an older one does not hold them back. A command whose output depends on the version belongs in `cli` alone.
+- `secret generate` is the one exception, and runs from the launcher's own version. It reads nothing of the application, and prints the same forms, whichever version runs it: 64 hex characters, a `whsec_` secret with `-webhook`, or a `bhsvc_` key with `-service`. A launcher from before a flag existed refuses the flag.
+- The launcher links no database driver. It imports the standard library and `internal/secretcmd`, which imports only the standard library, so `go install` works without cgo whatever database the application uses. `TestLauncherNeedsOnlyTheStandardLibrary` checks the imports of both packages. `TestPackageLayout` can't: it skips imports from outside the module, and its row lets the launcher import `cli`, `engine` and every earlier row.
+
 ## Design decisions
 
-## Who compiles the application's code
+[ADR-0024](../decisions/0024-migrating-the-schema.md) holds the decision *The commands are a library, with a launcher on top*. The decisions below concern this page alone.
 
-**Context:** the declarations exist only as Go code in the application's build, so some program that contains that code has to run.
-
-**Options considered:**
-
-- *A config file that lists plugins by name.* No Go code runs. It cannot express a plugin the application wrote, its own tables or an option that changes what a plugin declares, and it is a second description of the application that can disagree with what `Boot` runs.
-- *A manifest.* The application writes its declared schema as JSON, and a prebuilt binary reads it together with a dialect name and a DSN. The application's code still has to run to produce the file, the file can go stale, the binary has to link every driver (which undoes one module per database, `go-sqlite3` and cgo included), and connection setup shrinks to what DSN flags can say.
-- *The commands as a library.* The application writes a `main` of a few lines that calls `cli.Main`. Nothing is generated, and it works where there is no Go toolchain, because the application ships the binary.
-- *A launcher.* An installed binary writes that `main` and builds it, the way mage and ent's `entc` do. It needs the Go toolchain where it runs.
-
-**Decision:** the library, with the launcher on top of it. The launcher is the library's `main`, generated. That gives `behemoth generate` during development, and leaves the hand-written `main` for places without a toolchain.
-
-**Revisit if:** applications need to run the commands against a schema that is not their own build's, for example to compare two releases. That is what a manifest is good for.
-
-## The generated main is compiled through an overlay
+### The generated main is compiled through an overlay
 
 **Context:** the main has to be compiled as part of the application's module. Only there do the module's requirements and `replace` directives apply, and only code inside the module may import one of its `internal` packages.
 
@@ -152,7 +147,7 @@ An error on stderr holds no part of the secret, and a failed read prints nothing
 
 **Revisit if:** applications that vendor their dependencies want the launcher. In vendor mode the `cli` package is missing from `vendor/`, because nothing in the application imports it, so the build fails. The hand-written `main` works there.
 
-## Build, then run the binary
+### Build, then run the binary
 
 **Context:** the command's exit code and output should be its own.
 
@@ -165,7 +160,7 @@ An error on stderr holds no part of the secret, and a failed read prints nothing
 
 **Revisit if:** the link time becomes a nuisance. The binary can then be kept under `os.UserCacheDir()`, keyed by the setup package, where the go command skips an up-to-date link.
 
-## The setup package is found by a file name
+### The setup package is found by a file name
 
 **Context:** `behemoth generate` should need no argument, so the launcher has to find the package with `Prepare` and `MigrationBackend`.
 
@@ -180,7 +175,7 @@ An error on stderr holds no part of the secret, and a failed read prints nothing
 
 **Revisit if:** modules with several applications turn out to be common.
 
-## The command runs in the caller's directory
+### The command runs in the caller's directory
 
 **Context:** `MigrationConfig.FolderPath` is usually relative (`"migrations"`), and the launcher can be started anywhere in the module.
 
@@ -188,21 +183,7 @@ An error on stderr holds no part of the secret, and a failed read prints nothing
 
 **Decision:** the caller's directory. A relative path then means the same as when the application's own binary runs there, and a module that holds several applications works. The cost: started from another directory, the command creates a second `migrations` folder there and numbers from `0001` again. The API doc says to run it where the application runs.
 
-## `generate` on both paths, `migrate` on one
-
-**Context:** the two paths differ in who applies a migration, not in how one is asked for.
-
-**Options considered:**
-
-- *One command that follows `cfg.Path`.* On the managed path the same command would sometimes write a file and sometimes change the schema.
-- *One command per path.* The name says whether the database changes, but `generate` would be unavailable to an application on the managed path, which also generates.
-- *`generate` for both paths and `migrate` for the managed one.* The commands describe the two steps of the flow. `generate` never changes the database, and `migrate` is the only command that does.
-
-**Decision:** the third. It needed the managed path's single entry point split in `core` (see the design document, *Generating and applying are separate entry points on the managed path*). `migrate` refuses `PathGenerateOnly` before the database is opened: such an application applies the files with its own tool.
-
-For an application with `MigrationConfig.NoFolder`, the roles change: `generate` refuses to run before the database is opened, and `migrate` plans and applies ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)). `report` then prints `RunResult.Script`, which no file holds, the columns of `RunResult.Left` and `RunResult.Undeclared`, and doesn't look for a draft. `migrate` takes `-answer` for such an application, as `RunOptions.Answers`, and asks nothing in a terminal: `PromptPresenter` saves its answers to a draft. With a folder it refuses `-answer`, since `generate` raises the questions there.
-
-## `Backend` is a struct, and its constructor sets `Close`
+### `Backend` is a struct, and its constructor sets `Close`
 
 **Context:** a command opens a connection through the application's `BackendFunc` and has to release it.
 
@@ -214,7 +195,7 @@ For an application with `MigrationConfig.NoFolder`, the roles change: `generate`
 
 **Decision:** a struct with a `Close` field. `postgres.MigrationBackend` sets it to `db.Close`, as wrappers such as `sqlx.NewDb` close the handle they were given. `core` never calls it. The `cli` package does, and a caller that shares the `*sql.DB` leaves it alone.
 
-## The migration commands are in an internal package
+### The migration commands are in an internal package
 
 **Context:** the standalone service needs `migrate` and `generate` too. It prepares its application from a configuration file, which a `-config` flag names, and its program is `behemothd`. `cli.Run` has neither the flag nor the name.
 
@@ -226,7 +207,7 @@ For an application with `MigrationConfig.NoFolder`, the roles change: `generate`
 
 **Decision:** the internal package, as for `secret generate`. `internal/secretcmd` can't hold the migration commands: the launcher links it, and it may import only the standard library.
 
-## The launcher runs `secret generate` itself
+### The launcher runs `secret generate` itself
 
 **Context:** `behemoth secret generate` prints a new master secret, a webhook secret, or a service key. It needs nothing of the application, and is useful where there is none: before a project has its setup, or on the machine an operator creates a Kubernetes Secret from.
 
@@ -259,7 +240,7 @@ What the command prints of the draft:
 - A run that went through: the answers it read, by question (`report`). A "Leave as-is" keeps a difference out of the migration, and the run can then report `No schema changes detected.` while a column differs, so each answer is named.
 - Both read `FilePresenter.Questions`, an exported view of the draft's entries (`migration.Question`).
 
-A run that writes a migration removes from the draft the answers it used, those whose option produced operations, and core's message ends with a sentence that says so. See *Draft lifecycle* in the design document.
+A run that writes a migration removes from the draft the answers it used, those whose option produced operations, and core's message ends with a sentence that says so. See [`resolution.md`](resolution.md#the-life-of-a-draft).
 
 ## Tests
 
@@ -280,7 +261,7 @@ A run that writes a migration removes from the draft the answers it used, those 
 
 These parts are deferred:
 
-- `--previous <id>` and `behemoth schema snapshot`, which the design document names for `PathGenerateOnly`.
+- `--previous <id>` and `behemoth schema snapshot`, which [`generation.md`](generation.md) and [`introspection.md`](introspection.md) name for `PathGenerateOnly`.
 - Script formats for golang-migrate and goose, so that an application that applies its migrations with one of them takes the files as they are. Planned in [`../plans/migration_tool_formats.md`](../plans/migration_tool_formats.md).
 - Constructors for SQLite and SQL Server: each is the five lines of `postgres.MigrationBackend` or `mysql.MigrationBackend`. Until then an application on one of them fills `migration.Backend` itself.
 - The audit event of an applied migration: `migrate` sets no audit recorder, so none is written. The audit table may be created by the very migration being applied.

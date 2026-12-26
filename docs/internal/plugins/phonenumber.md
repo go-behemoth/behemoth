@@ -121,37 +121,20 @@ The plugin's own tests run on SQLite.
 
 These limits apply:
 
-- `[Not built]` Sign-up with a number and no email. `users.email` is required and unique in core.
-- `[Not built]` National number formats. `Parse` accepts E.164 only; converting needs the caller's country and a numbering-plan library, which by the guidelines is a module of its own.
-- `[Not built]` A notice by text message when a number changes or a password is reset. A number change sends nothing to the old number.
-- `[Limit]` A request for a number that has an account does more work than one for a number that has none (a code write). `docs/ongoing.md` has the entry it shares with the link plugins.
+- Nobody can sign up with a number and no email. `users.email` is required and unique in core.
+- National number formats are not read. `Parse` accepts E.164 only; converting needs the caller's country and a numbering-plan library, which by the guidelines is a module of its own.
+- No text message tells a user that a number changed or a password was reset. A number change sends nothing to the old number.
+- A request for a number that has an account does more work than one for a number that has none (a code write). `docs/ongoing.md` has the entry it shares with the link plugins.
 - The per-address limits are hook rules (`core.KeyByClientIP`), so they hold for the flows called from any transport whose caller has an address. The two send rules share `auth.phoneNumber.beforeSend`: `send` publishes the purpose in `Values`, and `phonenumber.reset_request.address` counts the sends of a password reset while `phonenumber.send.address` counts the others, as the two routes did. A sign-in, by code or by password, is counted by core's `core.signin.address` under the method `phonenumber`.
 
 ## Design decisions
 
-### No verified flag: the column holds confirmed numbers only
+[ADR-0032](../decisions/0032-identifying-users.md) holds these decisions:
 
-**Context:** A number can be stored when the user types it and flagged once confirmed, or stored only once confirmed.
+- `phone_number` holds confirmed numbers only
+- A direct write of a phone number is refused
 
-**Options considered:**
-
-- *`phone_number` plus `phone_number_verified`.* A profile can show a pending number. Every reader has to check the flag, the unique column can be squatted with a number that was never confirmed, and sign-in has to refuse unverified numbers.
-- *Write the number at the confirmation.* One column. The pending number lives in the code's metadata for five minutes and is gone if it is not confirmed.
-
-**Decision:** The second. The email change flow made the same choice for a new address.
-
-**Revisit if:** sign-up by phone is built and has to hold a number before any code is confirmed.
-
-### Direct writes of a number are refused
-
-**Context:** With the choice above, a `Store.UpdateUser` that sets `phone_number` would put an unconfirmed number into a column every reader trusts.
-
-**Options considered:**
-
-- *Document that the flow has to be used.* Nothing to build. An application's profile update route breaks the rule without anyone noticing, which is the open issue with `email`.
-- *Refuse in the data handlers unless the write comes from the plugin.* The rule holds for every writer. The application needs a way to vouch for a number, and the handlers need to recognize the plugin's own writes.
-
-**Decision:** The second, with the note in `Values` as the recognition and `SetPhoneNumber` as the way in for the application. Removing a number is allowed directly: it grants nothing.
+The decisions below concern this page alone.
 
 ### Send and verify decide by the session
 

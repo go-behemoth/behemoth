@@ -62,7 +62,7 @@ A six-digit code can't be found by its own hash: two users can hold the same cod
 
 `Store.DeleteUser` deletes the rows whose subject is the user's id, in the transaction that deletes the user. `Store.PurgeExpiredVerificationCodes` does one pass over expired rows. `Store.Purge` runs it with the other purges; Behemoth schedules neither.
 
-`Store.CountKeyVersionRows` counts the codes made under a version of the master secret that can still be used, and `Store.DeleteVerificationCodesWithKeyVersion` deletes them, for retiring the version ([Sessions, tokens, and codes under a version](../models/models.md#sessions-tokens-and-codes-under-a-version)).
+`Store.CountKeyVersionRows` counts the codes made under a version of the master secret that can still be used, and `Store.DeleteVerificationCodesWithKeyVersion` deletes them, for retiring the version ([Sessions, tokens, and codes under a version](../models/sealed_columns.md#sessions-tokens-and-codes-under-a-version)).
 
 ## What is left out
 
@@ -78,19 +78,9 @@ The design leaves out these parts:
 
 ## Design decisions
 
-### A table of its own, not the user row or the tokens table
+[ADR-0033](../decisions/0033-sending-links-and-codes.md) holds the decision *One-time codes have a table of their own*.
 
-**Context:** A one-time code needs a place to live between being sent and being typed.
-
-**Options considered:**
-
-- *Columns on `users`.* No new table. A code often exists for something that is not on the user yet (a number being added), a user can have several at once, and each needs its own attempts and expiry.
-- *Rows of `tokens`.* The table has a kind, a subject, a hash, metadata, and an expiry already. A token is found by `lookup_hash`, which is unique per kind and required; a code has no such value. It would also need an attempts column that means nothing for a token, and "one per subject" contradicts how tokens are used.
-- *A table of its own.* One more core table. Each column has one meaning.
-
-**Decision:** The third.
-
-**Revisit if:** a third kind of short-lived secret appears and the three tables turn out to share most of their columns.
+The decisions below concern this page alone.
 
 ### In core, not in the phone number plugin
 

@@ -1,6 +1,6 @@
 # MySQL: the plain, GORM, and Bun adapters
 
-This document covers three places where an adapter on MySQL differs from the same adapter on another database: reading values back, deciding whether a guarded update applied, and how `UpdateOne` and `DeleteOne` pick their one row. The migration driver is described in [`../../migrations/migration_design_decision.md`](../../migrations/migration_design_decision.md).
+This document covers three places where an adapter on MySQL differs from the same adapter on another database: reading values back, deciding whether a guarded update applied, and how `UpdateOne` and `DeleteOne` pick their one row. The migration driver is described in [`../../migrations/mysql_driver.md`](../../migrations/mysql_driver.md).
 
 Three adapters can sit on MySQL, and all three apply the same rules:
 
@@ -82,6 +82,6 @@ These tests cover the behavior:
 - `TestGuardedUpdateInATransactionOnMySQL` (same file) checks the re-count on the three adapters directly: 12 transactions read a row and then run a guarded `UpdateOne` that one can win. Without the locking re-count all 12 report success.
 - `TestConvertMySQLValue` (`storage/adapters/mysql_scan_test.go`) covers the value conversion without a database.
 
-`[Known limitation]` The GORM adapter builds `FOR SHARE` and `LIMIT` through GORM's clauses, and GORM keeps each dialect's clause rules on the `*gorm.Config` passed to `gorm.Open`. A `Config` value shared between two `gorm.Open` calls for different databases mixes those rules: opened for SQLite and then MySQL, SQLite's rule drops every `FOR` clause, the MySQL re-count runs as a plain read, and a lost guarded update is reported as applied again. The store contract test had this fault in its own setup, which showed only when the SQLite backend ran before the MySQL one. Each `gorm.Open` needs its own `Config`. The adapter cannot detect a shared one.
+The GORM adapter builds `FOR SHARE` and `LIMIT` through GORM's clauses, and GORM keeps each dialect's clause rules on the `*gorm.Config` passed to `gorm.Open`. A `Config` value shared between two `gorm.Open` calls for different databases mixes those rules: opened for SQLite and then MySQL, SQLite's rule drops every `FOR` clause, the MySQL re-count runs as a plain read, and a lost guarded update is reported as applied again. The store contract test had this fault in its own setup, which showed only when the SQLite backend ran before the MySQL one. Each `gorm.Open` needs its own `Config`. The adapter cannot detect a shared one.
 
-`[Known limitation]` GORM and Bun on SQL Server still pick the row with the subquery. Both are in the contract test and pass it. See `docs/ongoing.md`, and [`bun.md`](bun.md) for what the Bun adapter does on SQL Server.
+GORM and Bun on SQL Server still pick the row with the subquery. Both are in the contract test and pass it. See `docs/ongoing.md`, and [`bun.md`](bun.md) for what the Bun adapter does on SQL Server.

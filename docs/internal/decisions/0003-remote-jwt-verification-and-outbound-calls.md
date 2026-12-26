@@ -22,7 +22,7 @@ In priority order:
 2. `crypto` makes no outbound call. It computes, and it is tested without a server.
 3. The key set contract names no protocol. Keys may come over HTTPS, from a file the platform mounts, or from a KMS SDK.
 4. Every outbound call gets the same safe defaults without its caller having to remember them.
-5. No abstraction over protocols for requests in general. `transport_neutral_flows.md` rejects one for inbound requests ("Thin wrappers per transport, without a shared transport interface"), for the same reasons.
+5. No abstraction over protocols for requests in general. [ADR-0027](0027-serving-http-requests.md) rejects one for inbound requests ("Thin wrappers per transport, without a shared transport interface"), for the same reasons.
 
 ## Options considered
 

@@ -134,26 +134,7 @@ Not models to copy. Each has an entry in `docs/ongoing.md` under the quoted titl
 
 ## Design decisions
 
-### Thin wrappers per transport, without a shared transport interface
+[ADR-0027](../decisions/0027-serving-http-requests.md) holds these decisions:
 
-**Context:** Flows should be reachable over more than HTTP, without every transport repeating a flow's rules.
-
-**Options considered:**
-
-- *One handler type for every transport.* `RequestContext` would be widened until a gRPC call and a WebSocket message fit it, and a plugin would write each handler once. Unary calls, streams, cookies, and metadata differ too much: the shared type would carry fields that mean nothing on most transports, and code that reads them would depend on the transport after all.
-- *A wrapper per transport over complete flows.* Each transport keeps its own types, and a wrapper is a few lines. It works only when the flow holds everything that matters, which is what the guidelines above ask for.
-
-**Decision:** wrappers per transport. The effort goes into making a flow complete, not into an abstraction over transports.
-
-**Revisit if:** two transports turn out to share most of their wrapper code for most flows. Generating the wrappers from a description of each operation would then be worth a look.
-
-### Equal guarantees are the goal, and the import rule is a check
-
-**Context:** "HTTP-agnostic" needs a meaning that a reviewer can apply to a small change.
-
-**Options considered:**
-
-- *No `net/http` import below the wrappers.* A tool can check it. It says nothing about a rate limit that is declared on a path, or an answer that the handler softens: both pass the check and both are missing on a second transport.
-- *The same guarantees however a flow is reached.* It covers those cases. A tool can't check it, so it needs tests that call the flow without HTTP.
-
-**Decision:** the second is the goal. The import rule is a check: `TestNoServerSideHTTPBelowHTTPAPI` applies it to the packages below `httpapi`, since part 2 of [`../plans/package_layout.md`](../plans/package_layout.md) gave the HTTP types a package of their own. A plugin's handlers still share the plugin's package, so the check does not reach a plugin's flows.
+- Thin wrappers per transport, without a shared transport interface
+- Equal guarantees are the goal, and the import rule is a check

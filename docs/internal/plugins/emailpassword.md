@@ -44,8 +44,6 @@ Every hash goes through `AuthContext.Crypto.Passwords` with the operation's cont
 
 Where sign-in refuses before it has checked a password, for an unknown email or a user without a credential account, it hashes the attempted password and throws the hash away (`decoyHash`). Sign-up does the same for a taken email. The hash makes the answer take as long as a wrong password's.
 
-`[Invariant]` The decoy hash's error is returned, as `Verify`'s is. Under load, a busy hasher then answers `503` for every email. If the error were dropped, an unknown email would get `401` while a known one got `503`, and the answer would tell a caller which addresses have an account. `TestEmailPasswordAnswersBusyTheSameForEveryEmail` checks it. A hasher error fires no failed point: the caller is not at fault, and a lockout must not count it.
-
 After a match, `Plugin.rehash` asks the hasher whether the stored hash should be replaced (`NeedsRehash`): a hash made under a key version other than the current one, or with weaker params. If so, it hashes the password again and writes the new hash with `Store.ReplacePasswordHash`. The hashes of users who sign in then move to the current version on their own, so a version can retire without their passwords. [ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md) has the reasons.
 
 - The write needs the account to still hold the hash that matched. A password set in between, by a reset, stays. The lost race isn't a failure and isn't logged.
@@ -120,7 +118,7 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 
 - Step 1 does not use `Options.ValidateEmail`. That option is the policy for new accounts. An account created under an older policy can still reset its password.
 - The user needs no credential account. A user created by a magic link gets a link too.
-- The result says whether a link went out. `RequestPasswordReset` turns a `resetNotSentError` into a `ResetRequestResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleResetRequest` ignores the result and answers `200`. [`magiclink.md`](magiclink.md) has the reasoning, under *A link that was not sent is a result*. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
+- The result says whether a link went out. `RequestPasswordReset` turns a `resetNotSentError` into a `ResetRequestResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleResetRequest` ignores the result and answers `200`. [ADR-0033](../decisions/0033-sending-links-and-codes.md) has the reasoning, under *A link that was not sent is a result*. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
 
 ### Using a link
 
@@ -175,58 +173,20 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 
 The phone number plugin is the one caller; see [`phonenumber.md`](phonenumber.md).
 
+## Invariants
+
+These invariants hold:
+
+- The decoy hash's error is returned, as `Verify`'s is. Under load, a busy hasher then answers `503` for every email. If the error were dropped, an unknown email would get `401` while a known one got `503`, and the answer would tell a caller which addresses have an account. `TestEmailPasswordAnswersBusyTheSameForEveryEmail` checks it. A hasher error fires no failed point: the caller is not at fault, and a lockout must not count it.
+
 ## Limits to know
 
 These limits apply:
 
-- `[Not built]` Password change for a signed-in user. It needs a way to re-check the current password; see *Nothing refreshes a session in place* in `docs/ongoing.md`.
-- `[Limit]` A reset consumes its token just before it writes the password, outside the write's transaction. If that write fails, the link is spent and the user asks for another. `docs/ongoing.md` has what consuming inside the transaction would need.
+- Password change for a signed-in user. It needs a way to re-check the current password; see *Nothing refreshes a session in place* in `docs/ongoing.md`.
+- A reset consumes its token just before it writes the password, outside the write's transaction. If that write fails, the link is spent and the user asks for another. `docs/ongoing.md` has what consuming inside the transaction would need.
 - Sign-up and sign-in return every error to the router unchanged (`handleSignUp`, `handleSignIn`), which maps it with `RouterConfig.ErrorMapper`. This is how a data hook's veto on `data.user.beforeCreate` reaches the client with its own status and message; `signUpBody` also fires `auth.signUp.failed` with `rejected_by_hook` for it (`errs.IsRejection`). See *Sign-in's refusals are typed* below.
 - `Options.ValidateEmail` and `ValidatePassword` errors are replaced by `invalid email` and `invalid password` in the response, so a custom message does not reach the client. The function's error is the typed error's cause, for logs.
-
-### The email and password rules belong to the plugin
-
-**Context:** Sign-up read `AuthContext.Validator` and `AuthContext.PasswordOptions`. `Boot` set neither and `BootConfig` had no field for them, so a booted application panicked on the first sign-up. Only this plugin read them.
-
-**Options considered:**
-
-- *Wire both through `BootConfig`, with a default validator in core.* Every plugin can read one shared policy. An application without passwords (OAuth or magic links only) still carries a password policy, and core gains a `Validator` interface with one consumer.
-- *Make them options of the plugin: `emailpassword.New(Options)`.* The dependency is visible where it is used, the zero value has defaults, and `AuthContext` loses two fields. A second plugin that sets passwords can't read the policy from the `AuthContext`.
-
-**Decision:** The second option. `core.Validator`, `core.PasswordOptions`, and the two `AuthContext` fields are removed. The hasher was never a policy choice of the plugin: it comes from `AuthContext.Crypto.Passwords`, which `Boot` builds from `BootConfig.Crypto`. The default email check is `utils.IsValidEmail`, a plain function other plugins can call. Plugins that set passwords are expected to depend on this one and go through it.
-
-**Revisit if:** plugins that don't depend on `emailpassword` need to set passwords. A shared policy on `AuthContext` would then be justified.
-
-### Sign-in takes a struct with an `Extra` map
-
-**Context:** Sign-up took a `behemoth.M`, so a field a plugin adds to the request (an invite code) reached `auth.signUp.before`. Sign-in decoded the body into a two-field struct, so a captcha token or a device id was gone before the before chain ran. A handler could not read it from `hctx.Request` either, since the body had been consumed, and a caller of `Plugin.SignIn` had no way to pass it.
-
-**Options considered:**
-
-- *Take a `behemoth.M`, like sign-up.* One convention and the least code. `SignIn(ctx, behemoth.M{"emial": ...})` compiles, the two required values are checked at run time only, and the exported signature changes.
-- *Add `Extra behemoth.M` and keep the JSON round trip.* Small. Handlers get `payload["extra"]["captchaToken"]` on sign-in and `payload["inviteCode"]` on sign-up, so one captcha handler for both points needs two lookups.
-- *Add `Extra` and implement `behemoth.Serializable`.* The required input stays typed, the payload is flat, and `Plugin.SignIn` keeps its signature. It costs two methods and a rule for a key that collides with a field.
-
-**Decision:** The third. A fixed shape checked by the compiler is preferred over a map, and sign-in's shape is fixed: two required values and an open tail. Sign-up kept its map at first; see the next decision. Other plugins with a flow of fixed input are expected to follow the same shape: a struct for what the flow reads, an `Extra` map for what only handlers read, and `ToMap`/`FromMap` that keep the payload flat.
-
-**Revisit if:** several plugins repeat the same two methods. A helper in `core` that flattens a struct with an `Extra` field would then be worth having.
-
-### Sign-up takes a struct with an `Extra` map
-
-**Context:** `SignUp(ctx, behemoth.M{"emial": ...})` compiled, and failed at run time. An `email` that was not a string was refused only after the before chain had run and the attempt was counted. The flow reads the email, the password, and three profile fields, so its input has a fixed shape too.
-
-**Options considered:**
-
-- *Keep the `behemoth.M`.* No caller changes. Sign-up and sign-in keep two conventions, and the compiler can't find a misspelled key.
-- *A `SignUpRequest` with those five fields and `Extra`.* It has the shape of sign-in's credentials. Every call from code changes.
-
-**Decision:** The second. The change costs callers less before v1 than after it. The payload stays flat, and these rules keep existing clients and handlers working:
-
-- A profile field that is not a string is ignored, because the route always signed such a client up.
-- `ToMap` leaves out an empty profile field, so a handler can still test for the key.
-- `signUpBody` refuses a missing email after the before chain, so a handler can fill it in.
-
-**Revisit if:** a plugin signs up users who have no email.
 
 ### Sign-in's refusals are typed
 
@@ -277,33 +237,6 @@ Three changes a client can observe: the three rejections carry a `code`, a taken
 
 Two sign-ups racing for one email both pass the lookup, and the database refuses the loser's insert. Its duplicate key error names the `email` column ([`../database/adapters/unique_keys.md`](../database/adapters/unique_keys.md)), and `signUpBody` answers it as the lookup would have: `auth.signUp.failed` with `user_exists`, and `email_taken`. Another unique column a plugin added to `users` comes back from the store as that column's conflict, such as `username_taken`, and goes through `FailIfRejected`. `TestSignUpThatLosesTheRaceForAnEmail` (`tests/plugins/signup_race_test.go`) covers the email.
 
-### Password reset is part of this plugin and off by default
-
-**Context:** The docs expected reset to be a plugin of its own that depends on this one. A reset sets a password, and the password rules (`validatePassword`) and the traced hash (`hashPassword`) are private to this package.
-
-**Options considered:**
-
-- *A `passwordreset` plugin that depends on `emailpassword`.* An application without reset carries none of it. This plugin would have to export a `SetPassword` for it, and an application wires two plugins for what users see as one feature.
-- *Part of this plugin, always on.* Nothing to wire. Every application with passwords would then need a mail sender and the `tokens` table, and `emailpassword.New(Options{})` would stop working without them.
-- *Part of this plugin, on when `Options.Reset.LinkURL` is set.* The rules stay private, and an application that does not set the URL sees no change.
-
-**Decision:** The third. The link URL is required for reset anyway, so it doubles as the switch and no separate `Enabled` field can disagree with it.
-
-**Revisit if:** reset by link should become a plugin of its own. `SetPassword` now exists (the phone number plugin needed it), so such a plugin has what it would call.
-
-### A reset ends the user's sessions and does not start one
-
-**Context:** After the password is set, the flow could hand back a session, as a magic link does.
-
-**Options considered:**
-
-- *Sign the user in.* One step fewer for the user. The reset link becomes a sign-in credential with a one hour life, and the flow would have to fire the `auth.signIn.*` points to keep a second factor in the path.
-- *Set the password, end every session, create none.* The user signs in with the new password through the normal flow, second factor included.
-
-**Decision:** The second. Ending the sessions is the point of a reset after a compromise, and `RevokeAllForUser` takes no exception here because the caller has no session.
-
-**Revisit if:** applications ask for the shorter path. It would be an option that runs the sign-in flow after the reset.
-
 ### A reset gives a password to a user who has none
 
 **Context:** A user created by a magic link or a provider has no credential account. A reset request for their email has to do something.
@@ -316,18 +249,6 @@ Two sign-ups racing for one email both pass the lookup, and the database refuses
 **Decision:** The second. The account is created in the transaction that would otherwise update it.
 
 **Revisit if:** an application wants accounts that can never have a password. A handler on `auth.passwordReset.beforeRequest` can refuse them today.
-
-### Following a link marks the email verified, with an opt-out
-
-**Context:** A reset link and a magic link are both sent to the account's address, so using one shows the user controls it. Both flows set `email_verified` for that reason. An application may want the flag to mean only that the user passed the application's own verification flow, for example when it records consent there.
-
-**Options considered:**
-
-- *Always mark.* No option. The application can't keep the flag for its own flow.
-- *Never mark.* With `RequireVerified`, a user who reset their password by email would still be told to verify that same address.
-- *Mark by default, with `LeaveEmailUnverified` on both plugins.* The zero value keeps the earlier behaviour.
-
-**Decision:** The third, as `ResetOptions.LeaveEmailUnverified` and `magiclink.Options.LeaveEmailUnverified`. The field is phrased as the opt-out so that the zero value is the default.
 
 ### The reset link is sent in the background by default
 
@@ -353,3 +274,17 @@ Two sign-ups racing for one email both pass the lookup, and the database refuses
 **Decision:** The third. The message has no link and no token. There is no option to turn it off: an application that does not want it returns nil for the kind in its sender.
 
 **Revisit if:** the notice should carry a way to act, such as a link that locks the account.
+
+## Design decisions
+
+[ADR-0032](../decisions/0032-identifying-users.md) holds these decisions:
+
+- The email and password rules belong to the plugin
+- Sign-in takes a struct with an `Extra` map
+- Sign-up takes a struct with an `Extra` map
+
+[ADR-0033](../decisions/0033-sending-links-and-codes.md) holds these decisions:
+
+- Password reset is part of the email and password plugin, and off by default
+- A reset ends the user's sessions and does not start one
+- Following a link marks the email verified, with an opt-out
