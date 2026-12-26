@@ -49,10 +49,10 @@ Steps 1 and 2 come before the lookup, so a validation error does not depend on w
 
 The request flow follows these rules:
 
-- **The token's subject is the user's id.** The email the link was sent to is in the token's metadata. See the design decision below.
-- **`Metadata` is not stored.** It goes from the request to the mail sender and nowhere else. Only the email and the redirect URL are kept with the token.
-- **By default, step 7 only fails when the message could not be queued.** A send that fails later is logged by the mailer; the link is not revoked and no failed point fires. See [`../mail/mailer.md`](../mail/mailer.md).
-- **The raw token exists in three places:** the `MailMessage` handed to the mailer, its `URL`, and the token manager's return value. `LinkResult`, which the after handlers and the audit event see, has the token's id and not the token.
+- The token's subject is the user's id. The email the link was sent to is in the token's metadata. See the design decision below.
+- `Metadata` is not stored. It goes from the request to the mail sender and nowhere else. Only the email and the redirect URL are kept with the token.
+- By default, step 7 only fails when the message could not be queued. A send that fails later is logged by the mailer; the link is not revoked and no failed point fires. See [`../mail/mailer.md`](../mail/mailer.md).
+- The raw token exists in three places: the `MailMessage` handed to the mailer, its `URL`, and the token manager's return value. `LinkResult`, which the after handlers and the audit event see, has the token's id and not the token.
 
 ### What a client may not learn
 
@@ -92,9 +92,9 @@ Steps 1 to 3 all answer with `errInvalidLink`, one typed unauthorized error with
 
 Verification follows these rules:
 
-- **The token is consumed in step 1 and stays consumed.** A refusal in step 5 or a session limit in step 6 does not give the link back. Consuming last would let a link be tried again and again against a second factor.
-- **`Consume` is the at-most-once step.** Two verifies of one link race inside the token manager's transaction, and one loses with `token_already_consumed`.
-- **The payload on `auth.signIn.before` is veto-only.** `verifyInput.FromMap` reads nothing back. A handler can refuse the sign-in; it can't swap the token or the email.
+- The token is consumed in step 1 and stays consumed. A refusal in step 5 or a session limit in step 6 does not give the link back. Consuming last would let a link be tried again and again against a second factor.
+- `Consume` is the at-most-once step. Two verifies of one link race inside the token manager's transaction, and one loses with `token_already_consumed`.
+- The payload on `auth.signIn.before` is veto-only. `verifyInput.FromMap` reads nothing back. A handler can refuse the sign-in; it can't swap the token or the email.
 
 ## Design decisions
 

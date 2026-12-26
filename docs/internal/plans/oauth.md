@@ -30,11 +30,11 @@ The earlier provider code is removed: the `providers` package, `behemoth.Provide
 
 Core already has the pieces a sign-in plugin needs:
 
-- **Accounts.** `accounts` is unique on `(provider_id, account_id)`. The store seals `access_token`, `refresh_token`, and `id_token` (`store/seal.go`).
-- **Single-use tokens.** `TokenManager.Consume` checks and invalidates a token in one step.
-- **Redirect checks.** `core.TrustedRedirect` accepts a path on the application's site, or a URL whose origin is in `RouterConfig.TrustedOrigins`.
-- **One sign-in answer.** `httpapi.WriteSignIn` answers every sign-in route, and delivers the session token by whichever delivery is configured.
-- **Sign-in points.** Core declares `auth.signIn.*` and `auth.signUp.*`, and `SignInResult.Method` names the plugin that signed the user in.
+- Accounts: `accounts` is unique on `(provider_id, account_id)`. The store seals `access_token`, `refresh_token`, and `id_token` (`store/seal.go`).
+- Single-use tokens: `TokenManager.Consume` checks and invalidates a token in one step.
+- Redirect checks: `core.TrustedRedirect` accepts a path on the application's site, or a URL whose origin is in `RouterConfig.TrustedOrigins`.
+- One sign-in answer: `httpapi.WriteSignIn` answers every sign-in route, and delivers the session token by whichever delivery is configured.
+- Sign-in points: Core declares `auth.signIn.*` and `auth.signUp.*`, and `SignInResult.Method` names the plugin that signed the user in.
 
 `core.TokenKindOAuthState` exists as a constant only. No plugin declares the kind yet.
 
@@ -110,8 +110,8 @@ Each flow has one route, and both routes are JSON calls. The route of `Complete`
 
 The binding value ties the two calls to one client. How the client keeps it depends on the token delivery:
 
-- **Under the cookie deliveries,** the route of `Begin` sets it in a cookie, and the route of `Complete` reads it from there.
-- **A client without cookies** gets the value in the answer of `Begin`, keeps it, and sends it with `Complete`.
+- Under the cookie deliveries, the route of `Begin` sets it in a cookie, and the route of `Complete` reads it from there.
+- A client without cookies gets the value in the answer of `Begin`, keeps it, and sends it with `Complete`.
 
 `Complete` fires core's `auth.signIn.*` points, as the magic link plugin does. A hook handler and the audit log then see one kind of sign-in, whichever plugin made it. The points include `auth.signIn.credentialsVerified`, so a second-factor plugin can still make the session pending.
 
@@ -121,17 +121,17 @@ The provider sends the browser back to a page of the application, not to a route
 
 The callback follows these rules:
 
-- **The redirect URI is an option of the plugin.** It names the application's page, as `LinkURL` does for the magic link plugin. `Init` checks it, and the same value is registered at the provider.
-- **The session arrives like any sign-in.** The session token travels by whichever delivery is configured. No route of Behemoth redirects a browser.
-- **A failure is a typed error.** The route returns the flow's error, and the router answers with a status and an exported code, as for every other route.
-- **The code is in the page's URL.** It stays there until the page replaces the URL. PKCE makes a leaked code useless without the verifier, which never leaves Behemoth.
+- The redirect URI is an option of the plugin. It names the application's page, as `LinkURL` does for the magic link plugin. `Init` checks it, and the same value is registered at the provider.
+- The session arrives like any sign-in. The session token travels by whichever delivery is configured. No route of Behemoth redirects a browser.
+- A failure is a typed error. The route returns the flow's error, and the router answers with a status and an exported code, as for every other route.
+- The code is in the page's URL. It stays there until the page replaces the URL. PKCE makes a leaked code useless without the verifier, which never leaves Behemoth.
 
 ### Callers that are not a browser
 
 The two flows are plain request and response calls. A gRPC wrapper is two unary methods, and it needs no HTTP route of Behemoth. Two things stay outside such a wrapper:
 
-- **Something that speaks HTTP still receives the provider's redirect.** The provider sends a browser to a URL. That is the application's page or backend, which then calls `Complete`.
-- **The caller keeps the binding value.** Behemoth can only compare it with the state. It has to live in the user's browser or client. A caller that stores it on its own server, keyed by the state, loses the protection against a forged callback.
+- Something that speaks HTTP still receives the provider's redirect. The provider sends a browser to a URL. That is the application's page or backend, which then calls `Complete`.
+- The caller keeps the binding value. Behemoth can only compare it with the state. It has to live in the user's browser or client. A caller that stores it on its own server, keyed by the state, loses the protection against a forged callback.
 
 ### Identity resolution
 
@@ -244,8 +244,8 @@ A verified email on both sides closes both attacks.
 
 Two smaller risks remain:
 
-- **Every auto-linked provider is a way into any account with that email.** An account is then as secure as the weakest provider the application enabled.
-- **Addresses get reassigned.** A lapsed company domain or a recycled mailbox passes the provider's check for the new holder.
+- Every auto-linked provider is a way into any account with that email. An account is then as secure as the weakest provider the application enabled.
+- Addresses get reassigned. A lapsed company domain or a recycled mailbox passes the provider's check for the new holder.
 
 With both sides verified, auto-link is about as safe as password reset by email, which already trusts the mailbox.
 
@@ -348,8 +348,8 @@ The plugin is built in this order. Each step ends with its tests and its docs.
 
 These entries in `docs/ongoing.md` affect the design:
 
-- **"No route can accept a form body under the cookie deliveries".** The entry names an OAuth callback as a route that needs the exemption. With the callback on a page of the application, the plugin has no such route. A provider's form post goes to the application.
-- **"Nothing removes old sessions, tokens, or rate-limit counters".** Every `Begin` writes a state row, and `Store.Purge` now removes the expired ones. The key-value backend would suit the `oauth_state` kind, because an entry there expires by itself, but it holds no single-use kind: the key-value storage can't consume a token exactly once (`docs/ongoing.md`, L69).
+- "No route can accept a form body under the cookie deliveries". The entry names an OAuth callback as a route that needs the exemption. With the callback on a page of the application, the plugin has no such route. A provider's form post goes to the application.
+- "Nothing removes old sessions, tokens, or rate-limit counters". Every `Begin` writes a state row, and `Store.Purge` now removes the expired ones. The key-value backend would suit the `oauth_state` kind, because an entry there expires by itself, but it holds no single-use kind: the key-value storage can't consume a token exactly once (`docs/ongoing.md`, L69).
 
 ## Integration with goth
 

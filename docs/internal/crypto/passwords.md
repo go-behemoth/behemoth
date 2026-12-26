@@ -77,7 +77,7 @@ The semaphore serves waiters in order, so a verify of a large stored hash is not
 
 With a memory limit, which `GOMEMLIMIT` or `debug.SetMemoryLimit` sets, the running hashes hold at most half of it: the default is the limit divided by twice `Params.Memory`, at least 1 and at most `GOMAXPROCS`. `defaultMaxConcurrent` computes it, and `currentProcessLimits` reads `GOMAXPROCS` and the limit, with `debug.SetMemoryLimit(-1)`. The tests give `newArgon2idHasher` limits of their own, so they don't change the process's. [ADR-0019](../decisions/0019-sizing-the-password-hash-bound-to-gos-memory-limit.md) has the reasoning.
 
-`MaxWait` is two seconds. Nothing in behemoth sets a request deadline, and net/http cancels a request's context only when the client goes away, so the context alone would let requests queue for as long as clients wait.
+`MaxWait` is two seconds. Nothing in Behemoth sets a request deadline, and net/http cancels a request's context only when the client goes away, so the context alone would let requests queue for as long as clients wait.
 
 `[Limit]` Go doesn't set its memory limit from a container's. A container without a CPU limit sees every CPU of its host, and when its process has no memory limit either, the default can need more memory than the container has. `behemothd` reads the container's limit itself (`service/memory.go`).
 

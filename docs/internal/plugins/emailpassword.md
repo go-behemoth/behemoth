@@ -25,8 +25,8 @@ Compare with a plugin such as the example `activity` (`examples/init/plugin.go`)
 
 The plugin has these flows:
 
-- **Sign-up** (`Plugin.signUpBody`) validates the email and password with the plugin's `Options`, hashes the password with `AuthContext.Crypto.Passwords`, and creates the user and its credential account in one store transaction.
-- **Sign-in** (`Plugin.signInBody`) verifies the password against the credential account, replaces the stored hash when the hasher asks for it, and creates a session. It passes only the session's state to `SessionManager.Create`; the manager takes the IP address and user agent from the request on the context, so the flow also runs without a request. It applies no password rules, so a password accepted under an older policy still works.
+- Sign-up (`Plugin.signUpBody`) validates the email and password with the plugin's `Options`, hashes the password with `AuthContext.Crypto.Passwords`, and creates the user and its credential account in one store transaction.
+- Sign-in (`Plugin.signInBody`) verifies the password against the credential account, replaces the stored hash when the hasher asks for it, and creates a session. It passes only the session's state to `SessionManager.Create`; the manager takes the IP address and user agent from the request on the context, so the flow also runs without a request. It applies no password rules, so a password accepted under an older policy still works.
 
 Signing out is core's: see [`../sessions/caller_sessions.md`](../sessions/caller_sessions.md).
 
@@ -91,12 +91,12 @@ Rules that follow from the two methods:
 | `Plugin.SignIn(ctx, EmailAndPasswordCredentials)` | `email` | `Store.FindUserByEmail` | `HookValueEmail`, normalized (`publishEmail`) |
 | `Plugin.SignInWith(ctx, IdentifierCredentials)` | the caller's, such as `username` | the caller's | `Value` under `Key`, as it is; removes an inherited `HookValueEmail` |
 
-- **`IdentifierCredentials` is `Serializable`,** by the rules of the table above: the payload is flat, with `Value` under `Key`. `FromMap` reads `Value`, `Password`, and `Extra` back and keeps `Key`, `Method`, and `Find`, so a handler can rewrite the identifier and can't change how it is looked up. The two types share `credentialFields`.
-- **`Find` is a function and is not in the payload.** The hook payload stays plain data.
-- **`SignIn` builds the same struct** with an unexported `normalize`, which keeps the email in a failed sign-in's audit metadata lowercased as before. `SignInWith` clears it: a caller's value is recorded as given.
-- **`SignInWith` refuses a `Key` that is empty or `password`, and a nil `Find`,** with a configuration error.
-- **The refusal's message names the key** (`invalid username or password`). The code is `invalid_credentials` for all.
-- **`SignInResult.Method` is `creds.Method`,** or this plugin's name when it is empty.
+- `IdentifierCredentials` is `Serializable`, by the rules of the table above: the payload is flat, with `Value` under `Key`. `FromMap` reads `Value`, `Password`, and `Extra` back and keeps `Key`, `Method`, and `Find`, so a handler can rewrite the identifier and can't change how it is looked up. The two types share `credentialFields`.
+- `Find` is a function and is not in the payload. The hook payload stays plain data.
+- `SignIn` builds the same struct with an unexported `normalize`, which keeps the email in a failed sign-in's audit metadata lowercased as before. `SignInWith` clears it: a caller's value is recorded as given.
+- `SignInWith` refuses a `Key` that is empty or `password`, and a nil `Find`, with a configuration error.
+- The refusal's message names the key (`invalid username or password`). The code is `invalid_credentials` for all.
+- `SignInResult.Method` is `creds.Method`, or this plugin's name when it is empty.
 
 The username plugin is the one caller; see [`username.md`](username.md) for the decision.
 
@@ -118,9 +118,9 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 | 4 | `TokenManager.Issue`, subject the user's id, the email in the metadata | as step 3 |
 | 5 | `Mailer.SendAsync`, or `Send` with `WaitForSend` | the token is revoked, `Fail` with `send_failed`, return a `resetNotSentError` with `ReasonSendFailed` |
 
-- **Step 1 does not use `Options.ValidateEmail`.** That option is the policy for new accounts. An account created under an older policy can still reset its password.
-- **The user needs no credential account.** A user created by a magic link gets a link too.
-- **The result says whether a link went out.** `RequestPasswordReset` turns a `resetNotSentError` into a `ResetRequestResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleResetRequest` ignores the result and answers `200`. [`magiclink.md`](magiclink.md) has the reasoning, under *A link that was not sent is a result*. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
+- Step 1 does not use `Options.ValidateEmail`. That option is the policy for new accounts. An account created under an older policy can still reset its password.
+- The user needs no credential account. A user created by a magic link gets a link too.
+- The result says whether a link went out. `RequestPasswordReset` turns a `resetNotSentError` into a `ResetRequestResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleResetRequest` ignores the result and answers `200`. [`magiclink.md`](magiclink.md) has the reasoning, under *A link that was not sent is a result*. The response time still differs by the token writes; `docs/ongoing.md` has the entry.
 
 ### Using a link
 
@@ -139,12 +139,12 @@ The two flows have the shape of the magic link plugin's request and verify; see 
 | 9 | `Mailer.SendAsync` a `MailPasswordChanged` notice to the user's address | logged at Warn; the reset stands |
 | 10 | return the `*models.User` | |
 
-- **Steps 2, 3, 4 and 6 answer with `errInvalidResetToken`,** one typed unauthorized error with the code `invalid_reset_token`. The audit event of `auth.passwordReset.failed` has the real code.
-- **The password is checked before the token.** Its answer is the same for any token, so it tells nothing about one, and a typo does not cost the user the link.
-- **The token is consumed as late as it can be.** Steps 2 to 5 use the token as `Verify` read it and change nothing, so a refusal or a failed hash there leaves the link usable. Only the write of step 7 comes after the consume. This differs from the magic link plugin, which consumes first: there the steps after it are the sign-in itself.
-- **`Consume` is still the at-most-once step.** Two resets racing with one link both pass steps 2 to 5, and one loses at step 6.
-- **Only a token that checked out is hashed for.** An invalid token stops at step 2, so the route can't be used to make the server hash.
-- **The before payload is veto-only.** `resetInput.FromMap` reads nothing back. A handler sees `password` and `email` and can refuse; it can't swap the password or the token.
+- Steps 2, 3, 4 and 6 answer with `errInvalidResetToken`, one typed unauthorized error with the code `invalid_reset_token`. The audit event of `auth.passwordReset.failed` has the real code.
+- The password is checked before the token. Its answer is the same for any token, so it tells nothing about one, and a typo does not cost the user the link.
+- The token is consumed as late as it can be. Steps 2 to 5 use the token as `Verify` read it and change nothing, so a refusal or a failed hash there leaves the link usable. Only the write of step 7 comes after the consume. This differs from the magic link plugin, which consumes first: there the steps after it are the sign-in itself.
+- `Consume` is still the at-most-once step. Two resets racing with one link both pass steps 2 to 5, and one loses at step 6.
+- Only a token that checked out is hashed for. An invalid token stops at step 2, so the route can't be used to make the server hash.
+- The before payload is veto-only. `resetInput.FromMap` reads nothing back. A handler sees `password` and `email` and can refuse; it can't swap the password or the token.
 
 ### Tests
 

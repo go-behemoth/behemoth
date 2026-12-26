@@ -110,23 +110,23 @@ When the first load fails, the key manager's error ends with the source's error,
 
 These formats are stored, in rows and in clients, so changing any of them breaks what was written before:
 
-- **The derivation**: HKDF-SHA256, no salt, the purpose string as the info, 32 bytes. A change makes every stored hash, signature, and sealed value unverifiable or unreadable, and changes every external public key.
-- **The purpose strings.** Each is part of the derivation.
-- **The secret hash**: HMAC-SHA256 as lowercase hex. A change makes every token, session, one-time code, and recovery code fail to verify.
-- **The signature**: HMAC-SHA256. A change makes every internal JWT fail to verify, and any value signed with the cookie signer.
-- **The ciphertext layout**: the nonce first, then the GCM output over the plaintext and the associated data. A change makes every sealed value unreadable.
-- **The store's associated data**: `behemoth.seal.v1`, then the binding's purpose and owner, each after its length as four big-endian bytes, and the purposes the callers bind with (`accounts.<column>`, `twofactor.totp_secret`, `oauth.pkce_verifier`). A change makes every sealed value unreadable. `docs/internal/models/models.md` describes the binding.
-- **A version's secret never changes.** A key version names one secret; a new secret gets a new version. The key manager refuses an update that breaks this, so the keys it has derived always belong to the secrets it holds.
+- The derivation: HKDF-SHA256, no salt, the purpose string as the info, 32 bytes. A change makes every stored hash, signature, and sealed value unverifiable or unreadable, and changes every external public key.
+- The purpose strings: each is part of the derivation.
+- The secret hash: HMAC-SHA256 as lowercase hex. A change makes every token, session, one-time code, and recovery code fail to verify.
+- The signature: HMAC-SHA256. A change makes every internal JWT fail to verify, and any value signed with the cookie signer.
+- The ciphertext layout: the nonce first, then the GCM output over the plaintext and the associated data. A change makes every sealed value unreadable.
+- The store's associated data: `behemoth.seal.v1`, then the binding's purpose and owner, each after its length as four big-endian bytes, and the purposes the callers bind with (`accounts.<column>`, `twofactor.totp_secret`, `oauth.pkce_verifier`). A change makes every sealed value unreadable. `docs/internal/models/models.md` describes the binding.
+- A version's secret never changes. A key version names one secret; a new secret gets a new version. The key manager refuses an update that breaks this, so the keys it has derived always belong to the secrets it holds.
 
 The tests pin each of them with known answers computed outside the code under test.
 
 ## Limits
 
-- **A sealed value is bound to its owner, not to its age.** A value copied into another user's row does not open, but an older value of the same user, written back, does. A password hash is not sealed, and can still be copied between rows.
-- **A changed secret is caught only by a process that is running.** Nothing records what a version's secret was, so a replica that starts after the change loads the new secret, and disagrees with the replicas that refused it. Their Error line is the sign. A fingerprint of each version, stored and checked at startup, would catch it.
-- **A refused update or a failed load is logged at every poll** until the source is fixed. A refused or invalid update is an Error line, and a polling watcher's failed load a Warn line.
-- **A version removed while the source still lists it comes back** at the next update, which counts as a rotation.
-- **`Decode` can't tell a name from a secret made of letters, digits and underscores** that starts with a letter, such as a GitHub client secret, in hex, whose first character is a letter. Written under `env`, such a secret passes, and the first load's error shows it as the name of a variable that is not set.
+- A sealed value is bound to its owner, not to its age. A value copied into another user's row does not open, but an older value of the same user, written back, does. A password hash is not sealed, and can still be copied between rows.
+- A changed secret is caught only by a process that is running. Nothing records what a version's secret was, so a replica that starts after the change loads the new secret, and disagrees with the replicas that refused it. Their Error line is the sign. A fingerprint of each version, stored and checked at startup, would catch it.
+- A refused update or a failed load is logged at every poll until the source is fixed. A refused or invalid update is an Error line, and a polling watcher's failed load a Warn line.
+- A version removed while the source still lists it comes back at the next update, which counts as a rotation.
+- `Decode` can't tell a name from a secret made of letters, digits and underscores that starts with a letter, such as a GitHub client secret, in hex, whose first character is a letter. Written under `env`, such a secret passes, and the first load's error shows it as the name of a variable that is not set.
 
 ## Design decisions
 

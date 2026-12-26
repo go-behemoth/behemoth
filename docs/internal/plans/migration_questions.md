@@ -124,20 +124,20 @@ The `docker compose up` job has no terminal. An open question stops it, and the 
 behemoth generate -confirm -answer 'alter_column_users_plan=Apply alter'
 ```
 
-- **A label, not an index.** The flag names the option by its label, compared without regard to case. An index would mean another option once the options change; a label that no longer exists is refused instead.
-- **Written to the draft.** `FilePresenter.Given` holds the answers, by question ID and label. `Present` writes each one as it writes the question, like a prompt's answer, so a later run without the flag reads it. A given answer replaces an answer the draft held and clears a stale flag: it is an explicit decision, made against the current options.
-- **Refused when it answers nothing.** An answer for a question the run does not raise, or with a label that is not one of the question's options, is an error with a code of its own, `invalid_answer`. Every refused answer is reported at once, with the questions the run raises or the options of the question. The draft is still written with the run's questions. A mistyped answer is not dropped: dropped, it would leave its question open under a name the developer did not mean.
-- **Before the prompt.** Given answers are applied first. In a terminal, the prompt asks only the questions still open. Without one, a question still open stops the run as in step 1.
-- **Usage errors.** A value without `=`, with an empty ID or label, or an ID given twice, is a usage error (exit code 2), reported before the database is opened.
-- **The Docker example.** `migrate.sh` passes its arguments to `generate`, so `docker compose run --rm migrate -answer '...'` answers, writes, and applies in one job.
-- **`[Limit]`** On the managed path, a run that finds a written, unapplied migration plans nothing and reads no answer, so its flags have no effect. Its message already says to run `migrate` first.
+- A label, not an index: the flag names the option by its label, compared without regard to case. An index would mean another option once the options change; a label that no longer exists is refused instead.
+- Written to the draft: `FilePresenter.Given` holds the answers, by question ID and label. `Present` writes each one as it writes the question, like a prompt's answer, so a later run without the flag reads it. A given answer replaces an answer the draft held and clears a stale flag: it is an explicit decision, made against the current options.
+- Refused when it answers nothing: an answer for a question the run does not raise, or with a label that is not one of the question's options, is an error with a code of its own, `invalid_answer`. Every refused answer is reported at once, with the questions the run raises or the options of the question. The draft is still written with the run's questions. A mistyped answer is not dropped: dropped, it would leave its question open under a name the developer did not mean.
+- Before the prompt: given answers are applied first. In a terminal, the prompt asks only the questions still open. Without one, a question still open stops the run as in step 1.
+- Usage errors: a value without `=`, with an empty ID or label, or an ID given twice, is a usage error (exit code 2), reported before the database is opened.
+- The Docker example: `migrate.sh` passes its arguments to `generate`, so `docker compose run --rm migrate -answer '...'` answers, writes, and applies in one job.
+- `[Limit]` On the managed path, a run that finds a written, unapplied migration plans nothing and reads no answer, so its flags have no effect. Its message already says to run `migrate` first.
 
 ## Later steps
 
-- **Step 3, an editor round trip.** A text file with one line per question and its explanation in comments, opened in `$EDITOR` and parsed back into the draft. To decide after step 2.
-- **Step 4, a local web page.** With the security requirements above. After step 5.
-- **Step 5, richer answers.** A draft entry that holds a value as well as an index, for the options the design document defers.
-- **Step 6, answers as data.** For the standalone service, which has no migrations folder and so no draft. The engine's side is built ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)): `RunOptions.Answers` settles one run, and `RunOptions.Leave` can come from a configuration file, since it never drops, renames, or narrows. The service's keys and flags come with its `migrate` command.
+- Step 3, an editor round trip: a text file with one line per question and its explanation in comments, opened in `$EDITOR` and parsed back into the draft. To decide after step 2.
+- Step 4, a local web page: with the security requirements above. After step 5.
+- Step 5, richer answers: a draft entry that holds a value as well as an index, for the options the design document defers.
+- Step 6, answers as data: for the standalone service, which has no migrations folder and so no draft. The engine's side is built ([ADR-0018](../decisions/0018-migrating-without-a-migration-folder.md)): `RunOptions.Answers` settles one run, and `RunOptions.Leave` can come from a configuration file, since it never drops, renames, or narrows. The service's keys and flags come with its `migrate` command.
 
 ## Design decisions
 
@@ -213,4 +213,4 @@ behemoth generate -confirm -answer 'alter_column_users_plan=Apply alter'
 
 ## Related entries
 
-- **M20, "A new issue is answered with its default in the run that first raises it".** Step 1 resolved it, and the entry is removed.
+- M20, "A new issue is answered with its default in the run that first raises it". Step 1 resolved it, and the entry is removed.

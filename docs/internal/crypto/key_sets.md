@@ -131,7 +131,7 @@ Strict decoding and the alphabet check give a token one encoding. Go's base64 de
 | `TestWycheproofSignatures` | `tests/crypto/wycheproof_test.go` | Wycheproof's signatures for each algorithm of `asymmetricAlgs`: the group's key through `ParseJWKSet`, and each signature through the method `VerifyJWT` takes |
 | `TestWycheproofJOSE` | `tests/crypto/wycheproof_jose_test.go` | Wycheproof's JWS and key set vectors through `VerifyJWT`, with the public halves of the group's keys in a `CachedKeySet` |
 
-The examples have no audience, which `VerifyJWT` requires, so they run through its steps rather than through it whole. Their keys and tokens are in `crypto/jose_vectors_data_test.go`, copied from the RFC texts by a script. The Wycheproof files are in `tests/crypto/testdata/wycheproof`, with their commit and license, so that the module applications download does not carry 2.8 MB of test data.
+The examples have no audience, which `VerifyJWT` requires, so the test takes them through its steps and not through the function as a whole. Their keys and tokens are in `crypto/jose_vectors_data_test.go`, copied from the RFC texts by a script. The Wycheproof files are in `tests/crypto/testdata/wycheproof`, with their commit and license, so that the module applications download does not carry 2.8 MB of test data.
 
 The JOSE vectors' payloads are not claims, so `VerifyJWT` refuses even a valid one, once its signature has verified, with `CodeJWTMalformed`. A token refused for its structure has that code too. `TestWycheproofJOSE` tells the two apart with the same token and zeros for its signature: when the structure is fine, that one is refused with `CodeJWTInvalidSignature`. A valid vector gets past its signature, and an invalid one does not, with these exceptions, which the test lists by `tcId`:
 
@@ -162,16 +162,16 @@ The fetches an unknown `kid` causes are spaced by `RefetchInterval`, which `Test
 
 These invariants hold:
 
-- **`crypto` makes no outbound call.** The codec reads bytes. A source fetches them.
-- **A token's algorithm comes from the caller's list and from its key**, never from the header alone. `none` and the HMAC algorithms can't be listed.
-- **The signature is checked before any claim.** The claims of a token are decoded only once its signature is, so a forged token learns nothing from which claim fails, and its payload is never parsed.
-- **A token has one encoding.** Its segments are canonical base64url, so a token can't be changed into another string that verifies.
-- **A token is accepted from a trusted issuer, for this service.** `VerifyJWT` refuses to run without both.
-- **A failure to get the keys is never a refused token.** It is returned as it is, so that a route answers with a 5xx and not a 401.
-- **A written set holds public keys only.** `MarshalJWKSet` refuses a private key, and `jwk` has no private member.
-- **What `MarshalJWKSet` writes, `ParseJWKSet` reads back to the same keys.** For a key that names its algorithm, the kid, the algorithm, and the key are the same (`TestMarshalJWKSet`).
-- **A key's algorithm fits its type.** `ParseJWKSet` leaves out a key whose `alg` does not, and `MarshalJWKSet` refuses one. An EC or Ed25519 key without an `alg` gets the one its type allows.
-- **A source's error is a failure of the system.** It is never turned into a refused token.
+- `crypto` makes no outbound call. The codec reads bytes. A source fetches them.
+- A token's algorithm comes from the caller's list and from its key, never from the header alone. `none` and the HMAC algorithms can't be listed.
+- The signature is checked before any claim. The claims of a token are decoded only once its signature is, so a forged token learns nothing from which claim fails, and its payload is never parsed.
+- A token has one encoding. Its segments are canonical base64url, so a token can't be changed into another string that verifies.
+- A token is accepted from a trusted issuer, for this service. `VerifyJWT` refuses to run without both.
+- A failure to get the keys is never a refused token. It is returned as it is, so that a route answers with a 5xx and not a 401.
+- A written set holds public keys only. `MarshalJWKSet` refuses a private key, and `jwk` has no private member.
+- What `MarshalJWKSet` writes, `ParseJWKSet` reads back to the same keys. For a key that names its algorithm, the kid, the algorithm, and the key are the same (`TestMarshalJWKSet`).
+- A key's algorithm fits its type. `ParseJWKSet` leaves out a key whose `alg` does not, and `MarshalJWKSet` refuses one. An EC or Ed25519 key without an `alg` gets the one its type allows.
+- A source's error is a failure of the system. It is never turned into a refused token.
 
 ## Design decisions
 
@@ -304,9 +304,9 @@ These invariants hold:
 
 These parts are deferred:
 
-- **The answer's `Cache-Control`.** The source does not read it, and the cached key set uses its own durations. The default TTL is the `max-age` of Behemoth's own route.
-- **A refresh in the background.** The call that finds the keys past their TTL fetches them, and the others wait for it. A refresh while the old keys keep serving would need a goroutine the set has to stop.
-- **A word about a failing source.** `crypto` has no logger. While stale keys are used, nothing says that the source fails, except the span of the outbound call when the client has telemetry. Tracked in `docs/ongoing.md` (L48).
-- **Ed448, secp256k1, and the fully-specified algorithm names of RFC 9864.** `crypto/ed25519` and golang-jwt know neither curve nor those names. Keys that use them are left out.
-- **`x5c` and `x5t`.** A certificate chain in a key is ignored. The key's own members are used, and nothing checks them against the chain.
-- **Keys from a file or a KMS.** A source of each kind can be added next to `JWKSet`, or in a module of its own for a KMS SDK.
+- The answer's `Cache-Control`: the source does not read it, and the cached key set uses its own durations. The default TTL is the `max-age` of Behemoth's own route.
+- A refresh in the background: the call that finds the keys past their TTL fetches them, and the others wait for it. A refresh while the old keys keep serving would need a goroutine the set has to stop.
+- A word about a failing source: `crypto` has no logger. While stale keys are used, nothing says that the source fails, except the span of the outbound call when the client has telemetry. Tracked in `docs/ongoing.md` (L48).
+- Ed448, secp256k1, and the fully-specified algorithm names of RFC 9864. `crypto/ed25519` and golang-jwt know neither curve nor those names. Keys that use them are left out.
+- `x5c` and `x5t`: a certificate chain in a key is ignored. The key's own members are used, and nothing checks them against the chain.
+- Keys from a file or a KMS: a source of each kind can be added next to `JWKSet`, or in a module of its own for a KMS SDK.

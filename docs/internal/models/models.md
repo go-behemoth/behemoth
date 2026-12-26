@@ -1,6 +1,6 @@
 # Core models
 
-This document explains the tables behemoth's core owns: which models exist and where they are defined, how a model, its column constants and its table declaration stay in step, how an `Account` stores credentials and encrypts OAuth tokens, what an existing database needs before `users.password_hash` is dropped, and how data hooks run inside the transaction of the write that fires them.
+This document explains the tables Behemoth's core owns: which models exist and where they are defined, how a model, its column constants and its table declaration stay in step, how an `Account` stores credentials and encrypts OAuth tokens, what an existing database needs before `users.password_hash` is dropped, and how data hooks run inside the transaction of the write that fires them.
 
 The code lives in:
 
@@ -10,8 +10,6 @@ The code lives in:
 - `crypto/contracts.go`: the crypto contracts the store uses (`Encryptor`)
 
 The rate limiter that writes `rate_limits` is described in [`../ratelimit/rate_limiter.md`](../ratelimit/rate_limiter.md).
-
----
 
 ## What exists
 
@@ -27,17 +25,15 @@ The rate limiter that writes `rate_limits` is described in [`../ratelimit/rate_l
 
 What each one is for:
 
-- **`users`**: who signs in: id, unique email, profile fields, `email_verified`. It holds no credential.
-- **`accounts`**: how a user signs in. One row per `(provider_id, account_id)`: the `"credential"` provider carries the password hash, an OAuth provider carries its tokens.
-- **`sessions`**: one row per issued session, looked up by the hash of its token. `factors` holds what its sign-in proved, separated by spaces, and `Promote` appends the second factor ([ADR-0009](../decisions/0009-recording-the-factors-of-a-session.md)). `version` counts the row's updates: `Store.UpdateSessionAt`, the store's only update of a session, guards each one on the version it read and writes the next, so that the session cache keeps the newest copy of a session ([ADR-0011](../decisions/0011-ordering-session-cache-writes-by-row-version.md)). The session manager takes every session time from the store's clock (`Store.Now`), in UTC. The session limit compares `expires_at` in the database, and SQLite stores a time as text with its zone, so expiries stamped in local time would compare wrongly there. `Store.PurgeExpiredSessions` compares `expires_at` in the database too, through `idx_sessions_expires_at`.
-- **`tokens`**: the verification table. It is generic by `Kind` (email verification, password reset, magic link, API key), so there is no separate `verifications` table. The token manager takes its times from `Store.Now`, for the reason given for `sessions`. A kind with no TTL is stored with a NULL `expires_at`: a zero time would match every "expired before" comparison, so the purge would remove a live API key, and MySQL refuses the zero date its driver sends for it. `Store.PurgeExpiredTokens` removes the rows that expired before its cutoff through `idx_tokens_expires_at`, and the rows with no expiry once they are consumed or revoked.
-- **`rate_limits`**: fixed-window counters, used only when rate limiting has no key-value store to count in.
-- **`reserved_values`**: a value of a unique `users` column kept for the user who gave it up, until an expiry. One row per `(column_name, column_value)`. The email change flow keeps the old address there while its revert link works ([`../plugins/emailverification.md`](../plugins/emailverification.md)). The store does not check it on every write: the plugin that reserves a column's values refuses them from its data handlers with `Store.CheckReservedValue`, which answers the column's taken conflict. The table is generic over the column so that the username plugin can reserve released usernames the same way (`docs/ongoing.md`, L8).
-- **`secret_versions`**: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. Until then, values may still depend on the version, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds, and records them again after each rotation. `Instance.RetireVersion` marks a version retired ([below](#instanceretireversion)). See [Secret versions](#secret-versions).
+- `users`: who signs in: id, unique email, profile fields, `email_verified`. It holds no credential.
+- `accounts`: how a user signs in. One row per `(provider_id, account_id)`: the `"credential"` provider carries the password hash, an OAuth provider carries its tokens.
+- `sessions`: one row per issued session, looked up by the hash of its token. `factors` holds what its sign-in proved, separated by spaces, and `Promote` appends the second factor ([ADR-0009](../decisions/0009-recording-the-factors-of-a-session.md)). `version` counts the row's updates: `Store.UpdateSessionAt`, the store's only update of a session, guards each one on the version it read and writes the next, so that the session cache keeps the newest copy of a session ([ADR-0011](../decisions/0011-ordering-session-cache-writes-by-row-version.md)). The session manager takes every session time from the store's clock (`Store.Now`), in UTC. The session limit compares `expires_at` in the database, and SQLite stores a time as text with its zone, so expiries stamped in local time would compare wrongly there. `Store.PurgeExpiredSessions` compares `expires_at` in the database too, through `idx_sessions_expires_at`.
+- `tokens`: the verification table. It is generic by `Kind` (email verification, password reset, magic link, API key), so there is no separate `verifications` table. The token manager takes its times from `Store.Now`, for the reason given for `sessions`. A kind with no TTL is stored with a NULL `expires_at`: a zero time would match every "expired before" comparison, so the purge would remove a live API key, and MySQL refuses the zero date its driver sends for it. `Store.PurgeExpiredTokens` removes the rows that expired before its cutoff through `idx_tokens_expires_at`, and the rows with no expiry once they are consumed or revoked.
+- `rate_limits`: fixed-window counters, used only when rate limiting has no key-value store to count in.
+- `reserved_values`: a value of a unique `users` column kept for the user who gave it up, until an expiry. One row per `(column_name, column_value)`. The email change flow keeps the old address there while its revert link works ([`../plugins/emailverification.md`](../plugins/emailverification.md)). The store does not check it on every write: the plugin that reserves a column's values refuses them from its data handlers with `Store.CheckReservedValue`, which answers the column's taken conflict. The table is generic over the column so that the username plugin can reserve released usernames the same way (`docs/ongoing.md`, L8).
+- `secret_versions`: one row per version of the master secret the application held, keyed by the version's number, which the database doesn't generate. `retired_at` is null until the version retires. Until then, values may still depend on the version, so it has to stay in the secret source ([ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md)). `Boot` records each version the key manager holds, and records them again after each rotation. `Instance.RetireVersion` marks a version retired ([below](#instanceretireversion)). See [Secret versions](#secret-versions).
 
 `sessions`, `accounts`, and `reserved_values` each declare a cascading foreign key to `users`, so deleting a user removes them.
-
----
 
 ## How a model is put together
 
@@ -45,10 +41,10 @@ Every model in `models/` follows the same four-part shape. `models/session.go` i
 
 The four parts are:
 
-1. **Column constants.** The table name and every column name are constants (`SessionTable`, `SessionUserID`, ...). They are canonical names: the `SchemaResolver` maps them to physical ones.
-2. **The struct, with `ToMap` and `FromMap`.** `ToMap` is the row that gets written; `FromMap` reads a row back. Both use the constants.
-3. **The own-column set.** `sessionColumns`, `accountColumns`, and so on list the columns the model itself has.
-4. **The table declaration.** `models/schema.go` has one function per table (`SessionTableSchema()`), built from the same constants, with indexes and foreign keys.
+1. Column constants: the table name and every column name are constants (`SessionTable`, `SessionUserID`, ...). They are canonical names: the `SchemaResolver` maps them to physical ones.
+2. The struct, with `ToMap` and `FromMap`: `ToMap` is the row that gets written; `FromMap` reads a row back. Both use the constants.
+3. The own-column set: `sessionColumns`, `accountColumns`, and so on list the columns the model itself has.
+4. The table declaration: `models/schema.go` has one function per table (`SessionTableSchema()`), built from the same constants, with indexes and foreign keys.
 
 `[Convention, important]` These three must list exactly the same columns: the table declaration, the own-column set, and the keys `ToMap` returns. `TestDeclaredTablesMatchModels` in `models/schema_test.go` fails when they drift. A new model is added to that test's table.
 
@@ -88,8 +84,8 @@ The routes that return a user (`WriteSignIn`, sign-up, the two verify routes, th
 
 The flag works as follows:
 
-- **`Public` has the tag `json:"-"`.** Schema snapshots and migration files are JSON of `schema.Table`, and the differ's `columnsEqual` compares named fields. The flag appears in neither, so marking a column plans nothing and does not change a stored snapshot.
-- **The model's own JSON is unchanged.** `Extension.Extra` still serializes every contributed column. The session cache depends on that: a cached session has to come back with all its columns.
+- `Public` has the tag `json:"-"`. Schema snapshots and migration files are JSON of `schema.Table`, and the differ's `columnsEqual` compares named fields. The flag appears in neither, so marking a column plans nothing and does not change a stored snapshot.
+- The model's own JSON is unchanged. `Extension.Extra` still serializes every contributed column. The session cache depends on that: a cached session has to come back with all its columns.
 
 ### Declaration
 
@@ -100,8 +96,6 @@ The flag works as follows:
 ### NULL versus empty
 
 `Account.ToMap` writes an empty string or a nil time as `NULL` (`nullIfEmpty`, `nullIfNil`). `User` and `Session` write empty strings as empty strings. For `Account` the distinction matters: a missing token must be `NULL`, not an encrypted empty string.
-
----
 
 ## Accounts
 
@@ -127,10 +121,10 @@ type Account struct {
 }
 ```
 
-- **Uniqueness.** The unique index `uq_accounts_provider_account` covers `(provider_id, account_id)`. Creating a second account with the same pair is a `DuplicateKey` error.
-- **The credential account.** `models.ProviderCredential` is `"credential"`. Its `AccountID` is the user's own id, so the email/password plugin finds it with `Store.FindAccount(ctx, models.ProviderCredential, user.ID)`.
-- **A user without a credential account** signed up through an OAuth provider only and has no password. Sign-in answers them exactly like a wrong password, runs the same dummy hash for timing, and fires the failed hook with code `no_credential_account`.
-- **JSON.** `PasswordHash` and the three tokens are tagged `json:"-"`. Handlers return models as JSON, and these must never be in a response.
+- Uniqueness: the unique index `uq_accounts_provider_account` covers `(provider_id, account_id)`. Creating a second account with the same pair is a `DuplicateKey` error.
+- The credential account: `models.ProviderCredential` is `"credential"`. Its `AccountID` is the user's own id, so the email/password plugin finds it with `Store.FindAccount(ctx, models.ProviderCredential, user.ID)`.
+- A user without a credential account signed up through an OAuth provider only and has no password. Sign-in answers them exactly like a wrong password, runs the same dummy hash for timing, and fires the failed hook with code `no_credential_account`.
+- JSON: `PasswordHash` and the three tokens are tagged `json:"-"`. Handlers return models as JSON, and these must never be in a response.
 
 ### Secret columns
 
@@ -173,12 +167,12 @@ An account's token is bound to the account and its column: the purpose is `accou
 
 Each store operation behaves as follows:
 
-- **`CreateAccount`** assigns the id and timestamps, seals each non-empty token, and inserts. The caller's `Account` holds the plaintext again when the call returns, whether it succeeded or failed.
-- **`FindAccountByID`, `FindAccount`, `ListAccountsForUser`** open the tokens on a copy of the stored model and return the copy. The copy matters: the stored model may already have been handed to an after-hook, which must keep seeing the sealed form.
-- **`UpdateAccount`** takes token columns in plaintext in the changes map. It seals them before the before-update hook runs. A value of `""` or `nil` clears the column to `NULL`. A non-string value is a validation error. The caller's map is not modified.
-- **`DeleteAccount`** deletes by id.
-- **`DeleteAccountIf`** deletes one account of a user if a function accepts the accounts that are left. The OAuth plugin's unlink uses it to keep the user's last way to sign in. In one transaction, it writes `updated_at` on every account of the user, deletes the account, lists the others, and calls the function. An error from the function rolls everything back.
-- **`CountCredentialAccountsWithHash` and `DeleteCredentialAccountsWithHash`** select the credential accounts whose password hash contains a piece of text, with `OpContains`, which matches it literally. The email and password plugin counts and drops the hashes of a key version with them. An empty piece is a validation error, since it would match every hash. The delete fires no data hook, as `DeleteAccount` doesn't.
+- `CreateAccount` assigns the id and timestamps, seals each non-empty token, and inserts. The caller's `Account` holds the plaintext again when the call returns, whether it succeeded or failed.
+- `FindAccountByID`, `FindAccount`, `ListAccountsForUser` open the tokens on a copy of the stored model and return the copy. The copy matters: the stored model may already have been handed to an after-hook, which must keep seeing the sealed form.
+- `UpdateAccount` takes token columns in plaintext in the changes map. It seals them before the before-update hook runs. A value of `""` or `nil` clears the column to `NULL`. A non-string value is a validation error. The caller's map is not modified.
+- `DeleteAccount` deletes by id.
+- `DeleteAccountIf` deletes one account of a user if a function accepts the accounts that are left. The OAuth plugin's unlink uses it to keep the user's last way to sign in. In one transaction, it writes `updated_at` on every account of the user, deletes the account, lists the others, and calls the function. An error from the function rolls everything back.
+- `CountCredentialAccountsWithHash` and `DeleteCredentialAccountsWithHash` select the credential accounts whose password hash contains a piece of text, with `OpContains`, which matches it literally. The email and password plugin counts and drops the hashes of a key version with them. An empty piece is a validation error, since it would match every hash. The delete fires no data hook, as `DeleteAccount` doesn't.
 
 `[Decision]` `DeleteAccountIf` locks the user's accounts, with the write to `updated_at`. Without a lock, two calls for one user can each count the account that the other one is deleting, because on PostgreSQL, MySQL, and MongoDB, two deletes of different rows don't wait on each other. A lock on the user's row can deadlock with `DeleteUser`, which deletes the accounts before it writes that row. A test ran each lock 60 times during a deletion of the user (2026-12-25). With the user's row, 55 runs deadlocked on PostgreSQL and 30 on MySQL. With the accounts, none did. The write selects the accounts by `user_id`, as `DeleteUser` does, because on MySQL a selection by primary key also deadlocked with the deletion.
 
@@ -342,11 +336,9 @@ A stored value that is not a valid sealed string, or whose ciphertext is truncat
 
 These limits apply:
 
-- **Hooks do not fire for accounts today.** The store calls its hooks for every table, but `coreDataHookPoints` in `dispatch/datahooks.go` only maps `users` to hook points. The "hooks see the sealed form" rule takes effect when account points are declared.
-- **A hook that rewrites a token column on create is not reflected in the caller's model.** `CreateAccount` restores the caller's original plaintext after the insert.
-- **A sealed value can be rolled back.** The binding stops a value from moving between owners and purposes, not an older value of the same owner from being written back. Someone with write access to the table could restore an account's earlier token.
-
----
+- Hooks do not fire for accounts today. The store calls its hooks for every table, but `coreDataHookPoints` in `dispatch/datahooks.go` only maps `users` to hook points. The "hooks see the sealed form" rule takes effect when account points are declared.
+- A hook that rewrites a token column on create is not reflected in the caller's model. `CreateAccount` restores the caller's original plaintext after the insert.
+- A sealed value can be rolled back. The binding stops a value from moving between owners and purposes, not an older value of the same owner from being written back. Someone with write access to the table could restore an account's earlier token.
 
 ## Secret versions
 
@@ -462,7 +454,7 @@ Steps 2 and 4 must not be far apart. A user who signs up through the old code af
 
 ### The copy
 
-`[Not built]` The migration system has no data operation. `SchemaOperation` kinds are all schema changes, and a `CustomMigration` is made of the same kinds, so the copy cannot be expressed as a behemoth migration today. It is run as SQL against the database.
+`[Not built]` The migration system has no data operation. `SchemaOperation` kinds are all schema changes, and a `CustomMigration` is made of the same kinds, so the copy cannot be expressed as a Behemoth migration today. It is run as SQL against the database.
 
 The statement below was checked on SQLite only (it copies the hashes and a second run inserts nothing). Test it on a copy of the real database before running it in production:
 
@@ -482,8 +474,6 @@ WHERE u.password_hash IS NOT NULL
 - `account_id` is the user id, which is what the plugin looks up.
 - The names above are canonical. If the application maps physical table or column names through the resolver, use the physical ones.
 - The hash string is copied unchanged. It is a self-describing Argon2id string, so it verifies the same from its new location.
-
----
 
 ## Data hooks and transactions
 
@@ -547,8 +537,8 @@ registry.OnAfter(hooks.HookUserAfterCreate, func(hctx *core.HookContext, result 
 
 `[Convention]` `Tx` has two surfaces, and a handler picks by who owns the table:
 
-- **Core tables** (users, accounts, sessions, tokens) go through the store's methods on `Tx`. They are the only place the tables' invariants are applied.
-- **Any other table** (a plugin's or the application's) goes through `Tx.DB()`, the `behemoth.Database` the store itself writes through. On a transaction-bound store it is the adapter bound to that transaction.
+- Core tables (users, accounts, sessions, tokens) go through the store's methods on `Tx`. They are the only place the tables' invariants are applied.
+- Any other table (a plugin's or the application's) goes through `Tx.DB()`, the `behemoth.Database` the store itself writes through. On a transaction-bound store it is the adapter bound to that transaction.
 
 ```go
 registry.OnAfter(hooks.HookUserAfterCreate, func(hctx *core.HookContext, result any) error {
@@ -587,9 +577,9 @@ Nothing enforces the convention. The adapter accepts any declared model. The per
 
 How each adapter binds a transaction, and what `Transaction` does when called on a bound adapter, is described in [`../database/adapters/transactions.md`](../database/adapters/transactions.md). Three points from there matter to a handler:
 
-- **The context carries the transaction on MongoDB.** A call on `Tx.DB()` with a context other than `hctx.Ctx` runs outside the transaction.
-- **The bound adapter ends with the hook.** On the SQL adapters it wraps a `*sql.Tx` and returns `sql.ErrTxDone` afterwards.
-- **A failed statement aborts a Postgres transaction.** A handler that swallows an adapter error leaves the transaction unusable, and the commit fails.
+- The context carries the transaction on MongoDB. A call on `Tx.DB()` with a context other than `hctx.Ctx` runs outside the transaction.
+- The bound adapter ends with the hook. On the SQL adapters it wraps a `*sql.Tx` and returns `sql.ErrTxDone` afterwards.
+- A failed statement aborts a Postgres transaction. A handler that swallows an adapter error leaves the transaction unusable, and the commit fails.
 
 ### The dispatcher: `RunAfter` and `RunAfterTx`
 
@@ -630,35 +620,35 @@ Sign-up shows why the queue belongs to the outermost transaction:
 
 Details that matter:
 
-- **A queue per attempt.** MongoDB may run the transaction callback more than once. Each attempt gets a fresh queue, and only the queue of the attempt that committed is run, so a retried write is reported once.
-- **The context.** Callbacks get the context of the `Store.Transaction` call. The callback's own context carries the MongoDB session, which has ended by then.
-- **`Store.AfterCommit(ctx, fn)` is public.** A handler or a flow can queue its own callback. On a store that is not bound to a transaction it runs `fn` at once.
-- **Callbacks run synchronously**, before `Transaction` returns, in the calling goroutine.
-- **A callback's panic is recovered.** `Store.runCommitted` wraps each callback. A panic is logged at Error under the `store` component (when the store has a `Telemetry`), the callbacks queued behind it still run, and `Transaction` returns nil because the write is committed. The same wrapper runs a callback called at once on an unbound store. Handler panics on the `created` and `updated` points never get this far: the dispatcher recovers them first.
-- **Adapter-level transactions are not seen.** Only `Store.Transaction` owns a queue. A transaction opened directly on the adapter around store calls does not delay the notifications of those calls.
+- A queue per attempt: MongoDB may run the transaction callback more than once. Each attempt gets a fresh queue, and only the queue of the attempt that committed is run, so a retried write is reported once.
+- The context: callbacks get the context of the `Store.Transaction` call. The callback's own context carries the MongoDB session, which has ended by then.
+- `Store.AfterCommit(ctx, fn)` is public. A handler or a flow can queue its own callback. On a store that is not bound to a transaction it runs `fn` at once.
+- Callbacks run synchronously, before `Transaction` returns, in the calling goroutine.
+- A callback's panic is recovered. `Store.runCommitted` wraps each callback. A panic is logged at Error under the `store` component (when the store has a `Telemetry`), the callbacks queued behind it still run, and `Transaction` returns nil because the write is committed. The same wrapper runs a callback called at once on an unbound store. Handler panics on the `created` and `updated` points never get this far: the dispatcher recovers them first.
+- Adapter-level transactions are not seen. Only `Store.Transaction` owns a queue. A transaction opened directly on the adapter around store calls does not delay the notifications of those calls.
 
 ### What a rollback does not undo
 
 A rollback does not undo these writes:
 
-- **Key-value writes.** A hook that writes to `KeyValueStorage` (Redis, a KV-backed token) leaves that write behind. Only database writes through `HookContext.Tx` are covered.
-- **Writes through `Auth.Store` or `Auth.DB`**, as described above.
-- **Adapter calls made with a context other than `hctx.Ctx`** on MongoDB.
-- **Outside side effects.** An email or a webhook call sent from a data hook can't be recalled. These belong in Tier 2.
-- **Rate-limit counters.** `RunBefore` checks a point's rate limit before the handlers run, through a store that is never bound to a transaction. An attempt that is later rolled back still counts. This is intended: the limit is on attempts.
-- **The caller's model.** `Store.create` reads the before hook's rewrite back into the model and the caller's `CreateUser` has already set its id and timestamps. After a failed create the model keeps those values for a row that does not exist.
-- **`HookContext.Values`** and any other in-memory state a handler changed.
+- Key-value writes: a hook that writes to `KeyValueStorage` (Redis, a KV-backed token) leaves that write behind. Only database writes through `HookContext.Tx` are covered.
+- Writes through `Auth.Store` or `Auth.DB`, as described above.
+- Adapter calls made with a context other than `hctx.Ctx` on MongoDB.
+- Outside side effects: an email or a webhook call sent from a data hook can't be recalled. These belong in Tier 2.
+- Rate-limit counters: `RunBefore` checks a point's rate limit before the handlers run, through a store that is never bound to a transaction. An attempt that is later rolled back still counts. This is intended: the limit is on attempts.
+- The caller's model: `Store.create` reads the before hook's rewrite back into the model and the caller's `CreateUser` has already set its id and timestamps. After a failed create the model keeps those values for a row that does not exist.
+- `HookContext.Values` and any other in-memory state a handler changed.
 
 ### Limits to know
 
 These limits apply:
 
-- **After-commit delivery is best effort.** The queue is in memory. A process that stops between the commit and the callbacks never runs them. There is no outbox in core; see the decision below.
-- **The in-transaction after points are audited inside the transaction.** `data.user.afterCreate` and `data.user.afterUpdate` are declared with an `AuditSpec`. `RunAfterTx` writes the event through `HookContext.Tx`, so it commits or rolls back with the row, and a failed audit insert fails the write. The after-commit points carry no spec, so a write is recorded once. See `../telemetry/audit.md`.
-- **A hook can run more than once on MongoDB.** The Mongo adapter uses `session.WithTransaction`, which runs its callback again on a transient error. A hooked write and its hooks are inside that callback. Writes through `HookContext.Tx` and `Tx.DB()` are rolled back between attempts, so they are unaffected. Anything else a hook does is repeated.
-- **Hooked writes need transaction support.** A write to a table that fires hooks always opens a transaction. MongoDB only supports transactions on a replica set or sharded cluster, so the MongoDB adapter requires one. `Boot` fails on a standalone server (`behemoth.TransactionChecker`, see [`../database/adapters/transactions.md`](../database/adapters/transactions.md)).
-- **Hooks hold the transaction open.** A slow handler keeps locks for as long as it runs. On SQLite that blocks every other writer.
-- **Hooks fire only for `users`.** The transaction rules apply to any table that gains hook points in `coreDataHookPoints`. The `auth.session.*` and `token.*` points are not data points: the session and token managers fire them as Tier 2 points, so `sessions` and `tokens` have no entry there. The managers build a `HookContext` per dispatch (`hookContext` in `auth/session.go`) with the point, the phase, the operation's `Values`, the request and the `AuthContext` that `Boot` passes to their constructors. `Tx` is nil.
+- After-commit delivery is best effort. The queue is in memory. A process that stops between the commit and the callbacks never runs them. There is no outbox in core; see the decision below.
+- The in-transaction after points are audited inside the transaction. `data.user.afterCreate` and `data.user.afterUpdate` are declared with an `AuditSpec`. `RunAfterTx` writes the event through `HookContext.Tx`, so it commits or rolls back with the row, and a failed audit insert fails the write. The after-commit points carry no spec, so a write is recorded once. See `../telemetry/audit.md`.
+- A hook can run more than once on MongoDB. The Mongo adapter uses `session.WithTransaction`, which runs its callback again on a transient error. A hooked write and its hooks are inside that callback. Writes through `HookContext.Tx` and `Tx.DB()` are rolled back between attempts, so they are unaffected. Anything else a hook does is repeated.
+- Hooked writes need transaction support. A write to a table that fires hooks always opens a transaction. MongoDB only supports transactions on a replica set or sharded cluster, so the MongoDB adapter requires one. `Boot` fails on a standalone server (`behemoth.TransactionChecker`, see [`../database/adapters/transactions.md`](../database/adapters/transactions.md)).
+- Hooks hold the transaction open. A slow handler keeps locks for as long as it runs. On SQLite that blocks every other writer.
+- Hooks fire only for `users`. The transaction rules apply to any table that gains hook points in `coreDataHookPoints`. The `auth.session.*` and `token.*` points are not data points: the session and token managers fire them as Tier 2 points, so `sessions` and `tokens` have no entry there. The managers build a `HookContext` per dispatch (`hookContext` in `auth/session.go`) with the point, the phase, the operation's `Values`, the request and the `AuthContext` that `Boot` passes to their constructors. `Tx` is nil.
 
 ### Data hooks run inside the write's transaction
 

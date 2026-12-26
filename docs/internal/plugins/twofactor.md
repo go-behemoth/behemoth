@@ -28,9 +28,9 @@ The plugin imports `phonenumber` for `Parse` only: an SMS method's number is the
 
 A method row holds:
 
-- **`secret` and `pending_secret`** for TOTP, both sealed with `Store.Seal` (`v<version>:<base64>`) and bound to the user: the purpose `twofactor.totp_secret`, the user's id as the owner (`secretBinding`). A secret copied into another user's row does not open. The binding names no column, because `Confirm` moves the sealed value from `pending_secret` to `secret`. A user with TOTP on keeps signing in with `secret` while a new setup is in progress.
-- **`destination`** for email and SMS: the address or number the setup code went to, read back from the code's metadata at `Confirm`.
-- **`last_step`**, the time step of the last TOTP code that passed. `Confirm` sets it to the confirming code's step, so the code that turned TOTP on can't also sign in.
+- `secret` and `pending_secret` for TOTP, both sealed with `Store.Seal` (`v<version>:<base64>`) and bound to the user: the purpose `twofactor.totp_secret`, the user's id as the owner (`secretBinding`). A secret copied into another user's row does not open. The binding names no column, because `Confirm` moves the sealed value from `pending_secret` to `secret`. A user with TOTP on keeps signing in with `secret` while a new setup is in progress.
+- `destination` for email and SMS: the address or number the setup code went to, read back from the code's metadata at `Confirm`.
+- `last_step`, the time step of the last TOTP code that passed. `Confirm` sets it to the confirming code's step, so the code that turned TOTP on can't also sign in.
 
 The three tables reference `users.id` with a cascade, and `onUserDelete` deletes the rows in `data.user.beforeDelete` through `hctx.Tx`, for MongoDB and for SQLite without foreign keys.
 
@@ -57,12 +57,12 @@ The codes sent by email and SMS are rows of `verification_codes`, issued by `Aut
 
 The flows follow these rules:
 
-- **`Confirm` fires its points itself**, not through `WithLifecycle`: its caller gets the recovery codes, and the after point's result (`*EnableResult`) must not hold them.
-- **The method row and the first set of recovery codes are one transaction** (`enable`), so a user is never left with a method and no codes. "First" is decided inside it: no confirmed row before this one.
-- **The other sessions end after the transaction**, through `SessionManager.RevokeAllForUser` with the caller's session excepted. The session manager is not part of the store's transaction. If the revoke fails, `Confirm` returns the error and the method stays on.
-- **`upsertMethod` creates or updates a method row.** Of two calls that create one at once, the second hits the unique index and updates the first's row.
-- **A recovery code is ten symbols of Crockford's base32.** A random byte modulo 32 picks each symbol uniformly. A code is normalized before hashing: uppercase, without dashes or spaces, with `O` read as `0` and `I` and `L` as `1`.
-- **`Disable` accepts a method `Options.Methods` no longer offers,** so a user can turn off what an application stopped offering.
+- `Confirm` fires its points itself, not through `WithLifecycle`: its caller gets the recovery codes, and the after point's result (`*EnableResult`) must not hold them.
+- The method row and the first set of recovery codes are one transaction (`enable`), so a user is never left with a method and no codes. "First" is decided inside it: no confirmed row before this one.
+- The other sessions end after the transaction, through `SessionManager.RevokeAllForUser` with the caller's session excepted. The session manager is not part of the store's transaction. If the revoke fails, `Confirm` returns the error and the method stays on.
+- `upsertMethod` creates or updates a method row. Of two calls that create one at once, the second hits the unique index and updates the first's row.
+- A recovery code is ten symbols of Crockford's base32. A random byte modulo 32 picks each symbol uniformly. A code is normalized before hashing: uppercase, without dashes or spaces, with `O` read as `0` and `I` and `L` as `1`.
+- `Disable` accepts a method `Options.Methods` no longer offers, so a user can turn off what an application stopped offering.
 
 ## Signing in
 
@@ -70,8 +70,8 @@ The flows follow these rules:
 
 `onCredentialsVerified` runs on `auth.signIn.credentialsVerified`, which every sign-in fires with `userID` and `factor`. A user without a confirmed method passes untouched. Otherwise `usable` decides what the sign-in may use:
 
-- **A confirmed method that `Options.Methods` offers, and whose name is not among the session's factors.** The method names are the factor names (`email`, `sms`, `totp`), so the channel rule of [ADR-0009](../decisions/0009-recording-the-factors-of-a-session.md) is a comparison of strings.
-- **Recovery codes, when the user has one left.** They count after any first factor.
+- A confirmed method that `Options.Methods` offers, and whose name is not among the session's factors. The method names are the factor names (`email`, `sms`, `totp`), so the channel rule of [ADR-0009](../decisions/0009-recording-the-factors-of-a-session.md) is a comparison of strings.
+- Recovery codes, when the user has one left. They count after any first factor.
 
 An empty list refuses the sign-in with `two_factor_same_channel`; the sign-in flows report it through `FailIfRejected` as `rejected_by_hook`. Otherwise the handler sets `requireStepUp`.
 
@@ -92,9 +92,9 @@ An empty list refuses the sign-in with `two_factor_same_channel`; the sign-in fl
 
 `spend` makes each kind of code work once:
 
-- **TOTP:** `totp.Check` against the opened secret, then `last_step` is set to the matched step by an update guarded on `last_step` being lower. Two requests with one code, and a code that came again, find the guard failed.
-- **A sent code:** `Codes.Consume`, then the metadata's `session_id` must be the caller's session. The consume comes first, so another session's attempt spends the code.
-- **A recovery code:** every unused code of the user is compared, without stopping at a match, and the match is marked used by an update guarded on `used_at` being NULL. A code made under a version the key manager no longer holds can't be checked, and is passed over. When no code matches and one was passed over, `spend` returns the key manager's error as the cause, and `Verify` gives it to the `verifyFailed` event.
+- TOTP: `totp.Check` against the opened secret, then `last_step` is set to the matched step by an update guarded on `last_step` being lower. Two requests with one code, and a code that came again, find the guard failed.
+- A sent code: `Codes.Consume`, then the metadata's `session_id` must be the caller's session. The consume comes first, so another session's attempt spends the code.
+- A recovery code: every unused code of the user is compared, without stopping at a match, and the match is marked used by an update guarded on `used_at` being NULL. A code made under a version the key manager no longer holds can't be checked, and is passed over. When no code matches and one was passed over, `spend` returns the key manager's error as the cause, and `Verify` gives it to the `verifyFailed` event.
 
 ### The failure count
 
@@ -108,8 +108,8 @@ An empty list refuses the sign-in with `two_factor_same_channel`; the sign-in fl
 
 The plugin keeps values of both kinds that depend on a version of the master secret, and implements both interfaces of [ADR-0016](../decisions/0016-retiring-a-version-of-the-master-secret.md) (`key_versions.go`):
 
-- **TOTP secrets** (`core.SealedValuesPlugin`): `SealPurposes` lists `twofactor.totp_secret`. `Reseal` moves `pending_secret` first, then `secret`, with `Store.ResealColumn` and the user's id as the owner. A confirmation moves a pending secret to `secret`, so a value that moves during the first column is read with the second.
-- **Recovery codes** (`core.HashedValuesPlugin`): `CountHashed` counts the codes hashed under a version that aren't used, and `DropHashed` deletes them. A used code is never checked again, so it stays. Their users keep their methods, and generate new codes. A user who had only those codes left has lost the second step, as after using them all, and needs a [Reset](#reset).
+- TOTP secrets (`core.SealedValuesPlugin`): `SealPurposes` lists `twofactor.totp_secret`. `Reseal` moves `pending_secret` first, then `secret`, with `Store.ResealColumn` and the user's id as the owner. A confirmation moves a pending secret to `secret`, so a value that moves during the first column is read with the second.
+- Recovery codes (`core.HashedValuesPlugin`): `CountHashed` counts the codes hashed under a version that aren't used, and `DropHashed` deletes them. A used code is never checked again, so it stays. Their users keep their methods, and generate new codes. A user who had only those codes left has lost the second step, as after using them all, and needs a [Reset](#reset).
 
 The methods need `Init` to have run, and return a configuration error before it. `TestTwoFactorMovesItsValuesOffAVersion` (`tests/plugins/key_versions_test.go`) moves both secrets and drops the codes, then signs in with TOTP and finishes a setup on an app without the old version.
 
@@ -117,10 +117,10 @@ The methods need `Init` to have run, and return a configuration error before it.
 
 `routes.go` holds the routes, and each handler decodes, calls one flow, and encodes, as [`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md) asks:
 
-- **The input types decode themselves** (`EnrollRequest.FromMap` and the others), so a field of the wrong type is refused the same way from any transport that hands the flow a map.
-- **No route has a session middleware.** Each flow reads the caller: `Access` for the setup flows, `pending` for the challenge flows. The answers for a missing, pending, or stale session are the flows' own errors.
-- **`POST /two-factor/verify` answers with `httpapi.WriteSignIn`,** so a client reads the body of a finished sign-in and gets the new token by the configured delivery. Under the cookie deliveries, that sets the cookie again with the active session's expiry.
-- **Every answer is marked `Cache-Control: no-store`,** since each is about one account and some carry a secret, recovery codes, or a token.
+- The input types decode themselves (`EnrollRequest.FromMap` and the others), so a field of the wrong type is refused the same way from any transport that hands the flow a map.
+- No route has a session middleware. Each flow reads the caller: `Access` for the setup flows, `pending` for the challenge flows. The answers for a missing, pending, or stale session are the flows' own errors.
+- `POST /two-factor/verify` answers with `httpapi.WriteSignIn`, so a client reads the body of a finished sign-in and gets the new token by the configured delivery. Under the cookie deliveries, that sets the cookie again with the active session's expiry.
+- Every answer is marked `Cache-Control: no-store`, since each is about one account and some carry a secret, recovery codes, or a token.
 
 ## Tests
 

@@ -9,8 +9,6 @@ The code lives in:
 - `messaging/post.go`: `MailPoster` and `SMSPoster`, the senders that need no application code
 - `engine/init.go`: `Boot` builds it from `BootConfig.Mail`
 
----
-
 ## Two layers
 
 | Layer | Who writes it | What it does |
@@ -53,10 +51,10 @@ A worker runs `sender.Send` under `context.WithTimeout(queued.ctx, SendTimeout)`
 
 The worker behaves as follows:
 
-- **The context keeps its values and loses its cancellation.** The request is usually over by the time the worker runs, and its context is canceled then. The values stay so that the log line carries the request ID.
-- **The lock is held across the channel send.** `SendAsync` and `Close` take the same mutex, and the send is non-blocking, so a message can't be written to a closed channel.
-- **`Close` closes the channel and waits for the workers,** or for its context. Messages already queued are sent. `Instance.Close` closes both queues at shutdown, and a `Boot` that fails closes them before it returns. `Close` is a method of `DefaultMailer` and `DefaultSMS`, not of `core.Mailer` and `core.SMS`: see [Only the instance closes the queues](#only-the-instance-closes-the-queues).
-- **A queue with nothing to send is not named.** `pending` counts the messages queued or being sent. `SendAsync` adds one in the same locked section as the channel send, and a worker removes it once the send is counted and logged. When it is zero, `Close` returns nil once the workers have seen the closed channel, without a select on its context. With a context that has already ended, a select would almost always pick the context, because the goroutine waiting for the workers has not run yet. Every call checks `pending`, not only the one that closes the channel.
+- The context keeps its values and loses its cancellation. The request is usually over by the time the worker runs, and its context is canceled then. The values stay so that the log line carries the request ID.
+- The lock is held across the channel send. `SendAsync` and `Close` take the same mutex, and the send is non-blocking, so a message can't be written to a closed channel.
+- `Close` closes the channel and waits for the workers, or for its context. Messages already queued are sent. `Instance.Close` closes both queues at shutdown, and a `Boot` that fails closes them before it returns. `Close` is a method of `DefaultMailer` and `DefaultSMS`, not of `core.Mailer` and `core.SMS`: see [Only the instance closes the queues](#only-the-instance-closes-the-queues).
+- A queue with nothing to send is not named. `pending` counts the messages queued or being sent. `SendAsync` adds one in the same locked section as the channel send, and a worker removes it once the send is counted and logged. When it is zero, `Close` returns nil once the workers have seen the closed channel, without a select on its context. With a context that has already ended, a select would almost always pick the context, because the goroutine waiting for the workers has not run yet. Every call checks `pending`, not only the one that closes the channel.
 
 ### What it is not
 
@@ -90,10 +88,10 @@ The queues are separate so that a slow mail provider does not delay a code that 
 
 Rules for a change:
 
-- **The body's keys are a contract.** Add a key, and never rename or remove one. `messaging/testdata` holds the body of every kind, and a test compares each with what a receiver gets.
-- **A new `MailKind` or `SMSKind` needs a saved body.** The test reads the kinds from the source of `core`, and fails for one without a body. Add the kind to the table in `message-posting.md` too.
-- **`Data` and `Metadata` pass through unchanged.** A key that a plugin puts in `Data` is then a key of the body, so write it in snake case.
-- **No error holds a part of the message, the URL's query, or the secret.** The queue logs the error of a background send.
+- The body's keys are a contract. Add a key, and never rename or remove one. `messaging/testdata` holds the body of every kind, and a test compares each with what a receiver gets.
+- A new `MailKind` or `SMSKind` needs a saved body. The test reads the kinds from the source of `core`, and fails for one without a body. Add the kind to the table in `message-posting.md` too.
+- `Data` and `Metadata` pass through unchanged. A key that a plugin puts in `Data` is then a key of the body, so write it in snake case.
+- No error holds a part of the message, the URL's query, or the secret. The queue logs the error of a background send.
 
 The constructors don't load the secret, since they have no context. `CheckSecret` does, and a composition root calls it before `Boot`.
 

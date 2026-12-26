@@ -1,6 +1,6 @@
 # Telemetry
 
-This folder explains how behemoth reports what it does: log lines, audit events, metrics, and trace spans. The four share one package, one configuration value and one set of names, and each has a document of its own.
+This folder explains how Behemoth reports what it does: log lines, audit events, metrics, and trace spans. The four share one package, one configuration value and one set of names, and each has a document of its own.
 
 For how to configure and read them from an application, see [`../../api/telemetry.md`](../../api/telemetry.md). These documents describe the code behind that API.
 
@@ -20,8 +20,6 @@ The code lives in:
 - `telemetry/adapters/otel/`: the OpenTelemetry backend, in its own module.
 - `store/audit.go`, `store/instrument.go`, `models/audit.go`: the audit log's storage, and the wrapper that measures and traces database operations.
 - `httpapi/router.go`, `engine/init.go`, `auth/`: the call sites.
-
----
 
 ## The shape
 
@@ -86,7 +84,7 @@ New call sites take their names from the constants or add one there. An attribut
 
 ## Seen working
 
-`examples/init` wires all four: text logs on stdout, the audit table, and OTLP export of traces and metrics when an endpoint is set (`telemetry.go` in the example). Run against PostgreSQL and Jaeger, one sign-up through the route produces this trace. The first span is gin's own tracing middleware; the rest are behemoth's.
+`examples/init` wires all four: text logs on stdout, the audit table, and OTLP export of traces and metrics when an endpoint is set (`telemetry.go` in the example). Run against PostgreSQL and Jaeger, one sign-up through the route produces this trace. The first span is gin's own tracing middleware; the rest are Behemoth's.
 
 ```
 POST /api/auth/sign-up/email                                  (otelgin)

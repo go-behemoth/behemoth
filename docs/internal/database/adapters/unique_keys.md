@@ -14,8 +14,8 @@ The code lives in:
 
 ## Two steps
 
-1. **The adapter names the key's columns.** A duplicate key error carries `Columns`: the canonical names of the columns of the key, in the key's order, or nil when the adapter can't tell.
-2. **The store answers a column declared unique with its code.** When the columns are one column that the schema declares unique, `Store.create` and `Store.update` return `errs.NewTaken`. That error is a conflict (409) with the column's code, `<column>_taken` unless the column's `ConflictCode` says otherwise. The duplicate key error stays in the chain as its `Original`.
+1. The adapter names the key's columns. A duplicate key error carries `Columns`: the canonical names of the columns of the key, in the key's order, or nil when the adapter can't tell.
+2. The store answers a column declared unique with its code. When the columns are one column that the schema declares unique, `Store.create` and `Store.update` return `errs.NewTaken`. That error is a conflict (409) with the column's code, `<column>_taken` unless the column's `ConflictCode` says otherwise. The duplicate key error stays in the chain as its `Original`.
 
 Every write through the store gets the column's code: a sign-up, `SetUsername`, `UpdateUser`, another plugin's write. No flow needs to know the unique columns other plugins contribute.
 
@@ -35,8 +35,8 @@ A unique violation names the key in one of two forms, depending on the engine:
 
 Physical columns are mapped back to canonical names through the resolver (`CanonicalColumns`). A name goes through two steps:
 
-1. **The declared keys.** The resolver lists each table's unique keys (`UniqueKeys`). A unique index is matched by its declared name. A column declared unique is matched by the name the migration drivers give its key, `<table>_<column>_key` from physical names (`UniqueKeyName`). PostgreSQL cuts the name to 63 bytes, and MySQL (64) and SQL Server (128) end a name over their limit with a hash of the full name. The MySQL and SQL Server drivers name their keys with `UniqueKeyName`, so the two can't drift apart. The PostgreSQL driver passes the full name and lets the server cut it.
-2. **The catalog.** A name that matches no declared key belongs to a key the application or the database named, such as the primary key or a table created by hand. `CatalogQuery` reads its columns from `pg_index`, `information_schema.STATISTICS`, or `sys.index_columns`. The lookup runs only on such an error, so nothing is cached.
+1. The declared keys: the resolver lists each table's unique keys (`UniqueKeys`). A unique index is matched by its declared name. A column declared unique is matched by the name the migration drivers give its key, `<table>_<column>_key` from physical names (`UniqueKeyName`). PostgreSQL cuts the name to 63 bytes, and MySQL (64) and SQL Server (128) end a name over their limit with a hash of the full name. The MySQL and SQL Server drivers name their keys with `UniqueKeyName`, so the two can't drift apart. The PostgreSQL driver passes the full name and lets the server cut it.
+2. The catalog: a name that matches no declared key belongs to a key the application or the database named, such as the primary key or a table created by hand. `CatalogQuery` reads its columns from `pg_index`, `information_schema.STATISTICS`, or `sys.index_columns`. The lookup runs only on such an error, so nothing is cached.
 
 When neither step explains the name, `Columns` stays nil and the error is the duplicate key error it was before.
 
@@ -60,9 +60,9 @@ A unique index, a primary key, and a key the adapter could not name stay duplica
 
 ## Limits to know
 
-- **A message can change.** SQLite's, MySQL's and SQL Server's errors are read from their text. A server that translates its messages (MySQL's `lc_messages`, SQL Server's `SET LANGUAGE`) can make the name unreadable, and the error then names no columns.
-- **A direct write gets no conflict.** A plugin that writes through the adapter gets the duplicate key error with its columns, not the column's code.
-- **The public message is generic:** "username is already taken". A flow that wants its own message checks first, as the username plugin does, and the store's answer covers the race.
+- A message can change. SQLite's, MySQL's and SQL Server's errors are read from their text. A server that translates its messages (MySQL's `lc_messages`, SQL Server's `SET LANGUAGE`) can make the name unreadable, and the error then names no columns.
+- A direct write gets no conflict. A plugin that writes through the adapter gets the duplicate key error with its columns, not the column's code.
+- The public message is generic: "username is already taken". A flow that wants its own message checks first, as the username plugin does, and the store's answer covers the race.
 
 ## Tests
 

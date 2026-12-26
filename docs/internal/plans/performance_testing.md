@@ -563,19 +563,19 @@ A closed-model generator waits for each response before it sends the next reques
 
 ## Alternatives considered
 
-- **A dashboard of benchmark results over time,** such as github-action-benchmark. Deferred: a `benchstat` table per pull request covers the first need, and a chart of timings from shared runners would show their noise.
-- **An in-memory `behemoth.Database` for allocation budgets without a driver.** Deferred, see [Open questions](#open-questions).
-- **wrk or hey for load tests.** Rejected: both are closed-model, so their latency numbers are low when the server slows down. vegeta is open-model and fits a test of one route. k6 is chosen because a scenario chains requests, such as a sign-in and then requests with its token.
-- **Load tests on GitHub's shared runners.** Rejected, see [CI](#ci).
+- A dashboard of benchmark results over time, such as github-action-benchmark. Deferred: a `benchstat` table per pull request covers the first need, and a chart of timings from shared runners would show their noise.
+- An in-memory `behemoth.Database` for allocation budgets without a driver. Deferred, see [Open questions](#open-questions).
+- wrk or hey for load tests: Rejected: both are closed-model, so their latency numbers are low when the server slows down. vegeta is open-model and fits a test of one route. k6 is chosen because a scenario chains requests, such as a sign-in and then requests with its token.
+- Load tests on GitHub's shared runners: Rejected, see [CI](#ci).
 
 ## Open questions
 
-- **The headroom of allocation budgets on driver paths.** 15% is a guess, and a driver update could move the count by more.
-- **An in-memory `Database` for budgets.** It would give exact allocation budgets for whole flows, without the driver. It would also be a second implementation of the `Database` contract to keep right.
-- **The machine for load tests.** It has to be the same machine each time, with fixed power settings: a self-hosted runner, or a cloud machine of a fixed type. Who owns it is open.
-- **The pass criteria of the load scenarios.** They are set after the first baseline. For example, the rate at which p99 passes its limit must not drop by more than 10%.
-- **Why session check throughput on SQLite falls past 8 goroutines.** The profile shows cgo calls and runtime spinning, not Behemoth. The flow benchmark on PostgreSQL shows whether Behemoth scales past that point.
-- **The default Argon2id parameters.** `DefaultParams` is the second option RFC 9106 recommends: 64 MiB, 3 iterations, and 4 lanes. OWASP's minimum is lower (19 MiB, 2 iterations, 1 lane), which fits more than three times the hashes in flight in the same memory, at a cost in resistance to guessing. Whether to change the default, or to document the trade-off, is still open. `PasswordLimit` bounds the memory, and the params decide how many hashes fit in it.
+- The headroom of allocation budgets on driver paths. 15% is a guess, and a driver update could move the count by more.
+- An in-memory `Database` for budgets: it would give exact allocation budgets for whole flows, without the driver. It would also be a second implementation of the `Database` contract to keep right.
+- The machine for load tests: it has to be the same machine each time, with fixed power settings: a self-hosted runner, or a cloud machine of a fixed type. Who owns it is open.
+- The pass criteria of the load scenarios: they are set after the first baseline. For example, the rate at which p99 passes its limit must not drop by more than 10%.
+- Why session check throughput on SQLite falls past 8 goroutines. The profile shows cgo calls and runtime spinning, not Behemoth. The flow benchmark on PostgreSQL shows whether Behemoth scales past that point.
+- The default Argon2id parameters: `DefaultParams` is the second option RFC 9106 recommends: 64 MiB, 3 iterations, and 4 lanes. OWASP's minimum is lower (19 MiB, 2 iterations, 1 lane), which fits more than three times the hashes in flight in the same memory, at a cost in resistance to guessing. Whether to change the default, or to document the trade-off, is still open. `PasswordLimit` bounds the memory, and the params decide how many hashes fit in it.
 
 ## Implementation steps
 
@@ -598,12 +598,12 @@ Steps 1 to 3 need no new infrastructure, and they bring the checks that can fail
 These entries in `docs/ongoing.md` affect the plan:
 
 - Scenario 2 is the regression test of the bound that closed M28. Run in a container without a CPU limit and without `GOMEMLIMIT`, it shows the default of `GOMAXPROCS` hashes that ADR-0019 leaves in place.
-- **L55, "The key manager benchmarks time its construction".** Step 1 resolves it and removes the entry.
-- **L56, "Key lookups contend on the key manager's read lock".** The parallel key manager benchmark measures it. Today it is under 1% of a session check.
-- **L23, "`UpdateAge` has no default, and a large value writes on every request".** The session check benchmark with `UpdateAge` set measures the write.
-- **L27, "After-commit callbacks run synchronously".** The sign-up benchmark with a slow `data.user.created` handler measures the delay.
-- **L29, "The logger cannot say whether a level is enabled".** An allocation budget with a logger on the SQL adapter shows its cost.
-- **L54, "A purge deletes all of its rows in one statement".** The soak test measures a purge on tables that have grown.
-- **M1, "A link request for a known email takes longer than one for an unknown email".** The timing parity checks cover the flows it lists.
-- **M12, "A data hook that reads before the write can fail with "database is locked" on SQLite".** Parallel benchmarks of writing flows on SQLite open the database with `_txlock=immediate`.
-- **M13, "The store does not retry on a deadlock error".** Load tests on MySQL and SQL Server may hit it.
+- L55, "The key manager benchmarks time its construction". Step 1 resolves it and removes the entry.
+- L56, "Key lookups contend on the key manager's read lock". The parallel key manager benchmark measures it. Today it is under 1% of a session check.
+- L23, "`UpdateAge` has no default, and a large value writes on every request". The session check benchmark with `UpdateAge` set measures the write.
+- L27, "After-commit callbacks run synchronously": the sign-up benchmark with a slow `data.user.created` handler measures the delay.
+- L29, "The logger cannot say whether a level is enabled". An allocation budget with a logger on the SQL adapter shows its cost.
+- L54, "A purge deletes all of its rows in one statement". The soak test measures a purge on tables that have grown.
+- M1, "A link request for a known email takes longer than one for an unknown email". The timing parity checks cover the flows it lists.
+- M12, "A data hook that reads before the write can fail with "database is locked" on SQLite". Parallel benchmarks of writing flows on SQLite open the database with `_txlock=immediate`.
+- M13, "The store does not retry on a deadlock error". Load tests on MySQL and SQL Server may hit it.

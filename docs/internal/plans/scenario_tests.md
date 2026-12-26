@@ -261,9 +261,9 @@ Two machines can disagree on the time, and neither way above imitates that. A ch
 
 `lab.Client` records each request and its answer. An answer has one of three outcomes:
 
-- **Done:** the server said that it succeeded.
-- **Refused:** the server said that it did not.
-- **Unknown:** the connection ended, the request timed out, or the answer was a 5xx. The change may be saved or not, and both are right.
+- Done: the server said that it succeeded.
+- Refused: the server said that it did not.
+- Unknown: the connection ended, the request timed out, or the answer was a 5xx. The change may be saved or not, and both are right.
 
 At the end of a scenario, the lab ends every fault and checks these rules against the record:
 
@@ -420,8 +420,8 @@ Scenarios 22 and 23 skip MongoDB, which has no migration driver. The drivers of 
 
 ## CI
 
-- **Pull requests:** the "other" group of the integration job runs every package of `tests/` that it finds, so it runs the lab with its defaults: SQLite, no Redis, `net/http`, and one replica as a process. The scenarios with the fake clock run there too. A scenario that needs a Redis or a second replica gets it there as well. The package has to stay under a minute there.
-- **Every night, and by hand:** a new workflow runs each database as a job of its own, with Redis and two replicas in containers. Two more jobs run on SQLite. One goes through the other four routers, and one has the race detector, which no other workflow uses. One job per gateway runs on PostgreSQL. The other databases run without a gateway, because a gateway doesn't see the database. A failed job uploads the artifact folder.
+- Pull requests: the "other" group of the integration job runs every package of `tests/` that it finds, so it runs the lab with its defaults: SQLite, no Redis, `net/http`, and one replica as a process. The scenarios with the fake clock run there too. A scenario that needs a Redis or a second replica gets it there as well. The package has to stay under a minute there.
+- Every night, and by hand: a new workflow runs each database as a job of its own, with Redis and two replicas in containers. Two more jobs run on SQLite. One goes through the other four routers, and one has the race detector, which no other workflow uses. One job per gateway runs on PostgreSQL. The other databases run without a gateway, because a gateway doesn't see the database. A failed job uploads the artifact folder.
 
 The nightly run doesn't block a merge. SQL Server 2025 and MongoDB 8 don't run on GitHub's runners (M31), so they stay out there too.
 

@@ -18,9 +18,9 @@ The code lives in:
 
 ## Place among other packages
 
-`telemetry` imports the root package (for `behemoth.M` and `behemoth.Model`) and `errs` (for `DomainError`). It imports nothing else from behemoth, so every other package can import it: `core`, `store`, `crypto`, `auth`, `migration`, and the adapter modules.
+`telemetry` imports the root package (for `behemoth.M` and `behemoth.Model`) and `errs` (for `DomainError`). It imports nothing else from Behemoth, so every other package can import it: `core`, `store`, `crypto`, `auth`, `migration`, and the adapter modules.
 
-It relates to the error taxonomy in two ways. It follows the same split: behemoth owns interfaces and names, something external does the work. And `ErrorFields` is the bridge between them, turning a `DomainError` into log fields.
+It relates to the error taxonomy in two ways. It follows the same split: Behemoth owns interfaces and names, something external does the work. And `ErrorFields` is the bridge between them, turning a `DomainError` into log fields.
 
 `core.AuditSpec` stayed in `core`, next to `HookPointDef`, because it is part of a hook point's declaration and not of a sink.
 
@@ -68,10 +68,10 @@ guardedLogger          copies and redacts the fields,              (telemetry.Ne
 backend                slogLogger, an OpenTelemetry adapter, the application's own Logger
 ```
 
-- **`guardedLogger`** is unexported and is applied by `New` only. It is the one place redaction and request correlation happen, so a backend cannot receive an unredacted field and no call site adds the request ID by hand.
-- **`namedLogger`** sits outside the guard, so its `component` field passes through redaction like any other field.
-- **Copies.** Both wrappers build a new map. A caller's `behemoth.M` is never modified, so a call site can reuse the map after logging.
-- **No-op short circuit.** `guard` and `Named` return `NoOpLogger{}` for a nil or no-op logger, so a deployment without a logger pays for one interface call per line and no map copy.
+- `guardedLogger` is unexported and is applied by `New` only. It is the one place redaction and request correlation happen, so a backend cannot receive an unredacted field and no call site adds the request ID by hand.
+- `namedLogger` sits outside the guard, so its `component` field passes through redaction like any other field.
+- Copies: both wrappers build a new map. A caller's `behemoth.M` is never modified, so a call site can reuse the map after logging.
+- No-op short circuit: `guard` and `Named` return `NoOpLogger{}` for a nil or no-op logger, so a deployment without a logger pays for one interface call per line and no map copy.
 
 ### Redaction
 
@@ -129,9 +129,9 @@ Further keys were added with the logging phase: `FieldMethod`, `FieldRoute`, `Fi
 
 ## Request ID
 
-`Router.withRequestScope`, the outermost wrapper of every behemoth route, assigns the ID. `Router.requestID` picks it in this order:
+`Router.withRequestScope`, the outermost wrapper of every Behemoth route, assigns the ID. `Router.requestID` picks it in this order:
 
-1. The ID already on the context. An application whose own middleware assigns request IDs calls `telemetry.ContextWithRequestID` and behemoth keeps that value.
+1. The ID already on the context. An application whose own middleware assigns request IDs calls `telemetry.ContextWithRequestID` and Behemoth keeps that value.
 2. The value of the request header `RouterConfig.RequestIDHeader` (default `X-Request-ID`), when `telemetry.ValidRequestID` accepts it.
 3. `telemetry.NewRequestID()`: 16 random bytes, hex encoded.
 

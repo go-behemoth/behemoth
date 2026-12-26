@@ -1,6 +1,6 @@
 # Telemetry plan: logging, audit, metrics, and tracing
 
-This document is the record of how behemoth's telemetry was planned and built. All six phases are done. It keeps what the per-topic documents do not: the overall shape, where the result differs from the first plan, the decisions made before the work started, and what was left out on purpose.
+This document is the record of how Behemoth's telemetry was planned and built. All six phases are done. It keeps what the per-topic documents do not: the overall shape, where the result differs from the first plan, the decisions made before the work started, and what was left out on purpose.
 
 To learn how the code works, start at [`telemetry.md`](telemetry.md). This document is for the question "why is it built this way".
 
@@ -29,10 +29,10 @@ Behemoth's part is a thin layer: interfaces, names, and conventions. A real back
 
 Notes on backends:
 
-- **Stdout** is the slog logger with a text or JSON handler.
-- **Zap and zerolog** plug in through their slog handlers. They need no adapter of their own.
-- **Jaeger** has no adapter of its own. Jaeger's client libraries are deprecated and Jaeger ingests OTLP, so it is the OpenTelemetry adapter with an OTLP exporter pointed at a Jaeger endpoint.
-- **Exporter lifecycle** belongs to the application. It creates the providers and exporters, passes them to the adapter, and flushes and shuts them down. This matches the HTTP ownership boundary described in `docs/internal/http/request_routing.md`.
+- Stdout is the slog logger with a text or JSON handler.
+- Zap and zerolog plug in through their slog handlers. They need no adapter of their own.
+- Jaeger has no adapter of its own. Jaeger's client libraries are deprecated and Jaeger ingests OTLP, so it is the OpenTelemetry adapter with an OTLP exporter pointed at a Jaeger endpoint.
+- Exporter lifecycle belongs to the application. It creates the providers and exporters, passes them to the adapter, and flushes and shuts them down. This matches the HTTP ownership boundary described in `docs/internal/http/request_routing.md`.
 
 ## Where the result differs from the first plan
 
@@ -49,7 +49,7 @@ Logging differs from the plan in these ways:
 
 Audit differs from the plan in these ways:
 
-- `ActorID` and `SubjectID` are strings, not `any`. Every id behemoth stores is a string, and a typed column can be indexed and filtered.
+- `ActorID` and `SubjectID` are strings, not `any`. Every id Behemoth stores is a string, and a typed column can be indexed and filtered.
 - Audit ids are UUIDv7, and pages are ordered by id. The plan did not say how paging would stay stable.
 - In-transaction recording goes through an optional interface, `TxAuditRecorder`, so an application's own recorder is still honored for the data points: it is called after the commit.
 - The data events are named `user.created` and `user.updated`, not after their hook points.
@@ -82,8 +82,8 @@ Tracing differs from the plan in these ways:
 
 The related areas stand as follows:
 
-- **Health.** `AuthContext.Health(ctx)` was listed and is not built. See "Left out" below.
-- **Request correlation, test helpers and the catalogs as a contract** are built as planned.
+- Health: `AuthContext.Health(ctx)` was listed and is not built. See "Left out" below.
+- Request correlation, test helpers and the catalogs as a contract are built as planned.
 
 ## Left out
 
@@ -92,7 +92,7 @@ Each of these was considered and deferred. None is started.
 | Item | Why it waits |
 | --- | --- |
 | `AuthContext.Health(ctx)`, a check of the database, the key-value store and the key manager | it is not telemetry, and no phase needed it. It belongs with a readiness story for the whole library. |
-| An HTTP route to query audit events | needs an authorization model behemoth does not have |
+| An HTTP route to query audit events | needs an authorization model Behemoth does not have |
 | Tamper evidence for the audit log (a hash chain over rows) | no requirement yet |
 | A fail-closed mode for best-effort audit events | no requirement yet |
 | A "password changed" audit event | no flow changes a password yet |
@@ -110,9 +110,9 @@ Open questions that came up during the work are in `docs/ongoing.md`, each marke
 
 **Options considered:**
 
-- *Depend on the OpenTelemetry API in the root module.* One standard interface for all three signals. Every user of behemoth pulls in the OpenTelemetry dependency tree, including those who only want stdout logs.
+- *Depend on the OpenTelemetry API in the root module.* One standard interface for all three signals. Every user of Behemoth pulls in the OpenTelemetry dependency tree, including those who only want stdout logs.
 - *Take a `*slog.Logger` directly and define nothing for metrics and traces.* No interface to maintain for logging. Leaves metrics and tracing without a seam, and call sites pick field names freely.
-- *Define small interfaces and a naming taxonomy in core, with backends as adapters.* More code to maintain. The root module stays on the standard library, and the names (field keys, event types, metric names) are owned by behemoth and stay the same across backends.
+- *Define small interfaces and a naming taxonomy in core, with backends as adapters.* More code to maintain. The root module stays on the standard library, and the names (field keys, event types, metric names) are owned by Behemoth and stay the same across backends.
 
 **Decision:** The third option, the same split as the error taxonomy and the storage adapters. Core ships the slog-backed logger; OpenTelemetry lives in `telemetry/adapters/otel` with its own `go.mod`. Jaeger is reached through the OpenTelemetry adapter over OTLP and has no adapter of its own.
 
@@ -139,7 +139,7 @@ Open questions that came up during the work are in `docs/ongoing.md`, each marke
 
 - *Best effort everywhere.* One code path. A crash at the wrong moment loses the record of a user being created or changed.
 - *In the transaction for data writes, best effort elsewhere.* The dispatcher records through the transaction-bound store (`hctx.Tx`) when there is one. Needs the recorder to accept a transaction-bound store, and `RunAfterTx` to record where today it deliberately does not.
-- *An outbox table drained by a worker.* Reliable for every event. Needs a background worker, which behemoth does not run.
+- *An outbox table drained by a worker.* Reliable for every event. Needs a background worker, which Behemoth does not run.
 
 **Decision:** The second option. Events for data points are written inside the write's transaction and commit or roll back with the row. Events with no transaction (a failed sign-in, a rate-limit rejection, an applied migration) are best effort: a failed write is logged at Error and counted, and the request proceeds.
 

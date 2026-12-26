@@ -109,7 +109,7 @@ Its steps (`run` in `cmd/behemoth/main.go`):
 
 In `examples/cli`, `behemoth generate` takes about half a second with a warm build cache, the build and the link included.
 
-`[Convention, important]` The launcher has no logic of its own. The commands that run are those of the behemoth version in the application's `go.mod`, the version that also boots the application. A newer launcher does not bring newer commands, and an older one does not hold them back. `secret generate` is the one exception, and runs from the launcher's own version. It reads nothing of the application, and prints the same forms, whichever version runs it: 64 hex characters, a `whsec_` secret with `-webhook`, or a `bhsvc_` key with `-service`. A launcher from before a flag existed refuses the flag. Keep it that way: a command whose output depends on the version belongs in `cli` alone.
+`[Convention, important]` The launcher has no logic of its own. The commands that run are those of the Behemoth version in the application's `go.mod`, the version that also boots the application. A newer launcher does not bring newer commands, and an older one does not hold them back. `secret generate` is the one exception, and runs from the launcher's own version. It reads nothing of the application, and prints the same forms, whichever version runs it: 64 hex characters, a `whsec_` secret with `-webhook`, or a `bhsvc_` key with `-service`. A launcher from before a flag existed refuses the flag. Keep it that way: a command whose output depends on the version belongs in `cli` alone.
 
 `[Convention]` The launcher links no database driver. It imports the standard library and `internal/secretcmd`, which imports only the standard library, so `go install` works without cgo whatever database the application uses. `TestLauncherNeedsOnlyTheStandardLibrary` checks the imports of both packages. `TestPackageLayout` can't: it skips imports from outside the module, and its row lets the launcher import `cli`, `engine` and every earlier row.
 
@@ -234,7 +234,7 @@ For an application with `MigrationConfig.NoFolder`, the roles change: `generate`
 
 - *In `cli` only, like the migration commands.* The launcher would look for a `behemoth.go` and build the application to print 32 random bytes, and would fail where there is no setup or no go command.
 - *A copy in the launcher.* The help, the usage errors, the exit codes and their tests would exist twice, and could drift apart.
-- *One package that both run.* It has to import only the standard library, or the launcher would link more of behemoth than the command needs.
+- *One package that both run.* It has to import only the standard library, or the launcher would link more of Behemoth than the command needs.
 
 **Decision:** the shared package, `internal/secretcmd`. The launcher answers `secret` before it looks for the go command, so the command runs from the launcher's own version. It is the exception to the convention that the launcher has no logic of its own. Two more choices keep the command small:
 
@@ -255,8 +255,8 @@ In a terminal, `generate` asks. `migration.PromptPresenter` embeds the `FilePres
 
 What the command prints of the draft:
 
-- **A run that stopped:** each open question with its description, and each option with its `"chosen"` value, then how to answer, with an `-answer` for the first question as an example (`openQuestions`). The description of a narrowing says what changes ("length 32 -> 16"), from `columnChange` in the planner.
-- **A run that went through:** the answers it read, by question (`report`). A "Leave as-is" keeps a difference out of the migration, and the run can then report `No schema changes detected.` while a column differs, so each answer is named.
+- A run that stopped: each open question with its description, and each option with its `"chosen"` value, then how to answer, with an `-answer` for the first question as an example (`openQuestions`). The description of a narrowing says what changes ("length 32 -> 16"), from `columnChange` in the planner.
+- A run that went through: the answers it read, by question (`report`). A "Leave as-is" keeps a difference out of the migration, and the run can then report `No schema changes detected.` while a column differs, so each answer is named.
 - Both read `FilePresenter.Questions`, an exported view of the draft's entries (`migration.Question`).
 
 A run that writes a migration removes from the draft the answers it used, those whose option produced operations, and core's message ends with a sentence that says so. See *Draft lifecycle* in the design document.
@@ -280,7 +280,7 @@ A run that writes a migration removes from the draft the answers it used, those 
 
 These parts are deferred:
 
-- **`--previous <id>` and `behemoth schema snapshot`,** which the design document names for `PathGenerateOnly`.
-- **Script formats for golang-migrate and goose,** so that an application that applies its migrations with one of them takes the files as they are. Planned in [`../plans/migration_tool_formats.md`](../plans/migration_tool_formats.md).
-- **Constructors for SQLite and SQL Server.** Each is the five lines of `postgres.MigrationBackend` or `mysql.MigrationBackend`. Until then an application on one of them fills `migration.Backend` itself.
-- **The audit event of an applied migration.** `migrate` sets no audit recorder, so none is written. The audit table may be created by the very migration being applied.
+- `--previous <id>` and `behemoth schema snapshot`, which the design document names for `PathGenerateOnly`.
+- Script formats for golang-migrate and goose, so that an application that applies its migrations with one of them takes the files as they are. Planned in [`../plans/migration_tool_formats.md`](../plans/migration_tool_formats.md).
+- Constructors for SQLite and SQL Server: each is the five lines of `postgres.MigrationBackend` or `mysql.MigrationBackend`. Until then an application on one of them fills `migration.Backend` itself.
+- The audit event of an applied migration: `migrate` sets no audit recorder, so none is written. The audit table may be created by the very migration being applied.
