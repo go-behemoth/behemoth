@@ -250,12 +250,22 @@ func newSending(t *testing.T, answer func(ctx context.Context, host string, n in
 	return s
 }
 
-func (s *sending) begin(t *testing.T) {
+func (s *sending) begin(t *testing.T) { s.run(t, s.RunBackground) }
+
+// beginSending starts the one sender without the clean-up, for a test that counts
+// statements or makes them fail. The first clean-up comes at a random moment, and its
+// read would be one of them.
+func (s *sending) beginSending(t *testing.T) {
+	require.Len(t, s.senders, 1)
+	s.run(t, s.senders[0].run)
+}
+
+func (s *sending) run(t *testing.T, work func(ctx context.Context)) {
 	ctx, cancel := context.WithCancel(t.Context())
 	s.stop = cancel
 	go func() {
 		defer close(s.done)
-		s.RunBackground(ctx)
+		work(ctx)
 	}()
 	synctest.Wait()
 }
@@ -866,7 +876,7 @@ func TestSenderFollowsTheSecret(t *testing.T) {
 func TestSenderWakesUp(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newSending(t, always(200), fixedSecret, "crm")
-		s.begin(t)
+		s.beginSending(t)
 		time.Sleep(time.Second)
 		s.db.add("crm", 0)
 		synctest.Wait()
@@ -899,7 +909,7 @@ func TestSenderWakesUp(t *testing.T) {
 			return nil
 		}
 		s.db.add("crm", 0)
-		s.begin(t)
+		s.beginSending(t)
 		s.db.add("crm", 0)
 		s.senders[0].wake()
 		time.Sleep(3 * time.Second)
@@ -931,7 +941,7 @@ func TestSenderOutlivesTheDatabase(t *testing.T) {
 				return errors.New("connection refused")
 			}
 			s.db.add("crm", 0)
-			s.begin(t)
+			s.beginSending(t)
 			time.Sleep((failures + 1) * pollInterval)
 			synctest.Wait()
 			s.end()
@@ -957,7 +967,7 @@ func TestSenderOutlivesTheDatabase(t *testing.T) {
 			return nil
 		}
 		id := s.db.add("crm", 0)
-		s.begin(t)
+		s.beginSending(t)
 		time.Sleep(lease + pollInterval)
 		synctest.Wait()
 		s.end()
@@ -1072,7 +1082,7 @@ func TestSenderRestsWithoutAClaim(t *testing.T) {
 		for range 2 * maxSends {
 			s.db.add("crm", 0)
 		}
-		s.begin(t)
+		s.beginSending(t)
 		time.Sleep(3*pollInterval + time.Millisecond)
 		s.end()
 		assert.Equal(t, 4, reads)
