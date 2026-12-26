@@ -618,8 +618,9 @@ func RejectAmbiguousTypes(report *IntrospectionReport) error {
 	if len(problems) > 0 {
 		sort.Strings(problems) // report.Tables is a map; keep the message stable
 		return errs.NewMigrationError("Migration.RejectAmbiguousTypes", errs.CodeMigrationUnmappableColumnType,
-			fmt.Errorf(`cannot generate a migration - unmappable column type(s) found:\n%s\n\nThe core model cannot represent these columns. 
-			Supply a custom Model implementation for the affected table, or extend the driver's type mapping if this should be a recognized type.`, strings.Join(problems, "\n")))
+			fmt.Errorf("cannot generate a migration: Behemoth has no column type for these columns:\n%s\n\n"+
+				"Supply a custom Model implementation for the affected table, or change the column to a supported type",
+				strings.Join(problems, "\n")))
 	}
 	return nil
 }

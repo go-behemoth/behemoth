@@ -5,8 +5,10 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/go-behemoth/behemoth/errs"
 	"github.com/go-behemoth/behemoth/schema"
 )
 
@@ -268,5 +270,24 @@ func TestIndexesAndForeignKeysAreOrderedAroundTheirColumns(t *testing.T) {
 	}}, "0001")
 	if err != nil || m.Up[0].ID != "1" {
 		t.Errorf("another table: order starts with %+v, err = %v; want 1", m, err)
+	}
+}
+
+// The columns are listed one per line, in the same order on every run.
+func TestRejectAmbiguousTypesListsTheColumns(t *testing.T) {
+	ambiguous := func(column, reason string) TableIntrospection {
+		return TableIntrospection{Columns: []ColumnFinding{{Name: column, TypeAmbiguity: &ColumnAmbiguity{Reason: reason}}}}
+	}
+	report := &IntrospectionReport{Tables: map[string]TableIntrospection{
+		"users":    ambiguous("location", "type point"),
+		"accounts": ambiguous("mood", "type mood_enum"),
+	}}
+
+	err := RejectAmbiguousTypes(report)
+	if !errs.IsCode(err, errs.CodeMigrationUnmappableColumnType) {
+		t.Fatalf("err = %v, want code %s", err, errs.CodeMigrationUnmappableColumnType)
+	}
+	if want := ":\naccounts.mood: type mood_enum\nusers.location: type point\n\n"; !strings.Contains(err.Error(), want) {
+		t.Errorf("message = %q, want it to contain %q", err, want)
 	}
 }
