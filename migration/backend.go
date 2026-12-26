@@ -224,8 +224,7 @@ func checkInputs(op string, declared Declared, backend Backend) error {
 }
 
 // managedDeps adds what PathManaged needs to generate: the runner, built on
-// the backend's driver and adapter. One presenter serves the baseline and
-// the generation after it.
+// the backend's driver and adapter.
 func managedDeps(op string, cfg MigrationConfig, backend Backend, generate GenerateDeps, opts RunOptions) (MigrationDeps, error) {
 	if err := checkManagedBackend(op, backend); err != nil {
 		return MigrationDeps{}, err
@@ -236,7 +235,6 @@ func managedDeps(op string, cfg MigrationConfig, backend Backend, generate Gener
 		Introspector: backend.Introspector,
 		Runner:       runner,
 		GenerateDeps: generate,
-		Presenter:    generate.Presenter,
 		Telemetry:    opts.Telemetry,
 	}, nil
 }

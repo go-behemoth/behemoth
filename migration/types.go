@@ -136,42 +136,9 @@ type IntrospectionReport struct {
 	Tables map[string]TableIntrospection
 }
 
-// BaselineFieldOption is BaselineIssue's counterpart to ResolutionOption —
-// resolving to a canonical field definition instead of a SchemaOperation,
-// since there is nothing to "operate" on yet; the table doesn't exist in
-// any canonical form until this decision produces one.
-type BaselineFieldOption struct {
-	Label  string
-	Column *schema.Column // for a column-ambiguity issue
-	// Table is left for a future table-level issue kind (see Step 3, table
-	// existing-as-incompatible-object case) — not populated by anything in
-	// this round, since that case is already a hard failure in BuildPlan's
-	// sibling logic, not a resolvable option.
-}
-
-// BaselineIssue mirrors PlanIssue's shape deliberately (ID/Description/
-// Options/Default) so ResolveBaselineIssues below is structurally almost
-// identical to ResolveIssues — same review discipline, same stable-ID
-// persistence story, different resolved payload type.
-type BaselineIssue struct {
-	ID          string
-	Table       string
-	Description string
-	Options     []BaselineFieldOption
-	Default     int
-}
-
 type BaselineCandidate struct {
 	Table   string
 	Current schema.Table // from the schema.Registry (current) — what the app DECLARES this table should look like
-}
-
-// ResolvedBaseline is what Step 3 hands to Step 4 — every introspected
-// table's FINAL canonical shape, with every ambiguity already resolved.
-// This is the baseline-flow analogue of ResolvedOperationSet: a type that,
-// by construction, cannot carry an unresolved decision.
-type ResolvedBaseline struct {
-	Tables map[string]schema.Table
 }
 
 type MigrationGenerator interface {
@@ -207,7 +174,6 @@ type MigrationDeps struct {
 	Introspector SchemaIntrospector
 	Runner       MigrationRunner
 	GenerateDeps GenerateDeps         // reused as-is from the Path I/II round. Presenter/Generator live here
-	Presenter    ResolutionPresenter  // duplicated reference for baseline's own resolve call — same underlying FilePresenter instance as GenerateDeps.Presenter, not a second one
 	Telemetry    *telemetry.Telemetry // optional; used for non-fatal warnings (e.g. a script file that couldn't be written after Apply)
 }
 

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/go-behemoth/behemoth"
@@ -437,6 +438,32 @@ func TestManagedBaselineThatWentStale(t *testing.T) {
 	}
 	if res := r.migrate(true); res.Status != StatusApplied || len(db.snapshot.Tables[runUsers.Name].Columns) != 3 {
 		t.Errorf("migrate: status = %s, snapshot columns = %d; want the new baseline with the live column", res.Status, len(db.snapshot.Tables[runUsers.Name].Columns))
+	}
+}
+
+// Migrate refuses a baseline whose operations were changed by hand, because
+// they no longer match the database.
+func TestManagedBaselineThatWasEdited(t *testing.T) {
+	db := newMemoryDatabase(runUsers)
+	r := newManagedRun(t, db, runUsers)
+	r.generate(true)
+
+	path := filepath.Join(r.cfg.FolderPath, "0000_baseline.json")
+	written, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	column := runUsers.Columns[len(runUsers.Columns)-1].Name
+	edited := strings.ReplaceAll(string(written), `"`+column+`"`, `"renamed_by_hand"`)
+	if edited == string(written) {
+		t.Fatalf("the baseline has no column %q to edit:\n%s", column, written)
+	}
+	if err := os.WriteFile(path, []byte(edited), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if res := r.migrate(true); res.Status != StatusAwaitingConfirmation || len(db.recorded) != 0 {
+		t.Fatalf("migrate: status = %s, recorded = %v; want the edited baseline refused", res.Status, db.recorded)
 	}
 }
 
