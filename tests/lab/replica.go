@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,7 +85,7 @@ func replica(ctx context.Context, config string, logger telemetry.Logger) error 
 	if err != nil {
 		return err
 	}
-	listener, err := net.Listen("tcp", net.JoinHostPort(host, "0"))
+	listener, err := net.Listen("tcp", cmp.Or(cfg.Listen, net.JoinHostPort(host, "0")))
 	if err != nil {
 		return err
 	}

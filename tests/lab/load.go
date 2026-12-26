@@ -13,11 +13,11 @@ import (
 // Load is a stream of visits that start at a fixed rate. Lab.Load starts one.
 type Load struct {
 	l       *Lab
-	visits  int
 	running sync.WaitGroup
-	stop    chan struct{} // closed when the test ends without Wait
+	stop    func() // starts no more visits
 
 	mu       sync.Mutex
+	visits   int            // how many have started
 	outcomes map[string]int // the answers by status and code
 	slowest  []timedAnswer  // the slowest answers, the slowest first
 }
@@ -42,16 +42,20 @@ func (l *Lab) Load(rate int, d time.Duration, visit func(c *Client)) *Load {
 	if l.bubble {
 		l.Fatal("lab: a Bubble has no Load")
 	}
-	load := &Load{l: l, visits: int(d.Seconds() * float64(rate)), stop: make(chan struct{}), outcomes: map[string]int{}}
+	stopped := make(chan struct{})
+	load := &Load{l: l, stop: sync.OnceFunc(func() { close(stopped) }), outcomes: map[string]int{}}
 	l.timeline.note("a load of %d visits a second starts, for %s", rate, d)
 	start := time.Now()
 	load.running.Go(func() {
-		for n := range load.visits {
+		for n := range int(d.Seconds() * float64(rate)) {
 			select {
 			case <-time.After(time.Until(start.Add(time.Duration(n) * time.Second / time.Duration(rate)))):
-			case <-load.stop:
+			case <-stopped:
 				return
 			}
+			load.mu.Lock()
+			load.visits++
+			load.mu.Unlock()
 			load.running.Go(func() {
 				c := l.Client()
 				c.load = load
@@ -59,12 +63,19 @@ func (l *Lab) Load(rate int, d time.Duration, visit func(c *Client)) *Load {
 			})
 		}
 	})
-	stop := sync.OnceFunc(func() { close(load.stop) })
 	l.Cleanup(func() {
-		stop()
+		load.stop()
 		load.running.Wait()
 	})
 	return load
+}
+
+// End starts no more visits, although d hasn't passed, and then does what Wait
+// does. Use it when the load has to last as long as something else.
+func (load *Load) End() {
+	load.l.Helper()
+	load.stop()
+	load.Wait()
 }
 
 // Wait waits until every visit has ended, and logs what the clients got.

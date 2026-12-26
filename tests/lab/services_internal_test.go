@@ -58,6 +58,15 @@ func TestServiceFaults(t *testing.T) {
 			}
 			acme, before := l.Provider(Acme), l.Asked(Acme, "/jwks")
 
+			acme.Slow(50 * time.Millisecond)
+			assert.False(t, l.faulted(), "a slow service is no fault")
+			assert.Empty(t, outside.restore())
+			start := time.Now()
+			answers("/jwks")
+			assert.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond, "also after Restore")
+			acme.Slow(0)
+			before++
+
 			acme.Refuse()
 			_, err := ask("/jwks", time.Minute)
 			assert.ErrorContains(t, err, "EOF")
@@ -75,7 +84,7 @@ func TestServiceFaults(t *testing.T) {
 			assert.Equal(t, before+1, l.Asked(Acme, "/jwks"), "the provider did what it was asked")
 
 			acme.Delay(50 * time.Millisecond)
-			start := time.Now()
+			start = time.Now()
 			answers("/jwks")
 			assert.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond)
 

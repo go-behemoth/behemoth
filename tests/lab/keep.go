@@ -42,7 +42,7 @@ func Keep(t *testing.T) {
 	defer desk.Close()
 	l.Log(l.instructions(desk.URL))
 	<-interrupted.Done()
-	for _, replica := range l.replicas {
+	for _, replica := range l.living() {
 		if err := replica.stop(); err != nil {
 			l.Error(err)
 		}
@@ -108,6 +108,9 @@ func faultsByHand() []byHand {
 		{"/service/lose-answers?name=acme/token", func(l *Lab, s url.Values) error {
 			return service(l, s, func(at Service) error { at.LoseAnswers(); return nil })
 		}},
+		{"/replica/kill?n=1", func(l *Lab, s url.Values) error { return number(s, "n", l.Kill) }},
+		{"/replica/freeze?n=1", func(l *Lab, s url.Values) error { return number(s, "n", l.Freeze) }},
+		{"/replica/restart?n=1", func(l *Lab, s url.Values) error { return number(s, "n", l.Restart) }},
 		{"/restore", func(l *Lab, _ url.Values) error { l.Restore(); return nil }},
 	}
 }
@@ -202,7 +205,7 @@ func (l *Lab) instructions(desk string) string {
 	line := func(format string, args ...any) { fmt.Fprintf(&text, format+"\n", args...) }
 	line("the system runs until Ctrl+C")
 	for _, replica := range l.replicas {
-		line("  %s: http://%s%s", replica.name, replica.address, basePath)
+		line("  %s: http://%s%s", replica.name, replica.now.Load().address, basePath)
 	}
 	if l.gateway != nil {
 		line("  %s: http://%s:%d%s, with the client's address from the PROXY protocol, which curl --haproxy-protocol sends",
@@ -211,7 +214,7 @@ func (l *Lab) instructions(desk string) string {
 	line("  the database: %s", l.dsn)
 	line("\nsign a user up:")
 	line("  curl -i http://%s%s/sign-up/email -H 'Origin: %s' -H 'Content-Type: application/json' -d '%s'",
-		l.replicas[0].address, basePath, appURL, `{"email": "ada@example.com", "password": "correct horse battery"}`)
+		l.replicas[0].now.Load().address, basePath, appURL, `{"email": "ada@example.com", "password": "correct horse battery"}`)
 	line("\nread the messages that Behemoth sent, and the log of a replica:")
 	line("  curl %s/inbox", desk)
 	line("  curl %s/log/1", desk)

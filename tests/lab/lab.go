@@ -31,8 +31,8 @@
 // same to the fakes, in a Bubble too.
 //
 // On sends a client's requests, or an operation, to one of several replicas, and
-// Load sends many requests at once. KillUnanswered ends a replica that has handled
-// requests, before it answers them.
+// Load sends many requests at once. Kill, Freeze, and Restart act on one replica.
+// KillUnanswered ends one that has handled requests, before it answers them.
 //
 // A run that fails prints the command that repeats it. go test -artifacts also
 // keeps the logs of the replicas and the gateway, and a timeline of the requests
@@ -40,8 +40,8 @@
 //
 // Keep starts a system and leaves it running, to try things by hand.
 //
-// docs/internal/plans/scenario_tests.md has the plan. Replicas that are frozen or
-// restarted, and a secret manager that fails, are not built yet.
+// docs/internal/plans/scenario_tests.md has the plan. A secret manager that fails
+// is not built yet.
 package lab
 
 import (
@@ -126,9 +126,15 @@ type running struct {
 	sql      bool             // whether the replicas' driver can cause faults
 	dsn      string           // the connection string of the replicas
 
+	redisServer string // the address of Redis itself
+	place       place  // where the replicas are
+	cfg         systemConfig
+
 	faultMu sync.Mutex
 	windows []window // when something was broken; the last one has no end until Restore
-	kills   []time.Time
+	kills   []window // when the lab killed a replica, which takes a moment for a container
+
+	driverFault fault // the one that the replicas' drivers cause now
 }
 
 // newRunning returns a run that has started nothing. Each one starts its random
@@ -191,6 +197,12 @@ func NeedsMemoryLimit(memory int) Need {
 // 503 and server_busy, and that doesn't fail the test.
 func DefaultHashCost(c *combination) { c.hashCost = true }
 
+// WithoutEvents makes the webhooks plugin send no events, and the lab expect
+// none. Use it in a scenario that kills replicas and doesn't test the events: a
+// replica that dies while it sends an event keeps its claim on it, and the event
+// arrives up to a minute later.
+func WithoutEvents(c *combination) { c.noEvents = true }
+
 // Run runs a scenario once for each combination of components that the flags
 // name, each as a subtest with a system of its own. A combination that needs
 // Docker is skipped under go test -short.
@@ -222,6 +234,20 @@ func MostlyWaits(t *testing.T) {
 		}
 	}
 	t.Parallel()
+}
+
+// TakesMinutes skips a test unless the flags name a database with a server, or
+// replicas in containers, as the nightly run does. Call it first in a test that
+// takes a minute or more. Pull requests run the default components, and have to
+// stay fast.
+func TakesMinutes(t *testing.T) {
+	t.Helper()
+	for _, c := range chosen.combinations {
+		if c.in == inContainer || !strings.HasSuffix(c.database.Name, "/sqlite") {
+			return
+		}
+	}
+	t.Skip("lab: takes minutes: choose a database with a server, or -in container")
 }
 
 // meeting returns the combinations in all, changed to meet needs and without the
@@ -288,6 +314,9 @@ func (l *Lab) next(only *Replica) *Replica {
 		return only
 	}
 	living := l.living()
+	if len(living) == 0 {
+		living = l.replicas // which say how they ended
+	}
 	return living[int(l.turn.Add(1))%len(living)]
 }
 
@@ -311,13 +340,13 @@ func (l *Lab) start(components combination) {
 		l.Skip("starts a container for the gateway")
 	}
 	l.startOutside()
-	l.mayBusy, l.events = components.hashCost, true
+	l.mayBusy, l.events = components.hashCost, !components.noEvents
 	dsn := startDatabase(l.TB, components.database)
 	at, err := newPlace(l.TB, components, dsn)
 	if err != nil {
 		l.Fatal(err)
 	}
-	l.host = at.host()
+	l.place, l.host = at, at.host()
 	var redis string
 	if components.kv == kvRedis {
 		if testing.Short() {
@@ -329,7 +358,7 @@ func (l *Lab) start(components combination) {
 		if err != nil {
 			l.Fatal(err)
 		}
-		l.redis = testutils.NewProxyOn(l.TB, l.host, server.Host)
+		l.redis, l.redisServer = testutils.NewProxyOn(l.TB, l.host, server.Host), server.Host
 		server.Host = l.redis.Address()
 		redis = server.String()
 	}
@@ -346,6 +375,8 @@ func (l *Lab) start(components combination) {
 	if components.gateway != gatewayNone {
 		cfg.Proxies = at.subnet // the gateway gets its address when it starts, after the replicas
 	}
+	cfg.NoEvents = components.noEvents
+	l.cfg = cfg
 	for n := range components.replicas {
 		name := fmt.Sprintf("replica %d", n+1)
 		replica, err := startReplica(l.TB, name, cfg, at, l.timeline.note)
@@ -357,7 +388,7 @@ func (l *Lab) start(components combination) {
 	if g, ok := gatewayNamed(components.gateway); ok {
 		var addresses []string
 		for n, replica := range l.replicas {
-			addresses, replica.lane = append(addresses, replica.address), n+1
+			addresses, replica.lane = append(addresses, replica.now.Load().address), n+1
 		}
 		if l.gateway, err = startGateway(l.TB, g, at, addresses); err != nil {
 			l.Fatal(err)
@@ -411,7 +442,7 @@ func (l *Lab) add(replica *Replica) {
 	l.Cleanup(func() {
 		replica.kill()
 		if l.Failed() {
-			l.Logf("%s %s. The end of its log:\n%s", replica.name, replica.exited(), replica.tail())
+			l.Logf("%s %s. The end of its log:\n%s", replica.name, replica.exited(), replica.lines.tail())
 		}
 	})
 	l.replicas = append(l.replicas, replica)
@@ -422,9 +453,6 @@ func (l *Lab) add(replica *Replica) {
 func (l *Lab) finish() {
 	l.Helper()
 	l.checkSystem()
-	// The transport may have opened a connection that no request has used. A
-	// server that stops waits 5 seconds for one.
-	connections.CloseIdleConnections()
 	for _, replica := range l.living() {
 		if err := replica.stop(); err != nil {
 			l.Error(err)

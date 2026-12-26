@@ -62,6 +62,18 @@ func (s Service) Delay(d time.Duration) {
 	s.fail("answers "+d.String()+" late", &outage{delay: d})
 }
 
+// Slow makes the service answer each request after d, for the rest of the run. It
+// is no fault, unlike Delay: a service may take that long, so every answer of
+// Behemoth still has to be right, and Restore doesn't end it. While the service
+// has a fault, the fault replaces it.
+func (s Service) Slow(d time.Duration) {
+	s.l.Helper()
+	s.l.timeline.note("%s takes %s for each request", s.name, d)
+	s.l.outside.mu.Lock()
+	defer s.l.outside.mu.Unlock()
+	s.l.outside.slow[s.at] = d
+}
+
 // Hang stops the service from answering until Restore. It then goes on with the
 // requests whose callers still wait.
 func (s Service) Hang() {
@@ -151,7 +163,7 @@ func (o *outsideServices) restore() (unmet []string) {
 func (o *outsideServices) meet(r *http.Request) *outage {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	for _, at := range []string{r.Host + r.URL.Path, r.Host} {
+	for _, at := range placesOf(r) {
 		if outage := o.outages[at]; outage != nil {
 			outage.met++
 			close(outage.meeting)
@@ -160,6 +172,21 @@ func (o *outsideServices) meet(r *http.Request) *outage {
 		}
 	}
 	return nil
+}
+
+// placesOf returns the places that a request goes to: its path, and its whole host.
+func placesOf(r *http.Request) []string { return []string{r.Host + r.URL.Path, r.Host} }
+
+// slowness returns how long the service takes for a request, as Slow says.
+func (o *outsideServices) slowness(r *http.Request) time.Duration {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	for _, at := range placesOf(r) {
+		if d := o.slow[at]; d > 0 {
+			return d
+		}
+	}
+	return 0
 }
 
 func (o *outsideServices) awaitMeeting(ctx context.Context, at string, n int) error {

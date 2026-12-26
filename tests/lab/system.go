@@ -141,6 +141,7 @@ type systemConfig struct {
 	Outside  string         // the address of the fake outside services
 	Proxies  string         // the addresses whose X-Forwarded-For Behemoth believes, in CIDR form: the gateway's, or the lab's
 	NoEvents bool           // whether the webhooks plugin sends no events
+	Listen   string         // the address for Behemoth's routes, or empty for any free port
 
 	SessionLife time.Duration // see SessionsLast, or 0 for the default
 	Connections int           // see MaxConnections, or 0 for the default
@@ -276,11 +277,12 @@ func (s *system) closeStorages() error {
 }
 
 // The operations of the control listener. They have no route in Behemoth,
-// because an application calls them from its own code. The first two belong to
+// because an application calls them from its own code. The first three belong to
 // the lab, and an application has nothing like them.
 const (
 	controlFault          = "/fault"            // sets a fault in the database's driver
 	controlWithhold       = "/withhold"         // keeps the answers to clients from now on, and counts them
+	controlLeave          = "/leave"            // fails the health checks of a gateway from now on
 	controlReady          = "/ready"            // Instance.Ready
 	controlDeleteUser     = "/delete-user"      // Store.DeleteUser
 	controlAccessToken    = "/access-token"     // oauth.Plugin.AccessToken
@@ -339,6 +341,13 @@ func (s *system) control(public *withholding) http.Handler {
 		}
 		public.on.Store(true)
 		return controlAnswer{Withheld: int(public.withheld.Load())}, nil
+	})
+	handle(controlLeave, func(context.Context, controlRequest) (controlAnswer, error) {
+		if public == nil {
+			return controlAnswer{}, errors.New("lab: the replica has no listener")
+		}
+		public.leaving.Store(true)
+		return controlAnswer{}, nil
 	})
 	handle(controlReady, func(ctx context.Context, _ controlRequest) (controlAnswer, error) {
 		return controlAnswer{}, s.instance.Ready(ctx)

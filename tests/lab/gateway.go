@@ -69,7 +69,7 @@ func gateways() []gateway {
 			config: `{{range .Lanes}}
 upstream {{.Name}} {
 	zone {{.Name}} 64k;{{$lane := .}}
-	{{range $n, $address := .Replicas}}server {{$address}}{{if and $lane.Failover $n}} backup{{end}};
+	{{range $n, $address := .Replicas}}server {{$address}} fail_timeout=1s{{if and $lane.Failover $n}} backup{{end}};
 	{{end}}keepalive 16;
 }
 server {

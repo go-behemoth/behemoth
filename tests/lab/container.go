@@ -2,8 +2,10 @@ package lab
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	dockernetwork "github.com/moby/moby/api/types/network"
 	"github.com/testcontainers/testcontainers-go"
 	"github.com/testcontainers/testcontainers-go/network"
 
@@ -77,17 +80,10 @@ func newPlace(t testing.TB, components combination, dsn string) (place, error) {
 			p.folder = filepath.Dir(file)
 		}
 	}
-	created, err := network.New(t.Context(), network.WithInternal())
-	if err != nil {
+	var err error
+	if p.network, p.machine, p.subnet, err = newNetwork(t); err != nil {
 		return place{}, err
 	}
-	t.Cleanup(func() { _ = created.Remove(context.Background()) })
-	p.network = created.Name
-	settings, err := docker("network", "inspect", "--format", "{{with index .IPAM.Config 0}}{{.Gateway}} {{.Subnet}}{{end}}", p.network)
-	if err != nil {
-		return place{}, err
-	}
-	p.machine, p.subnet, _ = strings.Cut(settings, " ")
 	if _, addresses, err := net.ParseCIDR(p.subnet); err != nil || addresses.Contains(net.ParseIP(clientAddress(1))) {
 		return place{}, fmt.Errorf("the Docker network has the addresses %q, and the lab's clients need those from %s", p.subnet, clientAddress(1))
 	}
@@ -98,6 +94,42 @@ func newPlace(t testing.TB, components combination, dsn string) (place, error) {
 	return p, listener.Close()
 }
 
+// newNetwork creates the network of a place. It returns the network's name, this
+// machine's address in it, and its addresses.
+//
+// Docker lets a container choose its address only in a network that was created
+// with a given subnet. The first network finds a free one, and the second takes
+// it over. When something else takes it in between, the next attempt finds
+// another.
+func newNetwork(t testing.TB) (name, machine, subnet string, err error) {
+	t.Helper()
+	for range 5 {
+		var probe, created *testcontainers.DockerNetwork
+		if probe, err = network.New(t.Context(), network.WithInternal()); err != nil {
+			return "", "", "", err
+		}
+		settings, inspectErr := docker("network", "inspect", "--format", "{{with index .IPAM.Config 0}}{{.Gateway}} {{.Subnet}}{{end}}", probe.Name)
+		if err = errors.Join(inspectErr, probe.Remove(t.Context())); err != nil {
+			return "", "", "", err
+		}
+		machine, subnet, _ = strings.Cut(settings, " ")
+		var addresses dockernetwork.IPAMConfig
+		addresses.Gateway, err = netip.ParseAddr(machine)
+		if err == nil {
+			addresses.Subnet, err = netip.ParsePrefix(subnet)
+		}
+		if err != nil {
+			return "", "", "", err
+		}
+		given := network.WithIPAM(&dockernetwork.IPAM{Config: []dockernetwork.IPAMConfig{addresses}})
+		if created, err = network.New(t.Context(), network.WithInternal(), given); err == nil {
+			t.Cleanup(func() { _ = created.Remove(context.Background()) })
+			return created.Name, machine, subnet, nil
+		}
+	}
+	return "", "", "", err
+}
+
 // command returns the command that runs a replica: this binary, or a container
 // called name that runs it. The binary, its settings, and its input and output
 // are the same in both.
@@ -106,7 +138,10 @@ func newPlace(t testing.TB, components combination, dsn string) (place, error) {
 // privileges, and the user of the test, who owns the files that are mounted.
 // Go's memory limit is 90% of the container's, as behemothd sets it. Go doesn't
 // take one from the container.
-func (p place) command(name string) (*exec.Cmd, error) {
+//
+// listen is the address that the replica has to have, or empty for any. A
+// container that takes the place of another one gets its address that way.
+func (p place) command(name, listen string) (*exec.Cmd, error) {
 	binary, err := os.Executable()
 	if err != nil {
 		return nil, err
@@ -121,6 +156,9 @@ func (p place) command(name string) (*exec.Cmd, error) {
 		"--memory", strconv.Itoa(p.limits.memory) + "m", "--memory-swap", strconv.Itoa(p.limits.memory) + "m",
 		"--env", replicaVariable, "--env", fmt.Sprintf("GOMEMLIMIT=%dMiB", p.limits.memory*9/10), "--env", "GOCOVERDIR=/tmp",
 		"--volume", binary + ":/replica:ro",
+	}
+	if host, _, err := net.SplitHostPort(listen); err == nil {
+		args = append(args, "--ip", host)
 	}
 	if p.limits.cpus > 0 {
 		args = append(args, "--cpus", strconv.Itoa(p.limits.cpus))

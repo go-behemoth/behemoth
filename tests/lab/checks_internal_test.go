@@ -165,7 +165,7 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 		}, "signed in with a password that is not theirs"},
 		{"a request without an answer", func(l *Lab) {
 			c := l.Client()
-			c.only = &Replica{} // it doesn't run
+			c.only = &Replica{lines: &logLines{}} // it doesn't run
 			c.Session()
 		}, "a request had no clear answer: GET /api/auth/session"},
 		{"a request that an outside service refused", func(l *Lab) {
@@ -300,16 +300,18 @@ func TestLogChecks(t *testing.T) {
 			assert.Contains(t, strings.Join(heard.found, "\n"), tc.want)
 		})
 	}
-	t.Run("the last line of a replica that was killed", func(t *testing.T) {
+	t.Run("a line that a kill cut off", func(t *testing.T) {
 		heard := &complaints{TB: t}
-		killed := &Replica{name: "replica 1", lines: &logLines{all: []string{`{"level":"DEBUG"}`, `{"level":"DEBUG","msg":"se`}}}
-		killed.killed.Store(true)
-		l := &Lab{TB: heard, running: &running{record: newRecord(), outside: outside, replicas: []*Replica{killed}}}
+		lines := &logLines{}
+		_, _ = lines.Write([]byte(`{"level":"DEBUG"}`))
+		lines.addCut(`{"level":"DEBUG","msg":"se`)
+		_, _ = lines.Write([]byte(`{"level":"DEBUG"}`)) // after a restart
+		l := &Lab{TB: heard, running: &running{record: newRecord(), outside: outside, replicas: []*Replica{{name: "replica 1", lines: lines}}}}
 		l.checkLogs()
 		assert.Empty(t, heard.found)
-		killed.lines.all = append(killed.lines.all, `{"level":"DEBUG","code":"123456"`)
+		lines.addCut(`{"level":"DEBUG","code":"123456"`)
 		l.checkLogs()
-		assert.Len(t, heard.found, 2, "a line before the last, and a secret in the last")
+		assert.Len(t, heard.found, 1, "a secret in such a line")
 	})
 }
 

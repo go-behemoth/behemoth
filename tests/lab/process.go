@@ -22,25 +22,58 @@ import (
 // startLimit is how long a replica may take to answer requests.
 const startLimit = 60 * time.Second
 
-// Replica is one running copy of Behemoth. startReplica runs it in a process or
-// a container of its own, and startInside in the test's process.
+// Replica is one copy of Behemoth. It keeps its name, its place behind the
+// gateway, and its log when Restart gives it a new program.
 type Replica struct {
-	name      string
+	name   string
+	lane   int // the gateway's lane that leads here only, or 0 without a gateway
+	lines  *logLines
+	now    atomic.Pointer[program]
+	away   atomic.Bool // whether the lab sends it no requests, because it was killed or is restarting
+	frozen atomic.Bool // see Freeze
+}
+
+// newReplica returns a replica that runs p, which logs to lines.
+func newReplica(name string, lines *logLines, p *program) *Replica {
+	r := &Replica{name: name, lines: lines}
+	r.now.Store(p)
+	return r
+}
+
+// The program that a replica runs now does these. They are described there.
+func (r *Replica) stop() error {
+	// The transport may have opened a connection that no request has used. A
+	// server that stops waits 5 seconds for one.
+	connections.CloseIdleConnections()
+	return r.now.Load().stop()
+}
+func (r *Replica) exited() string { return r.now.Load().exited() }
+func (r *Replica) kill() {
+	_ = r.thaw() // Docker kills no paused container
+	r.now.Load().kill()
+}
+
+// program is one run of a replica, from its start to its end. startProgram runs
+// it in a process or a container of its own, and startInside in the test's
+// process.
+type program struct {
 	container string            // the name of its container, or empty
 	address   string            // where Behemoth's routes are, or empty for one in the test's process
-	lane      int               // the gateway's lane that leads here only, or 0 without a gateway
-	public    http.RoundTripper // leads to Behemoth's routes, or is nil when nothing runs
+	public    http.RoundTripper // leads to Behemoth's routes
 	control   http.RoundTripper // leads to the operations without a route
-	lines     *logLines
-	killed    atomic.Bool // whether the lab killed it, and expects no answer from it
 
-	// stop asks the replica to stop, and waits for it. It returns an error
-	// when the replica did not stop as it should.
+	// stop asks the program to stop, and waits for it. It returns an error
+	// when the program did not stop as it should.
 	stop func() error
-	// kill ends the replica without asking it. It does nothing after stop.
+	// kill ends the program without asking it. It does nothing after stop.
 	kill func()
-	// exited returns how the replica ended, or an empty text while it runs.
+	// exited returns how the program ended, or an empty text while it runs.
 	exited func() string
+	// pause stops the program where it is, and resume lets it go on.
+	pause, resume func() error
+	// printed returns what an ended program wrote to standard error, where a
+	// panic and a report of the race detector go.
+	printed func() string
 }
 
 // logLines are the lines that a replica has logged. As an io.Writer, it takes
@@ -48,6 +81,25 @@ type Replica struct {
 type logLines struct {
 	mu  sync.Mutex
 	all []string
+	cut map[int]bool // the lines that a kill cut off, by their index in all
+}
+
+// addCut adds the start of a line whose program was killed while it wrote it.
+func (l *logLines) addCut(line string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.cut == nil {
+		l.cut = map[int]bool{}
+	}
+	l.cut[len(l.all)] = true
+	l.all = append(l.all, line)
+}
+
+// isCut reports whether a kill cut off line n.
+func (l *logLines) isCut(n int) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cut[n]
 }
 
 func (l *logLines) Write(line []byte) (int, error) {
@@ -58,27 +110,31 @@ func (l *logLines) Write(line []byte) (int, error) {
 }
 
 // log returns the lines that the replica has logged.
-func (r *Replica) log() []string {
-	r.lines.mu.Lock()
-	defer r.lines.mu.Unlock()
-	return append([]string(nil), r.lines.all...)
+func (r *Replica) log() []string { return r.lines.copy() }
+
+func (l *logLines) copy() []string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return append([]string(nil), l.all...)
 }
 
-// tail returns the last lines of the log, for the message of a failure.
-func (r *Replica) tail() string {
-	lines := r.log()
+// tail returns the last lines, for the message of a failure.
+func (l *logLines) tail() string {
+	lines := l.copy()
 	return strings.Join(lines[max(0, len(lines)-40):], "\n")
 }
 
 // killedCode is the exit code of a container whose process was killed.
 const killedCode = 128 + 9
 
-// process is a replica in a process of its own: the test binary, which runs
-// runReplica. For a replica in a container, it is the docker command that runs
-// the container. That command passes on the input, the output, SIGTERM, and the
-// exit code.
+// process is a replica's program in a process of its own: the test binary, which
+// runs runReplica. For a replica in a container, it is the docker command that
+// runs the container. That command passes on the input, the output, SIGTERM, and
+// the exit code.
 type process struct {
-	*Replica
+	program
+	name   string // of the replica
+	lines  *logLines
 	memory int // the memory limit of its container, in MiB
 	cmd    *exec.Cmd
 	stdin  io.Closer
@@ -92,16 +148,30 @@ type process struct {
 // requests. It passes the replica's start and end to note, for the timeline.
 func startReplica(t testing.TB, name string, cfg systemConfig, at place, note func(format string, args ...any)) (*Replica, error) {
 	t.Helper()
+	lines := &logLines{}
+	p, err := startProgram(t, name, cfg, at, lines, note)
+	if err != nil {
+		return nil, err
+	}
+	return newReplica(name, lines, p), nil
+}
+
+// startProgram starts the program of the replica called name, which logs to
+// lines. It does the rest of startReplica.
+func startProgram(t testing.TB, name string, cfg systemConfig, at place, lines *logLines, note func(format string, args ...any)) (*program, error) {
+	t.Helper()
 	config, err := json.Marshal(cfg)
 	if err != nil {
 		return nil, err
 	}
-	r := &process{Replica: &Replica{name: name, lines: &logLines{}}, memory: at.limits.memory, done: make(chan struct{})}
-	r.stop, r.kill, r.exited = r.terminate, r.end, r.ended
+	r := &process{name: name, lines: lines, memory: at.limits.memory, done: make(chan struct{})}
+	r.stop, r.kill, r.exited, r.printed = r.terminate, r.end, r.ended, r.stderr.String
+	r.pause = func() error { return r.freeze(true) }
+	r.resume = func() error { return r.freeze(false) }
 	if at.image != "" {
 		r.container = at.network + "-" + strings.ReplaceAll(name, " ", "-")
 	}
-	if r.cmd, err = at.command(r.container); err != nil {
+	if r.cmd, err = at.command(r.container, cfg.Listen); err != nil {
 		return nil, err
 	}
 	r.cmd.Env = append(os.Environ(), replicaVariable+"="+string(config))
@@ -136,12 +206,12 @@ func startReplica(t testing.TB, name string, cfg systemConfig, at place, note fu
 		} else {
 			t.Logf("%s answers at %s, process %d", name, r.address, r.cmd.Process.Pid)
 		}
-		return r.Replica, nil
+		return &r.program, nil
 	case <-r.done:
-		return nil, fmt.Errorf("%s %s while it started: %s\n%s", name, r.how, r.stderr.String(), r.tail())
+		return nil, fmt.Errorf("%s %s while it started: %s\n%s", name, r.how, r.stderr.String(), lines.tail())
 	case <-time.After(startLimit):
 		r.end()
-		return nil, fmt.Errorf("%s did not start within %s:\n%s", name, startLimit, r.tail())
+		return nil, fmt.Errorf("%s did not start within %s:\n%s", name, startLimit, lines.tail())
 	}
 }
 
@@ -151,7 +221,9 @@ func (r *process) read(stdout io.Reader, serving chan struct{}) {
 	lines := bufio.NewReader(stdout)
 	for {
 		line, err := lines.ReadString('\n')
-		if line = strings.TrimSuffix(line, "\n"); line != "" {
+		if err != nil && line != "" {
+			r.lines.addCut(line)
+		} else if line = strings.TrimSuffix(line, "\n"); line != "" {
 			_, _ = r.lines.Write([]byte(line))
 			var fields struct{ Msg, Address, Control string }
 			if serving != nil && json.Unmarshal([]byte(line), &fields) == nil && fields.Msg == logServing {
@@ -177,7 +249,7 @@ func (r *process) read(stdout io.Reader, serving chan struct{}) {
 	_, _ = docker("rm", "--force", r.container) // Ryuk removes it otherwise
 }
 
-// ended is the replica's exited.
+// ended is the program's exited.
 func (r *process) ended() string {
 	select {
 	case <-r.done:
@@ -187,9 +259,8 @@ func (r *process) ended() string {
 	}
 }
 
-// terminate is the replica's stop. It returns an error when the replica had to
-// be killed, exited with a failure, or wrote to standard error, where a panic
-// and a report of the race detector go.
+// terminate is the program's stop. It returns an error when the program had to
+// be killed, exited with a failure, or wrote to standard error.
 func (r *process) terminate() error {
 	_ = r.cmd.Process.Signal(syscall.SIGTERM)
 	select {
@@ -205,7 +276,24 @@ func (r *process) terminate() error {
 	return nil
 }
 
-// end is the replica's kill.
+// freeze is the program's pause and resume. The kernel stops a process at once,
+// wherever it is, and its connections stay open.
+func (r *process) freeze(on bool) error {
+	if r.container != "" {
+		command := "unpause"
+		if on {
+			command = "pause"
+		}
+		_, err := docker(command, r.container)
+		return err
+	}
+	if on {
+		return r.cmd.Process.Signal(syscall.SIGSTOP)
+	}
+	return r.cmd.Process.Signal(syscall.SIGCONT)
+}
+
+// end is the program's kill.
 func (r *process) end() {
 	if r.ended() != "" {
 		return
@@ -225,17 +313,23 @@ func (r *process) end() {
 	<-r.done
 }
 
+// ask sends a request to Behemoth's routes in the replica.
+func (r *Replica) ask(req *http.Request) (*http.Response, error) {
+	return r.send(req, func(p *program) http.RoundTripper { return p.public })
+}
+
 // send sends a request to one of the replica's two listeners. A replica that has
 // ended refuses it at once. Without that, a request to the address of a container
 // that is gone waits until it times out.
-func (r *Replica) send(to http.RoundTripper, req *http.Request) (*http.Response, error) {
-	if to == nil {
+func (r *Replica) send(req *http.Request, listener func(p *program) http.RoundTripper) (*http.Response, error) {
+	p := r.now.Load()
+	if p == nil {
 		return nil, errors.New("lab: the replica does not run")
 	}
-	if how := r.exited(); how != "" {
+	if how := p.exited(); how != "" {
 		return nil, fmt.Errorf("lab: %s %s", r.name, how)
 	}
-	return to.RoundTrip(req)
+	return listener(p).RoundTrip(req)
 }
 
 // call runs an operation of the replica's control listener.
@@ -248,7 +342,7 @@ func (r *Replica) call(ctx context.Context, path string, in controlRequest) (con
 	if err != nil {
 		return controlAnswer{}, err
 	}
-	res, err := r.send(r.control, req)
+	res, err := r.send(req, func(p *program) http.RoundTripper { return p.control })
 	if err != nil {
 		return controlAnswer{}, err
 	}
