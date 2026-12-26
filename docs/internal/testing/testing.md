@@ -204,7 +204,7 @@ func TestPasswordReset(t *testing.T) {
 - Each method returns an `Answer`, which is done, refused, or unknown. `MustBeDone` and `MustBeRefused` end the test when it is another one.
 - `l.Part` runs a part of a scenario as a subtest on the same system. The other parts go on when one fails.
 - An operation without a route, such as the deletion of a user, is a method of the lab in `operations.go`.
-- A test that spends seconds waiting calls `lab.MostlyWaits(t)` first. On SQLite, it then runs next to the others that do.
+- A test that spends seconds waiting, or in a `Bubble`, calls `lab.MostlyWaits(t)` first. On SQLite, it then runs next to the others that do.
 - A test that takes a minute or more calls `lab.TakesMinutes(t)` first. It is skipped unless the flags name a database with a server, or replicas in containers.
 
 The rate limits have their defaults, so a scenario that repeats one action for one user can run into them.
@@ -304,6 +304,7 @@ The last arguments of `lab.Run` are what the scenario needs. They win over the f
 - `lab.MaxConnections(n)`: at most n connections from each replica to a SQL database, where the default is 20.
 - `lab.CallsLast(d)`: a call to an OAuth provider ends after `d`, where the default is 10 seconds.
 - `lab.NeedsMemoryLimit(n)`: replicas in containers with n MiB of memory each, and every processor of the machine.
+- `lab.StartsEmpty`: a database without tables, and no replica at first, as in [Migrate the database](#migrate-the-database).
 - `lab.RotatesSecrets`: master secrets that the scenario can change, as in [Rotate the master secret](#rotate-the-master-secret).
 - `lab.WithoutEvents`: the webhooks plugin sends no events, and the checks at the end expect none.
 - `lab.DefaultHashCost`: password hashing at its default cost, where the lab otherwise uses the lowest. The lab then accepts `503` with `server_busy`, which Behemoth answers when too many hashes wait.
@@ -422,6 +423,40 @@ With `lab.RotatesSecrets`, each replica reads the master secrets when it starts 
 - `l.RestartFails(n)` restarts replica n, expects that it can't start, and returns the reason.
 
 `secrets_test.go` has the scenarios of this kind.
+
+### Migrate the database
+
+```go
+func TestUserAfterAnUpdate(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		l.Migrate()
+		l.Restart(1)
+		c, u := l.SignedIn()
+		l.Update()
+		l.Migrate()
+		l.Restart(1)
+		c.MustBe(u)
+	}, lab.StartsEmpty)
+}
+```
+
+With `lab.StartsEmpty`, a scenario begins before the first deployment. The database has no tables, and no replica runs until `l.Restart(n)` starts replica n.
+
+| Method | What it does |
+| --- | --- |
+| `l.Migrate()` | runs a migration to its end |
+| `l.StartMigration()` | starts a migration. `Wait` returns whether it changed the database |
+| `l.PauseMigration(n, d)` | starts a migration that stops for `d` before its statement n, and returns once it has stopped |
+| `l.KillMigration(n)` | starts a migration, and kills it before its statement n. Returns false when the migration has fewer statements, and so came to its end |
+| `l.Update()` | makes the migrations and replicas that start from then on those of the current release |
+
+- A migration does what `behemothd migrate -confirm` does, in a process or a container of its own.
+- Before `l.Update()`, the migrations and replicas are those of an older release. It lacks the plugins `username`, `phonenumber`, `twofactor`, and `oauth`.
+- None of these methods is a fault, so every request to a replica has to work, also after a killed migration. The exception is M73: on MySQL and SQL Server, a request can lose a deadlock with a migration. The lab accepts that answer while a migration runs, and checks the reason in the log.
+- On MySQL, the migration after a killed one fails, which is M54.
+- The scenario runs without a gateway, whatever `-gateway` says. On MongoDB, which has no migration driver, it is skipped.
+
+`migrations_test.go` has the scenarios of this kind.
 
 ### Send a request twice
 
@@ -557,6 +592,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: migrations that are killed or run twice at once, and a deployment that runs already.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the step of [`tests/lab`](#scenario-tests) that is not built: runs against a deployment.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

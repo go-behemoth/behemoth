@@ -63,6 +63,10 @@ type OpenedDatabase struct {
 	// Adapter is the adapter over the database. Pass it to engine.Boot.
 	Adapter behemoth.Database
 
+	// Migration migrates the database. It is empty for MongoDB, which has no
+	// migration driver.
+	Migration migration.Backend
+
 	createTables func(ctx context.Context, tables []schema.Table) error
 	close        func() error
 	limit        func(n int) // nil for MongoDB
@@ -258,10 +262,18 @@ func (s sqlDatabase) with(adapter string, build func(*sql.DB, behemoth.SchemaRes
 				_ = db.Close()
 				return nil, err
 			}
+			schemaDriver := s.schemaDriver(db, resolver)
 			return &OpenedDatabase{
 				Adapter: built,
+				Migration: migration.Backend{
+					// Each of the four drivers is all three.
+					Introspector: schemaDriver.(migration.SchemaIntrospector),
+					Renderer:     schemaDriver.(migration.MigrationRenderer),
+					Driver:       schemaDriver,
+					DB:           built,
+				},
 				createTables: func(ctx context.Context, tables []schema.Table) error {
-					return CreateTables(ctx, s.schemaDriver(db, resolver), tables)
+					return CreateTables(ctx, schemaDriver, tables)
 				},
 				close: db.Close,
 				limit: db.SetMaxOpenConns,

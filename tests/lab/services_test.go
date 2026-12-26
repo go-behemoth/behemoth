@@ -187,6 +187,7 @@ func TestEventOutage(t *testing.T) {
 // a day between two attempts. The first outage loses nothing. In the second one,
 // Behemoth gives up an early event and keeps a later one.
 func TestLongEventOutage(t *testing.T) {
+	lab.MostlyWaits(t)
 	lab.Bubble(t, func(l *lab.Lab) {
 		l.EventReceiver().Fail(http.StatusBadGateway)
 		first := l.SignUp()

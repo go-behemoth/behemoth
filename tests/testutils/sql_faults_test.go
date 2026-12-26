@@ -63,6 +63,17 @@ func TestSQLFaults(t *testing.T) {
 	time.AfterFunc(50*time.Millisecond, faults.Restore)
 	assert.Equal(t, 4, count(), "a statement that hung goes on")
 
+	hung := 0
+	faults.HangAt(3, func() { hung++; time.AfterFunc(50*time.Millisecond, faults.Restore) })
+	assert.Equal(t, 4, count())
+	assert.Equal(t, 4, count())
+	assert.Zero(t, hung, "only the third use hangs")
+	start = time.Now()
+	assert.Equal(t, 4, count())
+	assert.GreaterOrEqual(t, time.Since(start), 50*time.Millisecond)
+	assert.Equal(t, 4, count())
+	assert.Equal(t, 1, hung)
+
 	tx, err := db.Begin()
 	require.NoError(t, err)
 	_, err = tx.Exec("DELETE FROM things")

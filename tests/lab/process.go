@@ -33,10 +33,12 @@ type Replica struct {
 	frozen atomic.Bool // see Freeze
 }
 
-// newReplica returns a replica that runs p, which logs to lines.
+// newReplica returns a replica that runs p, which logs to lines. Without a p, it
+// runs nothing until Restart.
 func newReplica(name string, lines *logLines, p *program) *Replica {
 	r := &Replica{name: name, lines: lines}
 	r.now.Store(p)
+	r.away.Store(p == nil)
 	return r
 }
 
@@ -47,10 +49,17 @@ func (r *Replica) stop() error {
 	connections.CloseIdleConnections()
 	return r.now.Load().stop()
 }
-func (r *Replica) exited() string { return r.now.Load().exited() }
+func (r *Replica) exited() string {
+	if p := r.now.Load(); p != nil {
+		return p.exited()
+	}
+	return "never ran"
+}
 func (r *Replica) kill() {
 	_ = r.thaw() // Docker kills no paused container
-	r.now.Load().kill()
+	if p := r.now.Load(); p != nil {
+		p.kill()
+	}
 }
 
 // program is one run of a replica, from its start to its end. startProgram runs
@@ -160,44 +169,10 @@ func startReplica(t testing.TB, name string, cfg systemConfig, at place, note fu
 // lines. It does the rest of startReplica.
 func startProgram(t testing.TB, name string, cfg systemConfig, at place, lines *logLines, note func(format string, args ...any)) (*program, error) {
 	t.Helper()
-	config, err := json.Marshal(cfg)
+	r, serving, err := launch(t, name, cfg, at, lines, logServing, note)
 	if err != nil {
 		return nil, err
 	}
-	r := &process{name: name, lines: lines, memory: at.limits.memory, done: make(chan struct{})}
-	r.stop, r.kill, r.exited, r.printed = r.terminate, r.end, r.ended, r.stderr.String
-	r.pause = func() error { return r.freeze(true) }
-	r.resume = func() error { return r.freeze(false) }
-	if at.image != "" {
-		r.container = at.network + "-" + strings.ReplaceAll(name, " ", "-")
-	}
-	if r.cmd, err = at.command(r.container, cfg.Listen); err != nil {
-		return nil, err
-	}
-	r.cmd.Env = append(os.Environ(), replicaVariable+"="+string(config))
-	if testing.CoverMode() != "" {
-		// A binary built with -cover complains on standard error without it.
-		r.cmd.Env = append(r.cmd.Env, "GOCOVERDIR="+t.TempDir())
-	}
-	r.cmd.Stderr = &r.stderr
-	if r.stdin, err = r.cmd.StdinPipe(); err != nil {
-		return nil, err
-	}
-	stdout, err := r.cmd.StdoutPipe()
-	if err != nil {
-		return nil, err
-	}
-	if err := r.cmd.Start(); err != nil {
-		return nil, err
-	}
-	serving := make(chan struct{})
-	note("%s starts", name)
-	go func() {
-		defer close(r.done)
-		r.read(stdout, serving)
-		note("%s %s", name, r.how)
-	}()
-
 	select {
 	case <-serving:
 		note("%s answers", name)
@@ -215,9 +190,53 @@ func startProgram(t testing.TB, name string, cfg systemConfig, at place, lines *
 	}
 }
 
+// launch starts a program, and doesn't wait for it. It closes the channel that it
+// returns when the program logs the message awaited.
+func launch(t testing.TB, name string, cfg systemConfig, at place, lines *logLines, awaited string, note func(format string, args ...any)) (*process, chan struct{}, error) {
+	t.Helper()
+	config, err := json.Marshal(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	r := &process{name: name, lines: lines, memory: at.limits.memory, done: make(chan struct{})}
+	r.stop, r.kill, r.exited, r.printed = r.terminate, r.end, r.ended, r.stderr.String
+	r.pause = func() error { return r.freeze(true) }
+	r.resume = func() error { return r.freeze(false) }
+	if at.image != "" {
+		r.container = at.network + "-" + strings.ReplaceAll(name, " ", "-")
+	}
+	if r.cmd, err = at.command(r.container, cfg.Listen); err != nil {
+		return nil, nil, err
+	}
+	r.cmd.Env = append(os.Environ(), replicaVariable+"="+string(config))
+	if testing.CoverMode() != "" {
+		// A binary built with -cover complains on standard error without it.
+		r.cmd.Env = append(r.cmd.Env, "GOCOVERDIR="+t.TempDir())
+	}
+	r.cmd.Stderr = &r.stderr
+	if r.stdin, err = r.cmd.StdinPipe(); err != nil {
+		return nil, nil, err
+	}
+	stdout, err := r.cmd.StdoutPipe()
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := r.cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	logged := make(chan struct{})
+	note("%s starts", name)
+	go func() {
+		defer close(r.done)
+		r.read(stdout, awaited, logged)
+		note("%s %s", name, r.how)
+	}()
+	return r, logged, nil
+}
+
 // read collects the log until the process exits, and then removes its container.
-// It closes serving when the replica answers requests.
-func (r *process) read(stdout io.Reader, serving chan struct{}) {
+// It closes logged when the program logs the message awaited.
+func (r *process) read(stdout io.Reader, awaited string, logged chan struct{}) {
 	lines := bufio.NewReader(stdout)
 	for {
 		line, err := lines.ReadString('\n')
@@ -226,10 +245,10 @@ func (r *process) read(stdout io.Reader, serving chan struct{}) {
 		} else if line = strings.TrimSuffix(line, "\n"); line != "" {
 			_, _ = r.lines.Write([]byte(line))
 			var fields struct{ Msg, Address, Control string }
-			if serving != nil && json.Unmarshal([]byte(line), &fields) == nil && fields.Msg == logServing {
+			if logged != nil && json.Unmarshal([]byte(line), &fields) == nil && fields.Msg == awaited {
 				r.address, r.public, r.control = fields.Address, reroute{fields.Address}, reroute{fields.Control}
-				close(serving)
-				serving = nil
+				close(logged)
+				logged = nil
 			}
 		}
 		if err != nil {
@@ -270,6 +289,12 @@ func (r *process) terminate() error {
 		return fmt.Errorf("%s did not stop within %s", r.name, stopLimit)
 	}
 	_ = r.stdin.Close()
+	return r.failure()
+}
+
+// failure returns an error when a program that has ended exited with a failure, or
+// wrote to standard error.
+func (r *process) failure() error {
 	if r.cmd.ProcessState.ExitCode() != 0 || r.stderr.Len() > 0 {
 		return fmt.Errorf("%s %s, and wrote:\n%s", r.name, r.how, r.stderr.String())
 	}

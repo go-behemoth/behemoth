@@ -36,6 +36,8 @@ type SQLFaults struct {
 	delay       time.Duration
 	unreachable bool
 	hang        chan struct{} // closed when the database goes on, nil when it does not hang
+	uses        int           // how many more uses there are until the database hangs, or 0 when it doesn't
+	hangs       func()        // called at that use
 }
 
 // Break ends each query that names table after it has returned the given
@@ -71,6 +73,29 @@ func (f *SQLFaults) Delay(d time.Duration) {
 // context ends, or another method is called.
 func (f *SQLFaults) Hang() { f.set(0, true, false) }
 
+// HangAt makes the database hang, as Hang does, from its use number n on. A use is
+// a statement, a commit, or a new connection, and the next one is number 1. hangs
+// is called once, when that use begins to wait.
+func (f *SQLFaults) HangAt(n int, hangs func()) {
+	f.set(0, false, false)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.uses, f.hangs = n, hangs
+}
+
+// count counts a use for HangAt.
+func (f *SQLFaults) count() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.uses == 0 {
+		return
+	}
+	if f.uses--; f.uses == 0 {
+		f.hang = make(chan struct{})
+		f.hangs()
+	}
+}
+
 // Refuse ends every connection at its next use, and refuses new ones.
 func (f *SQLFaults) Refuse() { f.set(0, false, true) }
 
@@ -91,12 +116,13 @@ func (f *SQLFaults) set(delay time.Duration, hang, unreachable bool) {
 	if hang {
 		f.hang = make(chan struct{})
 	}
-	f.delay, f.unreachable = delay, unreachable
+	f.delay, f.unreachable, f.uses = delay, unreachable, 0
 }
 
 // reach applies the current delay, hang, or refusal. It returns an error when
 // the database can't be reached or ctx ends first.
 func (f *SQLFaults) reach(ctx context.Context) error {
+	f.count()
 	for {
 		f.mu.Lock()
 		hang, delay, unreachable := f.hang, f.delay, f.unreachable
