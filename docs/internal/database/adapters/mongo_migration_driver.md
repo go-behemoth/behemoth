@@ -1,6 +1,6 @@
 # A migration driver for MongoDB
 
-MongoDB has no migration driver. This page is for whoever writes `MongoDriver`. It says how the adapter's index functions ([`mongo_indexes.md`](mongo_indexes.md)) fit into the migration engine, what the engine needs from the driver, and what in today's code changes then.
+MongoDB has no migration driver. This page is for whoever writes `MongoDriver`. It says how the adapter's index functions ([`mongo_indexes.md`](mongo_indexes.md)) fit into the migration engine, what the engine needs from the driver, and what in today's code changes then. [`../../extending/migration_driver.md`](../../extending/migration_driver.md) has the steps for any new driver.
 
 ## What the engine asks of a driver
 
@@ -29,7 +29,7 @@ So the snapshot carries the driver on every run after the first. A document stor
 
 `AtomicityLevel` is `AtomicityBestEffort`, as on MySQL: index builds and collection changes happen outside any transaction, and the ledger entry and snapshot are written in one transaction afterwards. The adapter already requires a replica set, so that transaction is available.
 
-`NormalizeColumn` clears `Default`, `AutoInc`, and `Length`, as the guidance in `migration_design_decision.md` says, so that columns compare equal where the database stores nothing.
+`NormalizeColumn` clears `Default`, `AutoInc`, and `Length`, as [Guidance for a new driver](../../migrations/column_comparison.md#guidance-for-a-new-driver) says, so that columns compare equal where the database stores nothing.
 
 ## What to reuse
 

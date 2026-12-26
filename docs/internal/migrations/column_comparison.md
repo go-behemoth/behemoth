@@ -166,6 +166,8 @@ An `OpAlterColumn` that changes `AutoInc` has to change it in the database, othe
 
 ## Guidance for a new driver
 
+[`../extending/migration_driver.md`](../extending/migration_driver.md) has the steps for a new driver. This section covers the comparison of columns.
+
 Probe the database before you write a rule. Every storage rule above was observed on the real database, with a throwaway container or in-memory instance, a probe table with one column per case, and the catalog query the introspector uses. A new driver starts the same way and records its probe table in this document. The points below say what to probe for. Don't rely on them as facts.
 
 Checklist:
