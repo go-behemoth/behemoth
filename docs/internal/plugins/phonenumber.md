@@ -46,9 +46,9 @@ All three kinds have a user id as their subject, and the number in their metadat
 | `phonenumber.sign_in` | `SendCode` for an anonymous caller | the user who holds the number | `SignInWithCode` |
 | `phonenumber.password_reset` | `RequestPasswordReset` | the user who holds the number | `ResetPassword` |
 
-- **A kind per purpose** is what keeps a sign-in code from adding a number, and a reset code from signing in. `TestPhoneNumberSignIn` and `TestPhonePasswordReset` try both.
-- **The subject is always a user id**, so `Store.DeleteUser` removes a user's codes, and a number nobody holds gets no code at all.
-- **`verifyBody` compares the metadata's number with the one in the request.** The code proves control of the number it was sent to. The consume comes first, so a mismatch spends the code.
+- A kind per purpose is what keeps a sign-in code from adding a number, and a reset code from signing in. `TestPhoneNumberSignIn` and `TestPhonePasswordReset` try both.
+- The subject is always a user id, so `Store.DeleteUser` removes a user's codes, and a number nobody holds gets no code at all.
+- `verifyBody` compares the metadata's number with the one in the request. The code proves control of the number it was sent to. The consume comes first, so a mismatch spends the code.
 
 ## The send flow
 
@@ -64,11 +64,11 @@ All three kinds have a user id as their subject, and the number in their metadat
 | 6 | `SMS.SendAsync`, or `Send` with `WaitForSend` | the code is revoked; a result with `Sent: false`, `send_failed` |
 | 7 | `RunAfter` on `auth.phoneNumber.afterSend` | |
 
-- **It does not use `WithLifecycle`.** That helper fires the after point for every result that is not an error. Here a request that sent nothing still returns a result, and the after point should mean "a code went out". So `send` calls the dispatcher itself and fires `auth.phoneNumber.sendFailed` for the cases of steps 4 to 6.
-- **The flow decides what a client learns, not the handler.** `SendResult.Sent` and `Reason` tell a caller in code everything; `handleSend` ignores the result and answers `{"status": "ok"}`. No wrapper has an error to hide. This follows *What a client may learn is decided in the flow* in [`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md).
-- **The rate limit runs before the lookup**, in step 2, so it counts a number nobody holds like any other.
-- **A failure in step 5 is a result.** The flow issues a sign-in or reset code only when somebody holds the number, and a code to add the number only when nobody does. An error from this step would show a client which of the two is true.
-- **The flow logs a failure of steps 5 and 6**, since the result does not carry the error.
+- It does not use `WithLifecycle`. That helper fires the after point for every result that is not an error. Here a request that sent nothing still returns a result, and the after point should mean "a code went out". So `send` calls the dispatcher itself and fires `auth.phoneNumber.sendFailed` for the cases of steps 4 to 6.
+- The flow decides what a client learns, not the handler. `SendResult.Sent` and `Reason` tell a caller in code everything; `handleSend` ignores the result and answers `{"status": "ok"}`. No wrapper has an error to hide. This follows *What a client may learn is decided in the flow* in [`../guidelines/transport_neutral_flows.md`](../guidelines/transport_neutral_flows.md).
+- The rate limit runs before the lookup, in step 2, so it counts a number nobody holds like any other.
+- A failure in step 5 is a result. The flow issues a sign-in or reset code only when somebody holds the number, and a code to add the number only when nobody does. An error from this step would show a client which of the two is true.
+- The flow logs a failure of steps 5 and 6, since the result does not carry the error.
 
 ## Verify: one route, two flows
 

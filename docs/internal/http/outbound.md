@@ -1,6 +1,6 @@
 # Outbound calls
 
-Every outbound HTTP call behemoth makes goes through a client that `outbound.NewClient` builds. This document covers the rules that client applies, how `Boot` hands it to plugins, and what is not built. [ADR-0003](../decisions/0003-remote-jwt-verification-and-outbound-calls.md) is the decision behind it (Accepted, 2026-10-14), and [`../../api/outbound.md`](../../api/outbound.md) is the API guide.
+Every outbound HTTP call Behemoth makes goes through a client that `outbound.NewClient` builds. This document covers the rules that client applies, how `Boot` hands it to plugins, and what is not built. [ADR-0003](../decisions/0003-remote-jwt-verification-and-outbound-calls.md) is the decision behind it (Accepted, 2026-10-14), and [`../../api/outbound.md`](../../api/outbound.md) is the API guide.
 
 ## Goals and non-goals
 
@@ -37,7 +37,7 @@ Non-goals:
 | no redirect, unless `FollowRedirects` | `CheckRedirect` returns `http.ErrUseLastResponse` | a request that carries a credential reaches only the URL it was sent to. The caller sees the `3xx` as the answer. |
 | a user agent on a request that has none | `roundTripper` | GitHub's API refuses a request without one. A user agent the caller set is kept. |
 | a span, `behemoth.outbound.request`, with `method`, `host`, and `status` | `roundTripper` | see [The span](#the-span) |
-| a bounded answer, 1 MiB by default | `ReadLimited` | a hostile or broken service can't make behemoth read without end |
+| a bounded answer, 1 MiB by default | `ReadLimited` | a hostile or broken service can't make Behemoth read without end |
 | no retry | nothing retries | an authorization code works once |
 | errors name the scheme, the host, and the path | `describe`, and `Do` drops the `*url.Error` of a failed call | a query can hold a secret, and `*url.Error` quotes the whole URL. `url.Redacted` hides a password only, not a query. |
 | the caller's request is not changed | `req.Clone` in `RoundTrip` | the `http.RoundTripper` contract |
@@ -68,10 +68,10 @@ The OAuth plugin's `Init` takes `Options.HTTPClient`, then `ac.HTTPClient`, and 
 
 These invariants hold:
 
-- **Every outbound call goes through `outbound.NewClient`.** A plugin's own option may replace the client. The plugin then documents that the replacement should follow no redirect.
-- **The client follows no redirect unless its options say so, and never retries.** A redirect could take a client secret elsewhere, and a repeated code exchange fails.
-- **The span names no path and no query.**
-- **The client is a plain `*http.Client`.** No interface wraps it (ADR-0003).
+- Every outbound call goes through `outbound.NewClient`. A plugin's own option may replace the client. The plugin then documents that the replacement should follow no redirect.
+- The client follows no redirect unless its options say so, and never retries. A redirect could take a client secret elsewhere, and a repeated code exchange fails.
+- The span names no path and no query.
+- The client is a plain `*http.Client`. No interface wraps it (ADR-0003).
 
 ## Design decisions
 
@@ -132,5 +132,5 @@ These invariants hold:
 
 These parts are deferred:
 
-- **A proxy URL and a CA bundle as plain values next to `Transport`.** Today they need a `Transport`. Tracked in `docs/ongoing.md` under "A proxy and certificate authorities of their own need a Go transport".
-- **Metrics for outbound calls.** The span carries the timing and the status. No counter or histogram counts the calls yet.
+- A proxy URL and a CA bundle as plain values next to `Transport`. Today they need a `Transport`. Tracked in `docs/ongoing.md` under "A proxy and certificate authorities of their own need a Go transport".
+- Metrics for outbound calls: the span carries the timing and the status. No counter or histogram counts the calls yet.

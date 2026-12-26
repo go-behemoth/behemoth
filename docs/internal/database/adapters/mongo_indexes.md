@@ -66,10 +66,10 @@ For core's `users` and `tokens` that gives:
 
 Rules:
 
-- **Names are physical.** Collection and field names go through the adapter's own `Resolver`, the one its reads and writes use, so an index always lands on the field the adapter writes. `Table.PhysicalName` is not read directly. The index names use the canonical table and column names.
-- **One index per field list.** Two declarations over the same fields in the same order become one index, unique if either is. A plain index on `email` next to a `Unique` column `email` adds nothing, because the unique index serves the same lookups. A partial index (next section) is the exception: it is kept apart from a full index on the same fields.
-- **`_id` needs nothing.** A unique index on `_id` alone is left out. MongoDB always has it.
-- **What has no counterpart is ignored.** Foreign keys, column types, lengths, defaults, and auto-increment produce nothing. See *Limits to know* for what that means for deletes.
+- Names are physical. Collection and field names go through the adapter's own `Resolver`, the one its reads and writes use, so an index always lands on the field the adapter writes. `Table.PhysicalName` is not read directly. The index names use the canonical table and column names.
+- One index per field list: two declarations over the same fields in the same order become one index, unique if either is. A plain index on `email` next to a `Unique` column `email` adds nothing, because the unique index serves the same lookups. A partial index (next section) is the exception: it is kept apart from a full index on the same fields.
+- `_id` needs nothing. A unique index on `_id` alone is left out. MongoDB always has it.
+- What has no counterpart is ignored. Foreign keys, column types, lengths, defaults, and auto-increment produce nothing. See *Limits to know* for what that means for deletes.
 
 ### Nullable unique columns get a partial index
 
@@ -184,16 +184,16 @@ The SQL adapters do not implement the interface. For them the check is skipped a
 
 These limits apply:
 
-- **Indexes are never dropped or changed.** See the table above. This is the main thing a migration driver adds.
-- **Nothing records what ran.** There is no ledger. The database's own index list is the only state.
-- **Building an index takes time.** On a large collection `EnsureIndexes` blocks until the build is done. That is why `Boot` does not call it.
-- **`Boot` has no switch to skip the check.** An application that can't create a declared unique index (duplicates it has to clean up first) can't start on MongoDB until it has.
-- **The check costs one `listIndexes` per collection at startup.**
-- **A nullable unique column has two indexes**, one that enforces and one that serves reads. See *Nullable unique columns get a partial index*.
-- **Field types are not checked.** A unique index compares BSON values: the string `"1"` and the number `1` are different values.
-- **Probed on MongoDB 6.0 only.** Cases 6 and 7 depend on MongoDB accepting two indexes on the same fields with different options. A version that refuses them returns code 85, which `EnsureIndexes` reports as a conflict naming the existing index. Nothing is dropped in either case.
-- **Concurrent calls were not probed.** Two instances calling `EnsureIndexes` at the same time ask for identical indexes, which MongoDB is expected to treat as one build.
-- **Foreign keys do nothing.** A cascade declared with `OnDelete` does not happen on MongoDB. `Store.DeleteUser` does not depend on it: it deletes the user's sessions, accounts, and tokens itself (see [`../../hooks/6. Data Hooks.md`](<../../hooks/6. Data Hooks.md>)). A plugin's own rows that reference a user are the plugin's to delete, from a handler on `data.user.beforeDelete`.
+- Indexes are never dropped or changed. See the table above. This is the main thing a migration driver adds.
+- Nothing records what ran. There is no ledger. The database's own index list is the only state.
+- Building an index takes time. On a large collection `EnsureIndexes` blocks until the build is done. That is why `Boot` does not call it.
+- `Boot` has no switch to skip the check. An application that can't create a declared unique index (duplicates it has to clean up first) can't start on MongoDB until it has.
+- The check costs one `listIndexes` per collection at startup.
+- A nullable unique column has two indexes, one that enforces and one that serves reads. See *Nullable unique columns get a partial index*.
+- Field types are not checked. A unique index compares BSON values: the string `"1"` and the number `1` are different values.
+- Probed on MongoDB 6.0 only. Cases 6 and 7 depend on MongoDB accepting two indexes on the same fields with different options. A version that refuses them returns code 85, which `EnsureIndexes` reports as a conflict naming the existing index. Nothing is dropped in either case.
+- Concurrent calls were not probed. Two instances calling `EnsureIndexes` at the same time ask for identical indexes, which MongoDB is expected to treat as one build.
+- Foreign keys do nothing. A cascade declared with `OnDelete` does not happen on MongoDB. `Store.DeleteUser` does not depend on it: it deletes the user's sessions, accounts, and tokens itself (see [`../../hooks/6. Data Hooks.md`](<../../hooks/6. Data Hooks.md>)). A plugin's own rows that reference a user are the plugin's to delete, from a handler on `data.user.beforeDelete`.
 
 ## Tests
 
@@ -227,8 +227,6 @@ Observed on MongoDB 6.0.27 (a single-node replica set), following the "probe bef
 | a plain index next to a partial unique one on the same key | accepted; both exist |
 | unique index over a collection with duplicates | error 11000; the index is not created |
 | `createIndexes` inside a transaction | accepted on a new collection |
-
----
 
 ## Design decisions
 
@@ -323,8 +321,6 @@ Observed on MongoDB 6.0.27 (a single-node replica set), following the "probe bef
 
 **Revisit if:** the adapter's document layout is reworked for another reason.
 
----
-
 ## The future migration driver
 
 This section is for whoever writes `MongoDriver`. It says how the pieces above fit into the migration engine, what the engine needs from the driver, and what in today's code changes then.
@@ -372,10 +368,10 @@ The migration driver reuses these parts of the index code:
 
 The introspector reports these parts:
 
-- **Indexes.** Map each live index back to a `schema.Index`: fields through the canonical names, `Unique` from the index. The indexes that stand for a primary key or a unique column are not `schema.Index` entries in a declaration, so they have to be folded back into the columns (next point) and left out of the list, or the baseline reports them as extra.
-- **Columns.** The introspector has to be built with the declared tables (`NewMongoIntrospector(db, resolver, tables)`) and return the declared columns for the name it is asked about. For each one it sets `Unique` and `PrimaryKey` from the live indexes and not from the declaration. A collection that lacks the unique index on `email` then reports `email` as differing, and the plan contains the operation that creates it. Every other attribute is echoed, because there is nothing to read.
-- **Foreign keys.** Report none. A declared foreign key is then planned as missing wherever the plan comes from introspection: after a baseline, and on every run of the generate-only path. The driver does nothing for the operation, and on the managed path the snapshot records the key afterwards, so it is planned once. This was read from the planner, not run. If the empty operations are a nuisance, the engine needs a way for a driver to say "this database has no foreign keys" (an optional interface next to `ColumnNormalizer`), which is a small change in `migration`.
-- **`TableExists`.** `listCollections` with a name filter.
+- Indexes: map each live index back to a `schema.Index`: fields through the canonical names, `Unique` from the index. The indexes that stand for a primary key or a unique column are not `schema.Index` entries in a declaration, so they have to be folded back into the columns (next point) and left out of the list, or the baseline reports them as extra.
+- Columns: the introspector has to be built with the declared tables (`NewMongoIntrospector(db, resolver, tables)`) and return the declared columns for the name it is asked about. For each one it sets `Unique` and `PrimaryKey` from the live indexes and not from the declaration. A collection that lacks the unique index on `email` then reports `email` as differing, and the plan contains the operation that creates it. Every other attribute is echoed, because there is nothing to read.
+- Foreign keys: report none. A declared foreign key is then planned as missing wherever the plan comes from introspection: after a baseline, and on every run of the generate-only path. The driver does nothing for the operation, and on the managed path the snapshot records the key afterwards, so it is planned once. This was read from the planner, not run. If the empty operations are a nuisance, the engine needs a way for a driver to say "this database has no foreign keys" (an optional interface next to `ColumnNormalizer`), which is a small change in `migration`.
+- `TableExists`: `listCollections` with a name filter.
 
 What this cannot do: detect a field that was renamed or removed outside Behemoth. On the managed path that does not matter after the baseline, since the snapshot is compared and not the database.
 

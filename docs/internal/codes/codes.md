@@ -35,9 +35,9 @@ A six-digit code can't be found by its own hash: two users can hold the same cod
 | `metadata` | JSON, for the issuing flow |
 | `expires_at`, `created_at` | |
 
-- **The hash covers the kind and the subject.** A hash copied onto another row matches nothing there.
-- **The hash is keyed** (the HMAC tokens use), so a copy of the table does not allow trying a million codes offline.
-- **`attempts_left` counts down.** `Consume` then needs no definition of the kind to know the limit, which is why there is no catalog of code kinds.
+- The hash covers the kind and the subject. A hash copied onto another row matches nothing there.
+- The hash is keyed (the HMAC tokens use), so a copy of the table does not allow trying a million codes offline.
+- `attempts_left` counts down. `Consume` then needs no definition of the kind to know the limit, which is why there is no catalog of code kinds.
 
 ## The operations
 
@@ -52,11 +52,11 @@ A six-digit code can't be found by its own hash: two users can hold the same cod
 | 3 | `Secrets.Verify` | wrong code, or a code made under a version the key manager no longer holds, with the key manager's error as the cause and the version in the message |
 | 4 | `Store.DeleteVerificationCode` | already deleted by a concurrent call |
 
-- **The attempt is taken before the comparison.** If it were taken after a wrong guess only, guesses arriving together would each read the same count, compare, and share one attempt.
-- **The guarded update is the same technique as the rate-limit counter** (`IncrementRateLimit`): `UpdateOne` re-checks its expression in the write, so of several calls that read the same count one writes and the others read again.
-- **The delete is the at-most-once step.** `DeleteOne` returns NotFound when the row is gone, so of two calls with the right code one succeeds.
-- **Every refusal is one error**, `code_invalid`, with the reason in its internal message only.
-- **A right guess costs an attempt too**, which does not matter since the row is then deleted.
+- The attempt is taken before the comparison. If it were taken after a wrong guess only, guesses arriving together would each read the same count, compare, and share one attempt.
+- The guarded update is the same technique as the rate-limit counter (`IncrementRateLimit`): `UpdateOne` re-checks its expression in the write, so of several calls that read the same count one writes and the others read again.
+- The delete is the at-most-once step. `DeleteOne` returns NotFound when the row is gone, so of two calls with the right code one succeeds.
+- Every refusal is one error, `code_invalid`, with the reason in its internal message only.
+- A right guess costs an attempt too, which does not matter since the row is then deleted.
 
 **`Revoke`** deletes the row for a kind and subject.
 
@@ -68,9 +68,9 @@ A six-digit code can't be found by its own hash: two users can hold the same cod
 
 The design leaves out these parts:
 
-- **No hook points and no audit events.** The token manager fires `token.*`. A code is always consumed inside a flow that has failed and after points of its own, and those carry the reason.
-- **No key-value backend.** Codes are rows.
-- **No lockout beyond the code.** After the last attempt the subject asks for a new code, and the issuing flow's rate limit bounds how often.
+- No hook points and no audit events: the token manager fires `token.*`. A code is always consumed inside a flow that has failed and after points of its own, and those carry the reason.
+- No key-value backend: codes are rows.
+- No lockout beyond the code: after the last attempt the subject asks for a new code, and the issuing flow's rate limit bounds how often.
 
 ## Tests
 

@@ -13,15 +13,13 @@ The code lives in:
 - `tests/testutils/test_setup.go`: the database containers and their images
 - `tests/testutils/databases.go`: `Databases`, the 13 combinations of storage adapter and database by name, such as `bun/sqlserver`
 - `tests/testutils/pull.go`: `PulledImage`, which pulls the image of a container before a test starts it
-- `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots behemoth with
+- `tests/testutils/boot.go`: `Boot`, which every test outside `tests/engine` boots Behemoth with
 - `tests/testutils/sql_faults.go`: `SQLFaults`, a wrapper around a SQL driver that makes the database fail on request, such as in the middle of a read
 - `tests/testutils/proxy.go`: `Proxy`, a TCP proxy that makes a server slow, silent, or unreachable
 - `internal/routertest`: the contract suite of the router adapters
 - `tests/lab`: the scenario tests, which run Behemoth as a system with chosen components
 - `crypto/library_contract_test.go`, `storage/adapters/redis/library_contract_test.go`, `service/library_contract_test.go`: the contract tests of golang-jwt, go-redis, and the YAML library
 - `tests/plugins/faults_test.go`, `tests/plugins/plugin_contract_test.go`: the failure injection tests
-
----
 
 ## Where the tests are
 
@@ -38,7 +36,7 @@ Each module's own tests cover what needs no service: the root module's packages,
 | `tests/gateway` | nginx and Traefik in front of a service, each checking its requests with `GET /session` | Docker: nginx and Traefik containers, which reach the host's ports |
 | `tests/models`, `tests/telemetry/otel` | the user model, the OpenTelemetry adapter | nothing |
 
-Tests boot behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. It also gives a rate-limit count a minute instead of the default 500 milliseconds, because a CI runner's disk can stall for longer than that. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
+Tests boot Behemoth with `testutils.Boot`. It closes the instance when the test ends, so no test leaves a secret watch or a send queue running, and it fails the test when the instance has not stopped within ten seconds. It also gives a rate-limit count a minute instead of the default 500 milliseconds, because a CI runner's disk can stall for longer than that. `tests/engine` is the exception: it calls `engine.Boot` itself, because `Boot` is what it tests.
 
 The store contract opens SQLite with `_synchronous=OFF`. SQLite has one write lock, and a commit that syncs the disk holds it for longer, so on a slow disk a contract with several writers can fail for want of the lock. `TestWebhookCleanUpLeavesRoomForWrites` measures how long the lock is held, so its database does sync.
 
@@ -49,8 +47,6 @@ The container suites start the oldest release of each database that Behemoth sup
 A test that has to hold on every database loops over `testutils.Databases`, as the store contract does. `Setup` starts the database, creates the tables, and returns the adapter. `Start` and `Open` do it in two parts, for a test that gives the connection string to another process. A new adapter or database is an entry there, and every such test then runs on it.
 
 A test passes the image of each container through `testutils.PulledImage`. It pulls a missing image, tries a failed pull again up to three times, and then ends the test with the registry's error. Later tests in the same package that need the image fail at once. When Docker Hub fails to deliver an image, each attempt also tries `mirror.gcr.io`, Google's public cache of Docker Hub, and tags the copy with the image's own name. On 2026-12-24 Docker Hub answered one runner with a 403 on every attempt, while the runners of the other jobs could pull. testcontainers pulls a missing image itself, but v0.45.0 discards an error that Docker reports during the download, and the test fails with `No such image` and no cause.
-
----
 
 ## What CI runs
 
@@ -82,8 +78,8 @@ A tag such as `postgres:18` follows the patch releases of its major release. Mov
 
 The newest releases of SQL Server and MongoDB, 2025 and 8, don't run on GitHub's runners (seen 2026-10-29, image `ubuntu24/20261026`, kernel `7.0.0-1017-azure`), so `newest` takes the release before each (`docs/ongoing.md`, M31):
 
-- **MongoDB 8** refuses to start on Linux 6.19 to 7.0.13 ([SERVER-121912](https://jira.mongodb.org/browse/SERVER-121912)). Earlier builds that started there crashed within about a minute. Ubuntu numbers every kernel of the 7.0 series `7.0.0-N`, so MongoDB refuses all of them, the runners' included. MongoDB 7.0 runs on every kernel.
-- **SQL Server 2025** stops at startup on the runners with a fatal error in its platform layer (`Reason: 0x00000002`, `Last errno: 11`). SQL Server 2019 starts there. On the development machine, 2025 starts when the container is limited to four logical CPUs of two cores (`--cpuset-cpus=0-3`). Without the limit it stops with an assertion on the hybrid CPU's topology. The cause on the runners is not known.
+- MongoDB 8 refuses to start on Linux 6.19 to 7.0.13 ([SERVER-121912](https://jira.mongodb.org/browse/SERVER-121912)). Earlier builds that started there crashed within about a minute. Ubuntu numbers every kernel of the 7.0 series `7.0.0-N`, so MongoDB refuses all of them, the runners' included. MongoDB 7.0 runs on every kernel.
+- SQL Server 2025 stops at startup on the runners with a fatal error in its platform layer (`Reason: 0x00000002`, `Last errno: 11`). SQL Server 2019 starts there. On the development machine, 2025 starts when the container is limited to four logical CPUs of two cores (`--cpuset-cpus=0-3`). Without the limit it stops with an assertion on the hybrid CPU's topology. The cause on the runners is not known.
 
 Put each back into `newest` once it starts on `ubuntu-latest`, and into the images of `scenarios.yml`.
 
@@ -104,13 +100,11 @@ It doesn't block a merge, so look at its result before a release. A job that fai
 
 `vulncheck.yml` runs `scripts/vulncheck.sh`, which scans every module, its tests, and the Go standard library with `govulncheck`. It runs every Monday, and on a push or a pull request that changes a `go.mod` or a `go.sum`. Run the script yourself to get the same scan.
 
-- **What fails it:** code that can reach a vulnerable function. A vulnerability in a package that is required and not called is mentioned in the output.
-- **Why it doesn't block a merge:** a vulnerability published overnight would fail pull requests that have nothing to do with it. `test-suite` therefore doesn't need the scan.
-- **Why next to Dependabot:** Dependabot's alerts compare versions with GitHub's advisories. The Go vulnerability database has entries without an advisory. In December 2026, two of them for `golang.org/x/net` applied to six modules.
-- **The Go release:** the one the Dockerfiles build the images with. Move it together with them.
-- **The version of `govulncheck`:** the workflow names it, and Dependabot doesn't raise it.
-
----
+- What fails it: code that can reach a vulnerable function. A vulnerability in a package that is required and not called is mentioned in the output.
+- Why it doesn't block a merge: a vulnerability published overnight would fail pull requests that have nothing to do with it. `test-suite` therefore doesn't need the scan.
+- Why next to Dependabot: Dependabot's alerts compare versions with GitHub's advisories. The Go vulnerability database has entries without an advisory. In December 2026, two of them for `golang.org/x/net` applied to six modules.
+- The Go release: the one the Dockerfiles build the images with. Move it together with them.
+- The version of `govulncheck`: the workflow names it, and Dependabot doesn't raise it.
 
 ## Coverage
 
@@ -122,10 +116,10 @@ Most of the root module is tested from `tests/`, and the storage adapters are te
 
 Choices:
 
-- **Text profiles, not binary coverage data.** `go test -coverprofile` lists a package without test files with its statements at zero. With `-test.gocoverdir`, a package that no test binary links is missing from the data, and the report would not show that it has no tests.
-- **`atomic` mode,** the one `-race` needs, so the same profiles work when CI runs with the race detector. Profiles of different modes can't be merged.
-- **One Go release.** The blocks of a package can differ between Go releases, and the merge refuses a block whose statement count differs between profiles. CI takes the profiles of the runs on the newest release.
-- **Every test runs through `coverage.sh test`,** in CI too, so a profile from CI and one from a local run measure the same thing.
+- Text profiles, not binary coverage data: `go test -coverprofile` lists a package without test files with its statements at zero. With `-test.gocoverdir`, a package that no test binary links is missing from the data, and the report would not show that it has no tests.
+- `atomic` mode, the one `-race` needs, so the same profiles work when CI runs with the race detector. Profiles of different modes can't be merged.
+- One Go release: the blocks of a package can differ between Go releases, and the merge refuses a block whose statement count differs between profiles. CI takes the profiles of the runs on the newest release.
+- Every test runs through `coverage.sh test`, in CI too, so a profile from CI and one from a local run measure the same thing.
 
 ### Targets
 
@@ -141,22 +135,18 @@ The check fails when a package is below its target, when a package has no target
 
 Locally, `scripts/coverage.sh` runs every module's tests and prints the report, and `--html FILE` writes the annotated source. It needs Docker for `tests/`, and takes about five minutes.
 
----
-
 ## Failure injection
 
-Two test files in `tests/plugins` check every flow of every plugin under failures, systematically rather than one branch at a time.
+Two test files in `tests/plugins` check every flow of every plugin under failures.
 
 `faults_test.go` boots one application with every plugin that has flows of its own, over a `faultyDB`, a `Database` whose n-th call fails. For each flow, it runs the flow with the first call failing, then the second, and so on, until the flow makes fewer calls than the one set to fail. It checks two things:
 
-- **A database failure is the server's.** The flow either carries on, for a write it can do without, or returns an error that `DefaultErrorMapper` answers with 5xx. It never reports the failure as the caller's mistake, such as an invalid link or a wrong code: that would count against the user's attempts and hide the outage.
-- **A failing hook handler passes through.** A handler on every hook point fails at the n-th run in the same way, and the flow returns the handler's error unchanged, or carries on past an after point. A sign-in that a handler refuses must not read as a wrong password.
+- A database failure is the server's. The flow either carries on, for a write it can do without, or returns an error that `DefaultErrorMapper` answers with 5xx. It never reports the failure as the caller's mistake, such as an invalid link or a wrong code: that would count against the user's attempts and hide the outage.
+- A failing hook handler passes through. A handler on every hook point fails at the n-th run in the same way, and the flow returns the handler's error unchanged, or carries on past an after point. A sign-in that a handler refuses must not read as a wrong password.
 
 `plugin_contract_test.go` checks the plugins outside a flow: each passes on a failed declaration or handler registration instead of starting with part of its declarations; a flow called before `Boot` returns a configuration error; and no malformed body makes a route answer 5xx.
 
 To cover a new flow, add it to `faultFlows`: a function that prepares the application for a new user, and returns the flow. The SQLite database of these tests does not sync to disk, which keeps the thousands of transactions they run to a second or two.
-
----
 
 ## Scenario tests
 
@@ -591,16 +581,14 @@ The lab doesn't know what you did, so it runs no checks at the end.
 
 A database is an entry in `testutils.Databases`. A router is one in `routers()` of `tests/lab/routers.go`, and a gateway is one in `gateways()` of `gateway.go`. A new plugin goes into `newPlugins` in `system.go`, its routes into `flows.go`, and a part for it into `TestFlows`.
 
----
-
 ## Contract tests of libraries
 
 Some code relies on behavior that a library's API doesn't show, such as whether a duplicate route is an error, or which error a missing claim gives. An update can change that behavior and still compile. A contract test asserts it, so the update fails a test, and a maintainer decides whether Behemoth's code has to change.
 
-- **The routers:** `internal/routertest` is one suite that the tests of all five router adapters run (`TestRouterContract`). What Behemoth promises on every router is checked the same way for each: the decoded parameters, the request, the response, and the refused conflicts. `ParameterValues` also runs on routers with other settings and middleware, where a router reads a parameter from another form of the path, and the chi and echo adapters have a fuzz test of it (`go test -fuzz FuzzParameterValues` in the adapter's directory). CI runs the fuzz test's seeds only. What the routers answer differently is declared in each adapter's test as `routertest.Answers`, and `docs/api/routers.md` shows it to plugin authors. The suite uses the standard library alone, because the adapters' modules have no test dependencies.
-- **golang-jwt:** `crypto/library_contract_test.go` calls the library directly. Each test names the code that relies on what it checks. `crypto/token_refusals_test.go` checks the outcome, which tokens Behemoth refuses and with which code.
-- **go-redis:** `storage/adapters/redis/library_contract_test.go` checks the client against a fake server, so it needs no Docker: the error of a key that isn't there, how a script reaches a server that doesn't know it, when a command is sent again, and which errors can quote a password. `tests/storage` runs the adapter against a real Redis.
-- **The YAML library:** `service/library_contract_test.go` checks what a plain value and a map become, since `config.Decode` goes by their types. It also checks that a key given twice is an error, and that a short file can't expand to billions of values.
+- The routers: `internal/routertest` is one suite that the tests of all five router adapters run (`TestRouterContract`). What Behemoth promises on every router is checked the same way for each: the decoded parameters, the request, the response, and the refused conflicts. `ParameterValues` also runs on routers with other settings and middleware, where a router reads a parameter from another form of the path, and the chi and echo adapters have a fuzz test of it (`go test -fuzz FuzzParameterValues` in the adapter's directory). CI runs the fuzz test's seeds only. What the routers answer differently is declared in each adapter's test as `routertest.Answers`, and `docs/api/routers.md` shows it to plugin authors. The suite uses the standard library alone, because the adapters' modules have no test dependencies.
+- golang-jwt: `crypto/library_contract_test.go` calls the library directly. Each test names the code that relies on what it checks. `crypto/token_refusals_test.go` checks the outcome, which tokens Behemoth refuses and with which code.
+- go-redis: `storage/adapters/redis/library_contract_test.go` checks the client against a fake server, so it needs no Docker: the error of a key that isn't there, how a script reaches a server that doesn't know it, when a command is sent again, and which errors can quote a password. `tests/storage` runs the adapter against a real Redis.
+- The YAML library: `service/library_contract_test.go` checks what a plain value and a map become, since `config.Decode` goes by their types. It also checks that a key given twice is an error, and that a short file can't expand to billions of values.
 
 To write one for another library:
 
@@ -613,9 +601,7 @@ When a contract test fails on an update, read the code it names first. Then chan
 
 A contract test finds a change only in what it asserts. For a library that security depends on, also read the release notes, even when every test passes.
 
----
-
 ## Deferred
 
-- **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
-- **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.
+- The storage suites as an importable package: `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
+- The race detector in `go.yml`: CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

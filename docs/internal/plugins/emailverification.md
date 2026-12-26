@@ -46,8 +46,8 @@ An update's payload holds only the columns being changed, so the handler on `dat
 
 The trigger follows these rules:
 
-- **The plugin's own update does not trigger it.** `Verify` updates `email_verified` only, so step 1 returns.
-- **The magic link plugin's update does not either**, for the same reason.
+- The plugin's own update does not trigger it. `Verify` updates `email_verified` only, so step 1 returns.
+- The magic link plugin's update does not either, for the same reason.
 
 ### After-commit sends are best effort
 
@@ -66,9 +66,9 @@ Both sends run in after-commit handlers. `sendVerification` logs a link that cou
 | 5 | `ac.Mailer.SendAsync(ctx, MailMessage{Kind: MailEmailVerification, ...})` | the message was not queued: revoke the token, `Fail` with `send_failed`, return a `notSentError` with `ReasonSendFailed` |
 | 6 | return a `*SendResult`; `WithLifecycle` fires `.afterSend` | |
 
-- **Step 5 does not wait.** `afterSend` means the message was queued, not delivered. A send that fails later is logged by the mailer.
-- **A handler can't change who the link goes to.** `SendRequest.FromMap` reads the redirect URL and the metadata back from the payload and ignores `email` once the request is in the flow.
-- **The result says whether a link went out.** `sendVerification` turns a `notSentError` into a `SendResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleSend` ignores the result and answers `200`. [`magiclink.md`](magiclink.md) has the reasoning, under *A link that was not sent is a result*.
+- Step 5 does not wait. `afterSend` means the message was queued, not delivered. A send that fails later is logged by the mailer.
+- A handler can't change who the link goes to. `SendRequest.FromMap` reads the redirect URL and the metadata back from the payload and ignores `email` once the request is in the flow.
+- The result says whether a link went out. `sendVerification` turns a `notSentError` into a `SendResult` with `Sent` false and a `Reason`, and logs its cause at Error. `handleSend` ignores the result and answers `200`. [`magiclink.md`](magiclink.md) has the reasoning, under *A link that was not sent is a result*.
 
 ## Verifying a link
 
@@ -115,7 +115,7 @@ Every refusal answers with one typed unauthorized error, `invalid_verification_l
 
 **Options considered:**
 
-- *Replace and mark unverified.* The flag stays honest. The unconfirmed address is the account's identifier at once.
+- *Replace and mark unverified.* The flag stays accurate. The unconfirmed address is the account's identifier at once.
 - *Refuse the write.* Forces everything through the change flow. An admin screen or an import could no longer set an address.
 
 **Decision:** Replace and mark unverified. The handlers are a net under writes the plugin does not control, and the safe path is `RequestChange`. `docs/ongoing.md` has an entry on refusing such writes when the flow is on.
@@ -162,14 +162,14 @@ No table or column holds the pending change. The two addresses travel in the tok
 | 5 | look for another user with the new address, and for a reservation of it for another user | found: `Fail` with `email_taken`, return a `notSentError` with `ReasonEmailTaken` |
 | 6 | issue the change token and `Mailer.SendAsync` the confirmation to the new address | `Fail` with `issue_failed`, or revoke the token and `Fail` with `send_failed`; return a `notSentError` with that reason |
 
-- **Nothing in `users` changes.**
-- **Revert tokens are never revoked when a new one is issued.** Each belongs to its request. Why is under *The older revert link wins*.
-- **Step 5 comes after the notice.** A request for a taken address then does the same work as one for a free address up to the last step.
-- **A failure in steps 2 to 4 is an error.** These steps run for every address, so the user can be told that the change did not start.
-- **A failure in step 6 is a result.** The step runs only for a free address, so an error from it would show a signed-in user that no account has the address. The route answers `200`, and the user has to ask again when the message does not arrive.
-- **Step 5 makes both lookups for every address.** If it looked for a reservation only when no user has the address, a database error from that lookup would show that the address is free.
-- **The current address is reserved at the request, not at the confirm.** The account holds the address until the confirm, so there is no moment in which it is free and not reserved, and no transaction is needed around the confirm's write. A request that fails after step 3 leaves the reservation to expire: an earlier request's link may need the same address reserved. Why the address is reserved at all is under *The old address is reserved while its link works*.
-- **The new address is not reserved.** Step 5 is a courtesy check. The confirm finds out for real, from the unique constraint and the data handlers.
+- Nothing in `users` changes.
+- Revert tokens are never revoked when a new one is issued. Each belongs to its request. Why is under *The older revert link wins*.
+- Step 5 comes after the notice. A request for a taken address then does the same work as one for a free address up to the last step.
+- A failure in steps 2 to 4 is an error. These steps run for every address, so the user can be told that the change did not start.
+- A failure in step 6 is a result. The step runs only for a free address, so an error from it would show a signed-in user that no account has the address. The route answers `200`, and the user has to ask again when the message does not arrive.
+- Step 5 makes both lookups for every address. If it looked for a reservation only when no user has the address, a database error from that lookup would show that the address is free.
+- The current address is reserved at the request, not at the confirm. The account holds the address until the confirm, so there is no moment in which it is free and not reserved, and no transaction is needed around the confirm's write. A request that fails after step 3 leaves the reservation to expire: an earlier request's link may need the same address reserved. Why the address is reserved at all is under *The old address is reserved while its link works*.
+- The new address is not reserved. Step 5 is a courtesy check. The confirm finds out for real, from the unique constraint and the data handlers.
 
 ### Confirm
 

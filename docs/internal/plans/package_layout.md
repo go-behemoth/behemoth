@@ -17,10 +17,10 @@ The documents it builds on are:
 
 `types` started as the place for Behemoth's core type definitions. It now holds four kinds of code:
 
-- **The plugin contracts,** such as `AuthContext`, `HookContext`, `Dispatcher`, `SessionManager`, and `Plugin`.
-- **Implementations,** such as `Router`, `OriginCheck`, `TrustedOrigins`, `ClientIP`, `ResponseRecorder`, `NewPublicView`, `RequireSession`, `WriteSignIn`, and `KahnSort`.
-- **The HTTP types,** such as `RequestContext`, `Route`, `Middleware`, and the route rate-limit rules.
-- **Aliases of types that live elsewhere:** 22 type aliases and 8 constants of `types/cryptotypes`, and `Token`, `TokenKind`, and `CodeKind` of `models`.
+- The plugin contracts, such as `AuthContext`, `HookContext`, `Dispatcher`, `SessionManager`, and `Plugin`.
+- Implementations, such as `Router`, `OriginCheck`, `TrustedOrigins`, `ClientIP`, `ResponseRecorder`, `NewPublicView`, `RequireSession`, `WriteSignIn`, and `KahnSort`.
+- The HTTP types, such as `RequestContext`, `Route`, `Middleware`, and the route rate-limit rules.
+- Aliases of types that live elsewhere: 22 type aliases and 8 constants of `types/cryptotypes`, and `Token`, `TokenKind`, and `CodeKind` of `models`.
 
 The crypto aliases come from the import graph. `types` imports `store`, because `AuthContext.Store` and `HookContext.Tx` are a `*store.Store`, so `store` can't import `types`. The crypto contracts that the store needs moved below `types`, to `types/cryptotypes`, and came back into `types` as aliases.
 
@@ -264,8 +264,8 @@ Step 12 is two commits. The first makes the changes that can be made in place, s
 
 - *`web`.* Short. It suggests browsers and HTML, while the routes also serve mobile apps, command line tools, and other servers, and many applications have a `web` package of their own, which would force an import alias.
 - *`router`.* Matches `RouterConfig` and the router adapters. `router.Router` stutters, a variable named `router` is common and hides the package, and the package also holds the token carrier, the origin check, and `WriteSignIn`.
-- *`httpx`, `server`, `behemothhttp`.* The first says nothing, the second is wrong, since behemoth never owns the server, and the third is long.
-- *`httpapi`.* Says what it holds: the HTTP API behemoth serves. No standard library package and no common variable has the name.
+- *`httpx`, `server`, `behemothhttp`.* The first says nothing, the second is wrong, since Behemoth never owns the server, and the third is long.
+- *`httpapi`.* Says what it holds: the HTTP API Behemoth serves. No standard library package and no common variable has the name.
 
 **Decision:** `httpapi`. `web.HTTPPlugin` becomes `httpapi.Plugin`, which reads without the stutter.
 
@@ -300,6 +300,6 @@ The tables first moved `TrustedOrigins` and `NewTrustedOrigins` with the origin 
 
 These entries in `docs/ongoing.md` are resolved by this plan:
 
-- **"`types` mixes contracts, implementations and HTTP, and its layering forces aliases".** Part 1 resolved it and removed the entry. The HTTP types that remain in `core` are part 2, which the next entry tracks.
-- **"The request pipeline lives in the HTTP router, and a plugin's handlers share its package"**, which was "`Plugin` requires HTTP routes, and the request pipeline lives in the router". Step 12b made the routes optional and moved the HTTP types, and step 13 added the check. The entry stays open for the stages of the pipeline and the plugins' handlers.
-- **"Trusted origins match exactly".** Step 5 removes `CSRFProtector`, which the entry also covered. The point about wildcards stays open.
+- "`types` mixes contracts, implementations and HTTP, and its layering forces aliases". Part 1 resolved it and removed the entry. The HTTP types that remain in `core` are part 2, which the next entry tracks.
+- "The request pipeline lives in the HTTP router, and a plugin's handlers share its package", which was "`Plugin` requires HTTP routes, and the request pipeline lives in the router". Step 12b made the routes optional and moved the HTTP types, and step 13 added the check. The entry stays open for the stages of the pipeline and the plugins' handlers.
+- "Trusted origins match exactly". Step 5 removes `CSRFProtector`, which the entry also covered. The point about wildcards stays open.

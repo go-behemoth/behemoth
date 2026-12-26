@@ -12,8 +12,6 @@ type TransactionFunc func(ctx context.Context, tx Database) (any, error)
 
 `fn` receives a context and an adapter. Operations made with both are part of the transaction. If `fn` returns an error the transaction rolls back and the error is returned as-is; otherwise it commits.
 
----
-
 ## Where the transaction lives
 
 The adapters differ in what carries the transaction. Code that uses both the `tx` adapter and the `ctx` it was given is correct on all of them.
@@ -27,10 +25,8 @@ The adapters differ in what carries the transaction. Code that uses both the `tx
 
 Consequences:
 
-- **SQL adapters.** A call on the `tx` adapter is in the transaction whatever context it is given. A call on the root adapter is outside it. After the transaction ends the `tx` adapter is dead: `database/sql` returns `sql.ErrTxDone`.
-- **MongoDB.** A call is in the transaction only when it is made with the callback's context. The `tx` adapter and the root adapter are the same value, so the adapter alone says nothing. A call with another context is written immediately and is not rolled back.
-
----
+- SQL adapters: a call on the `tx` adapter is in the transaction whatever context it is given. A call on the root adapter is outside it. After the transaction ends the `tx` adapter is dead: `database/sql` returns `sql.ErrTxDone`.
+- MongoDB: a call is in the transaction only when it is made with the callback's context. The `tx` adapter and the root adapter are the same value, so the adapter alone says nothing. A call with another context is written immediately and is not rolled back.
 
 ## `Transaction` on a bound adapter
 
@@ -57,9 +53,9 @@ default:
 }
 ```
 
-- **The root path is unchanged.** An adapter built on a `*sql.DB` begins, runs `fn`, and commits or rolls back exactly as before. The panic handler that rolls back and re-panics still wraps it.
-- **A panic inside a joined `fn`** is not caught by the inner call. It unwinds to the outer `Transaction`, whose handler rolls back.
-- **Another `Querier`** (a `*sql.Conn`, a wrapper) is a transaction error. Before, it was a failed type assertion and a panic.
+- The root path is unchanged. An adapter built on a `*sql.DB` begins, runs `fn`, and commits or rolls back exactly as before. The panic handler that rolls back and re-panics still wraps it.
+- A panic inside a joined `fn` is not caught by the inner call. It unwinds to the outer `Transaction`, whose handler rolls back.
+- Another `Querier` (a `*sql.Conn`, a wrapper) is a transaction error. Before, it was a failed type assertion and a panic.
 
 ### What changed, and why it was needed
 
@@ -76,19 +72,15 @@ The four SQL adapters and MongoDB join. GORM and bun nest with a savepoint, whic
 
 `[Convention]` Pass the inner error on. Code that swallows it behaves differently per adapter, and on Postgres the transaction is unusable anyway (see below). The decision to keep the difference, and the alternatives, are recorded under [Nested transactions keep each library's behaviour](#nested-transactions-keep-each-librarys-behaviour).
 
----
-
 ## Limits to know
 
 These limits apply:
 
-- **Postgres aborts the transaction on any failed statement.** Every later statement in it fails with "current transaction is aborted", and the commit turns into a rollback. A caller can't attempt an insert, classify a duplicate-key error and continue inside a transaction. The rate limiter's counter store stays outside transactions for this reason (see [`../../ratelimit/rate_limiter.md`](../../ratelimit/rate_limiter.md)). The plain adapters have no savepoint API to work around it.
-- **MongoDB may run `fn` more than once.** `session.WithTransaction` retries the callback on a transient transaction error. Writes made with the callback's context are rolled back between attempts. Any other effect of `fn` repeats.
-- **MongoDB transactions need a replica set or a sharded cluster.** On a standalone server `Transaction` fails. `MongoAdapter.CheckTransactions` detects this and `Boot` calls it, see the decision below.
-- **SQLite has one writer.** While a transaction holds the write lock, a write through the root adapter waits for `busy_timeout` and then fails.
-- **The `tx` adapter must not outlive `fn`.** On the SQL adapters it returns `sql.ErrTxDone`. On MongoDB it is the root adapter, so a late call succeeds outside any transaction.
-
----
+- Postgres aborts the transaction on any failed statement. Every later statement in it fails with "current transaction is aborted", and the commit turns into a rollback. A caller can't attempt an insert, classify a duplicate-key error and continue inside a transaction. The rate limiter's counter store stays outside transactions for this reason (see [`../../ratelimit/rate_limiter.md`](../../ratelimit/rate_limiter.md)). The plain adapters have no savepoint API to work around it.
+- MongoDB may run `fn` more than once. `session.WithTransaction` retries the callback on a transient transaction error. Writes made with the callback's context are rolled back between attempts. Any other effect of `fn` repeats.
+- MongoDB transactions need a replica set or a sharded cluster. On a standalone server `Transaction` fails. `MongoAdapter.CheckTransactions` detects this and `Boot` calls it, see the decision below.
+- SQLite has one writer. While a transaction holds the write lock, a write through the root adapter waits for `busy_timeout` and then fails.
+- The `tx` adapter must not outlive `fn`. On the SQL adapters it returns `sql.ErrTxDone`. On MongoDB it is the root adapter, so a late call succeeds outside any transaction.
 
 ## Tests
 

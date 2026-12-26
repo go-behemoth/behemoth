@@ -38,9 +38,9 @@ The documents it builds on are:
 
 A flow learns about its caller in three ways today:
 
-- **A user id in its input.** The handler fills it from the session: `phonenumber.SendRequest.UserID`, `phonenumber.VerifyRequest.UserID`, and `emailverification.ChangeRequest.UserID`.
-- **A session as an argument.** `emailpassword.SignOut(hctx, sessionID)`, and `SessionTokenRequest.Session` for `SessionTokens.Issue`.
-- **The HTTP request on the context.** `DefaultSessionManager.requestMeta` takes a session's address and user agent from it. `DefaultDispatcher.auditEvent` takes an event's address, user agent, and actor from it, and reads the session from `RequestContext.Values["session"]`. `telemetry.NormalizeAuditEvent` treats an event with a request ID as anonymous and an event without one as the system.
+- A user id in its input: the handler fills it from the session: `phonenumber.SendRequest.UserID`, `phonenumber.VerifyRequest.UserID`, and `emailverification.ChangeRequest.UserID`.
+- A session as an argument: `emailpassword.SignOut(hctx, sessionID)`, and `SessionTokenRequest.Session` for `SessionTokens.Issue`.
+- The HTTP request on the context: `DefaultSessionManager.requestMeta` takes a session's address and user agent from it. `DefaultDispatcher.auditEvent` takes an event's address, user agent, and actor from it, and reads the session from `RequestContext.Values["session"]`. `telemetry.NormalizeAuditEvent` treats an event with a request ID as anonymous and an event without one as the system.
 
 What follows from that:
 
@@ -124,8 +124,8 @@ The caller's own types (`Principal`, `SessionRef`, `Peer`, `Caller`, `WithCaller
 
 A caller's fields are unexported, so a caller comes from a constructor:
 
-- **`System` and `For`,** for code in the process.
-- **`Anonymous`, `Unauthenticated`, `SignedIn`, and `Service`,** for an authenticator. The first two grant nothing. `SignedIn` grants a user's rights and `Service` the permissions it is given, so `TestOnlyAuthBuildsSignedInCallers` in `layout_test.go` fails when a package other than `auth` uses either.
+- `System` and `For`, for code in the process.
+- `Anonymous`, `Unauthenticated`, `SignedIn`, and `Service`, for an authenticator. The first two grant nothing. `SignedIn` grants a user's rights and `Service` the permissions it is given, so `TestOnlyAuthBuildsSignedInCallers` in `layout_test.go` fails when a package other than `auth` uses either.
 
 No code can write a struct literal that claims to be a signed-in user.
 
@@ -186,18 +186,18 @@ type AuthOutcome struct {
 
 The transport follows these rules:
 
-- **It authenticates every call that presents a credential,** whether the flow needs a user or not. A public flow ignores the caller's principal. A protected flow returns the caller's `AuthError`, so a client keeps getting today's codes.
-- **It replaces any caller already on the context.** An application's middleware in front of Behemoth can't plant one.
-- **It decides nothing a flow decides.** Cookies, `Cache-Control`, and the shape of a body stay the wrapper's.
+- It authenticates every call that presents a credential, whether the flow needs a user or not. A public flow ignores the caller's principal. A protected flow returns the caller's `AuthError`, so a client keeps getting today's codes.
+- It replaces any caller already on the context. An application's middleware in front of Behemoth can't plant one.
+- It decides nothing a flow decides. Cookies, `Cache-Control`, and the shape of a body stay the wrapper's.
 
 ### What changes in the session API
 
 These parts of the session API change:
 
-- **The token carrier.** The four HTTP methods of `SessionManager` (`WriteToken`, `ExtractToken`, `ClearToken`, and `ExtendToken`) move to a token carrier that the HTTP layer owns. `SessionManager` keeps the lifecycle, which takes a context. Built as `httpapi.TokenCarrier`, with `Write`, `Extract`, `Clear`, and `Extend`. Its settings, the delivery and the cookie's attributes, moved from `SessionConfig` to `RouterConfig.Carrier`. `TokenTransport` is `TokenDelivery`, because a transport here means HTTP or another protocol. See [`../sessions/token_delivery.md`](../sessions/token_delivery.md).
-- **The middleware.** `RequireSession`, `RequireFreshSession`, and the phone number plugin's `optionalSession` become thin wrappers over the caller. `RequireSession` and `RequireFreshSession` stay public, because applications protect their own routes with them. They require a caller that was authenticated with a session, and take no permission, since an application's own routes declare none.
-- **The session in `Values`.** `RequestContext.Values["session"]` and `Values["sessionID"]` go. A handler reads `CallerFrom(rctx.Ctx).Session()`. `docs/api/sessions.md` shows the old keys and changes with them.
-- **`HookContext.Request`.** It stays for handlers that want HTTP details. The session manager, the audit log, and rate-limit rules stop reading it. It becomes an accessor in the HTTP package when the HTTP types leave `core`.
+- The token carrier: the four HTTP methods of `SessionManager` (`WriteToken`, `ExtractToken`, `ClearToken`, and `ExtendToken`) move to a token carrier that the HTTP layer owns. `SessionManager` keeps the lifecycle, which takes a context. Built as `httpapi.TokenCarrier`, with `Write`, `Extract`, `Clear`, and `Extend`. Its settings, the delivery and the cookie's attributes, moved from `SessionConfig` to `RouterConfig.Carrier`. `TokenTransport` is `TokenDelivery`, because a transport here means HTTP or another protocol. See [`../sessions/token_delivery.md`](../sessions/token_delivery.md).
+- The middleware: `RequireSession`, `RequireFreshSession`, and the phone number plugin's `optionalSession` become thin wrappers over the caller. `RequireSession` and `RequireFreshSession` stay public, because applications protect their own routes with them. They require a caller that was authenticated with a session, and take no permission, since an application's own routes declare none.
+- The session in `Values`: `RequestContext.Values["session"]` and `Values["sessionID"]` go. A handler reads `CallerFrom(rctx.Ctx).Session()`. `docs/api/sessions.md` shows the old keys and changes with them.
+- `HookContext.Request`: it stays for handlers that want HTTP details. The session manager, the audit log, and rate-limit rules stop reading it. It becomes an accessor in the HTTP package when the HTTP types leave `core`.
 
 ## What a flow requires
 
@@ -276,12 +276,12 @@ type PermissionCatalog interface {
 
 The catalog follows these rules:
 
-- **A name is `resource:action`,** in lowercase snake case: `email:change`, `session_token:issue`. That is the usual form of an OAuth scope, so a name can become a scope without a translation.
-- **One name stands for one action a user would grant on its own.** Sending and verifying a new phone number share `phone:change`. A scope that a user consents to can later bundle several names.
-- **A self-service grant never reaches an admin operation.** The two kinds are separate sets, and each require method accepts one kind only.
-- **The zero value of a grant holds nothing.** The authenticator gives a session every self-service permission and a service its listed admin permissions, and a system caller holds every permission.
-- **An undeclared permission is a configuration error,** in the same way as dispatching an undeclared hook point.
-- **Freshness is required at the call site,** not in the declaration. Policy such as "never grantable to a delegate" can be added to `PermissionDef` later, as a field whose zero value is the safe one.
+- A name is `resource:action`, in lowercase snake case: `email:change`, `session_token:issue`. That is the usual form of an OAuth scope, so a name can become a scope without a translation.
+- One name stands for one action a user would grant on its own. Sending and verifying a new phone number share `phone:change`. A scope that a user consents to can later bundle several names.
+- A self-service grant never reaches an admin operation. The two kinds are separate sets, and each require method accepts one kind only.
+- The zero value of a grant holds nothing. The authenticator gives a session every self-service permission and a service its listed admin permissions, and a system caller holds every permission.
+- An undeclared permission is a configuration error, in the same way as dispatching an undeclared hook point.
+- Freshness is required at the call site, not in the declaration. Policy such as "never grantable to a delegate" can be added to `PermissionDef` later, as a field whose zero value is the safe one.
 
 The flows that require a caller today, with names to confirm in review:
 
@@ -301,11 +301,11 @@ Public flows (sign-up, sign-in, the reset and link requests, and every verify by
 
 Code in the process calls flows under these rules:
 
-- **A nested call inherits the caller.** When the username plugin's sign-in calls `emailpassword.SignInWith`, or a flow calls the session manager, the rate limits and the audit log see the original client. Nothing gains a privilege on the way down.
-- **Code names itself.** A job puts `System("purge-sessions")` on its context. To run a self-service flow for a user, it uses `System("support-tool").For(userID)`.
-- **An admin operation requires a privileged caller.** That is a system caller, or a service with the permission. An admin user can pass later, through an admin plugin or the standalone service's API.
-- **The store and the managers check nothing.** They are the layer below the flows, and code that holds them is trusted.
-- **Anything that leaves the process carries the caller as data,** such as a hook callout's envelope. The context ends at the process boundary.
+- A nested call inherits the caller. When the username plugin's sign-in calls `emailpassword.SignInWith`, or a flow calls the session manager, the rate limits and the audit log see the original client. Nothing gains a privilege on the way down.
+- Code names itself. A job puts `System("purge-sessions")` on its context. To run a self-service flow for a user, it uses `System("support-tool").For(userID)`.
+- An admin operation requires a privileged caller. That is a system caller, or a service with the permission. An admin user can pass later, through an admin plugin or the standalone service's API.
+- The store and the managers check nothing. They are the layer below the flows, and code that holds them is trusted.
+- Anything that leaves the process carries the caller as data, such as a hook callout's envelope. The context ends at the process boundary.
 
 ## Readers of the caller
 
@@ -323,11 +323,11 @@ The audit log gains two nullable columns for the delegate's type and id, and `Ac
 
 The design holds only while these rules hold:
 
-- **A transport builds a caller only through the authenticator,** and replaces any caller it finds on the context. Otherwise a middleware in front of Behemoth can plant an identity.
-- **A flow branches on who calls, never on how the call arrived.** `Transport()` is recorded, never compared. Otherwise a second transport behaves differently from the first.
-- **A flow that acts on the caller's account takes the account from the caller, never from its input.** Otherwise a client can name another user's account.
-- **The zero values of a caller and of a grant grant nothing.** Otherwise code that forgets to set a caller runs with privileges.
-- **A session token, the JWT issued for other services, is never a credential to Behemoth.** [`session_tokens.md`](session_tokens.md) has the reasons under "Security rules". Otherwise a service that receives one can act as the user on Behemoth.
+- A transport builds a caller only through the authenticator, and replaces any caller it finds on the context. Otherwise a middleware in front of Behemoth can plant an identity.
+- A flow branches on who calls, never on how the call arrived. `Transport()` is recorded, never compared. Otherwise a second transport behaves differently from the first.
+- A flow that acts on the caller's account takes the account from the caller, never from its input. Otherwise a client can name another user's account.
+- The zero values of a caller and of a grant grant nothing. Otherwise code that forgets to set a caller runs with privileges.
+- A session token, the JWT issued for other services, is never a credential to Behemoth. [`session_tokens.md`](session_tokens.md) has the reasons under "Security rules". Otherwise a service that receives one can act as the user on Behemoth.
 
 ## Decisions
 
@@ -395,16 +395,16 @@ After step 6, nothing in `core` refers to the HTTP types except `HookContext.Req
 
 These entries in `docs/ongoing.md` are resolved by this plan. Each is removed with the step that resolves it:
 
-- **"The caller of an operation is known only through the HTTP request".** Steps 2 to 4.
-- **"The session manager also carries the token over HTTP".** Step 3.
-- **"The phone number plugin reads an optional session itself".** Step 3.
-- **"A hook rule has no direct way to the resolved client address".** Step 4.
-- **"A flow called from code skips the per-address limits of its route".** Step 4.
-- **"The fresh-session rule of an email change is checked by its route only".** Step 5.
+- "The caller of an operation is known only through the HTTP request". Steps 2 to 4.
+- "The session manager also carries the token over HTTP". Step 3.
+- "The phone number plugin reads an optional session itself". Step 3.
+- "A hook rule has no direct way to the resolved client address". Step 4.
+- "A flow called from code skips the per-address limits of its route". Step 4.
+- "The fresh-session rule of an email change is checked by its route only". Step 5.
 
 These entries affect the plan:
 
-- **"Audit events record the IP address whatever the session setting says".** Resolved with step 4: audit events have a setting of their own, `BootConfig.Audit.OmitIPAndAgent`, and keep recording the address by default.
-- **"No route answers with the caller's session, and sign-out belongs to one plugin".** A session route in core reads the caller.
-- **"The request pipeline lives in the HTTP router, and a plugin's handlers share its package".** The HTTP types leave `core` after step 6, as part 2 of [`package_layout.md`](package_layout.md).
-- **"Some flows take loose arguments instead of a request type".** `SignOut` takes its session from the caller.
+- "Audit events record the IP address whatever the session setting says". Resolved with step 4: audit events have a setting of their own, `BootConfig.Audit.OmitIPAndAgent`, and keep recording the address by default.
+- "No route answers with the caller's session, and sign-out belongs to one plugin". A session route in core reads the caller.
+- "The request pipeline lives in the HTTP router, and a plugin's handlers share its package". The HTTP types leave `core` after step 6, as part 2 of [`package_layout.md`](package_layout.md).
+- "Some flows take loose arguments instead of a request type". `SignOut` takes its session from the caller.

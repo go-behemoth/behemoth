@@ -82,9 +82,9 @@ The plain script stays what `RenderMigration` writes today.
 
 It is rendered against the state after the up direction, which is where it runs. The drivers differ in what they read while rendering:
 
-- **PostgreSQL** reads nothing: its statements depend on the migration alone, so the down direction renders directly.
-- **SQL Server and SQLite** already render by running the statements in a transaction they roll back. They run the up direction, render the down direction in the same transaction, and roll back.
-- **MySQL** commits DDL, so it can't do the same. It reads the live schema only for the prefix of an index on a `TEXT` or `BLOB` column. The planner already knows the columns a migration creates (`keyPrefixes.known`); before it renders the down direction, it also takes the types the up direction's alters set.
+- PostgreSQL reads nothing: its statements depend on the migration alone, so the down direction renders directly.
+- SQL Server and SQLite already render by running the statements in a transaction they roll back. They run the up direction, render the down direction in the same transaction, and roll back.
+- MySQL commits DDL, so it can't do the same. It reads the live schema only for the prefix of an index on a `TEXT` or `BLOB` column. The planner already knows the columns a migration creates (`keyPrefixes.known`); before it renders the down direction, it also takes the types the up direction's alters set.
 
 The down direction restores the schema, not the data: a dropped column comes back empty. The header comment of the file says so.
 
@@ -131,9 +131,9 @@ A project that already has migrations of its tool does. Their versions are often
 
 Options:
 
-- **Continue after the highest version in the folder,** the `.json` files and the tool's files alike. A four-digit ID can't follow a timestamp, so the ID pattern widens, and `LatestMigrationID` compares IDs as numbers, not as strings.
-- **Timestamp IDs,** as an option of `MigrationConfig`. The same widening, and no reading of the tool's files.
-- **Document it:** in such a project, the application moves its tool's history aside, or starts Behemoth after it, by hand.
+- Continue after the highest version in the folder, the `.json` files and the tool's files alike. A four-digit ID can't follow a timestamp, so the ID pattern widens, and `LatestMigrationID` compares IDs as numbers, not as strings.
+- Timestamp IDs, as an option of `MigrationConfig`. The same widening, and no reading of the tool's files.
+- Document it: in such a project, the application moves its tool's history aside, or starts Behemoth after it, by hand.
 
 To decide when a project with an existing history adopts a format. Until then the docs state the limit.
 

@@ -1,6 +1,6 @@
 # Metrics
 
-This document describes behemoth's metrics as built: the interface, the catalog, and where each measurement is taken. It is phase 4 of `plan.md`.
+This document describes Behemoth's metrics as built: the interface, the catalog, and where each measurement is taken. It is phase 4 of `plan.md`.
 
 Logs say what happened to one request and audit events say what happened to one account. Metrics answer questions about all of them at once: how many sign-ins fail, how slow the database is, which hook handler takes the time.
 
@@ -24,9 +24,9 @@ type Metrics interface {
 }
 ```
 
-- **Two instruments.** A counter for things that happen, a histogram for how long they take. Durations are in seconds.
-- **The context** is that of the work being measured, so a backend can attach the trace it belongs to (an exemplar).
-- **`Gauge` is gone.** Nothing in the library reports a level, and the old method had no call site.
+- Two instruments: a counter for things that happen, a histogram for how long they take. Durations are in seconds.
+- The context is that of the work being measured, so a backend can attach the trace it belongs to (an exemplar).
+- `Gauge` is gone. Nothing in the library reports a level, and the old method had no call site.
 
 A backend maps the two onto its own instruments. The OpenTelemetry adapter (`telemetry/adapters/otel`, see `tracing.md`) is the first; an application can implement the interface over anything else.
 

@@ -1,6 +1,6 @@
 # Logging
 
-This document describes how behemoth's components log, as built: which component writes which line, where a request's failure is logged, how the SQL adapters log statements, and what `Boot` reports. It is phase 2 of `plan.md` and builds on `foundations.md`, which covers the `Logger` interface, redaction, and the request ID.
+This document describes how Behemoth's components log, as built: which component writes which line, where a request's failure is logged, how the SQL adapters log statements, and what `Boot` reports. It is phase 2 of `plan.md` and builds on `foundations.md`, which covers the `Logger` interface, redaction, and the request ID.
 
 ## The rule: log where an error stops
 
@@ -10,7 +10,7 @@ A function either returns an error or logs it. It does not do both, so one failu
 | --- | --- |
 | an error returned up to a route | the router, in `wrapWithErrorMapping` |
 | an error a component swallows to keep going (a cache write, an after-hook handler) | that component, where it swallows it |
-| an error returned to a caller that is not a route (a CLI, a job, `Plugin.SignIn` called from code) | the caller; behemoth returns it and logs nothing |
+| an error returned to a caller that is not a route (a CLI, a job, `Plugin.SignIn` called from code) | the caller; Behemoth returns it and logs nothing |
 
 This is why the store logs almost nothing. Every store method returns its error. The one failure it swallows is a panic in an after-commit callback, which happens after the write is durable and has no caller to return to. The same holds for most of the token manager and the email/password flows.
 
@@ -64,11 +64,11 @@ default:
 }
 ```
 
-- **Level by status.** A 5xx means behemoth failed at something it owed and is logged at Error. Any other status is a rejection of the request (a wrong password, a rate limit, a missing row) and is logged at Debug. A rejection is not an error of the system; phase 3 records it as an audit event and phase 4 counts it.
-- **A refusal for lack of capacity is a Warn.** An error of category `unavailable`, such as a busy password hasher, is a `503`, but the process refused work it had no room for, as it is set up to. Under a burst there is one per refused request, and at Error they would bury real failures.
-- **`route` is the pattern.** `route.Path` is the mounted path with its `{name}` parameters, not the request's path. It has a bounded set of values and holds no identifier.
-- **`error` is the internal message.** The response gets `PublicMessage` from the mapper; the log gets `err.Error()`. The two never mix.
-- **The request ID** is added by the guarded logger from `rctx.Ctx`, and it is the same value the response header carries, so a client's report can be matched to the line.
+- Level by status: a 5xx means Behemoth failed at something it owed and is logged at Error. Any other status is a rejection of the request (a wrong password, a rate limit, a missing row) and is logged at Debug. A rejection is not an error of the system; phase 3 records it as an audit event and phase 4 counts it.
+- A refusal for lack of capacity is a Warn. An error of category `unavailable`, such as a busy password hasher, is a `503`, but the process refused work it had no room for, as it is set up to. Under a burst there is one per refused request, and at Error they would bury real failures.
+- `route` is the pattern. `route.Path` is the mounted path with its `{name}` parameters, not the request's path. It has a bounded set of values and holds no identifier.
+- `error` is the internal message. The response gets `PublicMessage` from the mapper; the log gets `err.Error()`. The two never mix.
+- The request ID is added by the guarded logger from `rctx.Ctx`, and it is the same value the response header carries, so a client's report can be matched to the line.
 
 `wrapWithErrorMapping` takes the `Route` for this, where it used to take only the next handler.
 
@@ -162,7 +162,7 @@ One Info line, `behemoth booted`:
 | `services_watched` | of those, the ones whose source reports changes: a new key for any other needs a restart |
 | `purge_interval` | the time between two purges; `0s` when `BootConfig.Purge` has no interval and the application schedules `Store.Purge` |
 
-With `BootConfig.CheckOnly`, the line says that behemoth can boot, and that nothing was recorded or started. The Warn lines that depend on a process serving routes are then logged as for one that does, since the check can't know which start it is for.
+With `BootConfig.CheckOnly`, the line says that Behemoth can boot, and that nothing was recorded or started. The Warn lines that depend on a process serving routes are then logged as for one that does, since the check can't know which start it is for.
 
 One Warn line per configuration that is valid but probably a mistake, or that weakens a protection:
 

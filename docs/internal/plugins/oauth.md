@@ -63,10 +63,10 @@ Two more interfaces are optional. The plugin asks a provider for them with a typ
 | `Refresher` | `Refresh` | `AccessToken` | the refresh token | the new `Tokens` |
 | `Revoker` | `Revoke` | `Unlink` | the tokens the account held | an error |
 
-- **The id is stored.** It is the `provider_id` of the accounts the provider signs in, and the last segment of its redirect URI. Changing it separates users from their accounts.
-- **The plugin can't check what a provider does with the challenge and the nonce.** A provider that leaves the challenge out of its URL has no PKCE, and nothing reports it. The built-in providers use both. An application's own provider is responsible for itself.
-- **A provider tells a refusal from an outage.** `Exchange` wraps `ErrExchangeRefused` when the code was refused or its own checks failed. `Complete` then refuses the sign-in. `Refresh` wraps it for a refresh token the provider refused. Any other error is a failure of the system.
-- **`ExchangeResult` grew a field, and the interface no method.** The tokens joined the result as `Tokens`, and refresh and revocation are interfaces of their own, so a provider written before them still compiles. Its `Exchange` gives no tokens, so the plugin stores none and has nothing to refresh or revoke.
+- The id is stored. It is the `provider_id` of the accounts the provider signs in, and the last segment of its redirect URI. Changing it separates users from their accounts.
+- The plugin can't check what a provider does with the challenge and the nonce. A provider that leaves the challenge out of its URL has no PKCE, and nothing reports it. The built-in providers use both. An application's own provider is responsible for itself.
+- A provider tells a refusal from an outage. `Exchange` wraps `ErrExchangeRefused` when the code was refused or its own checks failed. `Complete` then refuses the sign-in. `Refresh` wraps it for a refresh token the provider refused. Any other error is a failure of the system.
+- `ExchangeResult` grew a field, and the interface no method. The tokens joined the result as `Tokens`, and refresh and revocation are interfaces of their own, so a provider written before them still compiles. Its `Exchange` gives no tokens, so the plugin stores none and has nothing to refresh or revoke.
 
 ## What `Init` checks
 
@@ -120,11 +120,11 @@ The plugin lists `oauth.pkce_verifier` in `SealPurposes` (`core.SealedValuesPlug
 
 Invariants:
 
-- **The raw token is the state.** `Begin` hands it to the provider and returns it in `BeginResult.State`, and keeps no copy. Finishing a sign-in finds the transaction by consuming the state, which is also what makes a state single use.
-- **The binding value is in no URL and in no row.** The authorization code and the state pass through the callback page's URL. If the binding value were there too, or in the database, whoever reads a URL or a row could finish somebody else's sign-in.
-- **A sign-in's token has no subject, and a link's names its user.** Nobody is signed in when a sign-in starts, so `Store.DeleteUser` and `RevokeAllForSubject` never touch its token. A link's token goes with its user.
-- **The intent is the flow's.** `Begin` starts a sign-in and `BeginLink` a link, whatever the payload says: `BeginRequest.FromMap` drops `intent`, from a body and from a rewritten payload. A handler that could turn a sign-in into a link would start a link no caller check let through, and one that turned a link into a sign-in would have it completed as whoever the provider names.
-- **A provider's error does not quote the URL.** The URL holds the state, and the error ends up in a log line.
+- The raw token is the state. `Begin` hands it to the provider and returns it in `BeginResult.State`, and keeps no copy. Finishing a sign-in finds the transaction by consuming the state, which is also what makes a state single use.
+- The binding value is in no URL and in no row. The authorization code and the state pass through the callback page's URL. If the binding value were there too, or in the database, whoever reads a URL or a row could finish somebody else's sign-in.
+- A sign-in's token has no subject, and a link's names its user. Nobody is signed in when a sign-in starts, so `Store.DeleteUser` and `RevokeAllForSubject` never touch its token. A link's token goes with its user.
+- The intent is the flow's. `Begin` starts a sign-in and `BeginLink` a link, whatever the payload says: `BeginRequest.FromMap` drops `intent`, from a body and from a rewritten payload. A handler that could turn a sign-in into a link would start a link no caller check let through, and one that turned a link into a sign-in would have it completed as whoever the provider names.
+- A provider's error does not quote the URL. The URL holds the state, and the error ends up in a log line.
 
 The limits per client address are hook rules, so they hold for `Begin` and `Complete` called from any transport whose caller has an address. Code in the process has none and is not counted.
 
@@ -172,19 +172,19 @@ A usable email is one that `utils.IsValidEmail` accepts and that fits the column
 
 The sign-up is an operation of its own, nested under the sign-in:
 
-- **It fires `auth.signUp.before`, `.after`, and `.failed`.** The payload is `method`, `provider`, `email`, `email_verified`, `firstname`, `lastname`, and `image_url`, and it is veto only.
-- **The user and the account are one transaction.** `auth.signUp.after` fires once it has committed, and before the session exists.
-- **`email_verified` is the provider's statement.** `Identity.EmailVerified` sets it, and nothing else does.
-- **The profile is taken as far as it goes.** A full name stands in when the provider gives no parts. A name is cut to 255 characters. A picture that is not an `http` or `https` URL is dropped.
-- **The account holds the provider's tokens only for a provider in `StoreTokens`.** Otherwise it has the provider's id and the subject. See [Provider tokens](#provider-tokens).
+- It fires `auth.signUp.before`, `.after`, and `.failed`. The payload is `method`, `provider`, `email`, `email_verified`, `firstname`, `lastname`, and `image_url`, and it is veto only.
+- The user and the account are one transaction. `auth.signUp.after` fires once it has committed, and before the session exists.
+- `email_verified` is the provider's statement. `Identity.EmailVerified` sets it, and nothing else does.
+- The profile is taken as far as it goes. A full name stands in when the provider gives no parts. A name is cut to 255 characters. A picture that is not an `http` or `https` URL is dropped.
+- The account holds the provider's tokens only for a provider in `StoreTokens`. Otherwise it has the provider's id and the subject. See [Provider tokens](#provider-tokens).
 
 Invariants:
 
-- **Steps 1 to 3 run before the consume.** A request that fails one of them leaves the state usable. If the consume came first, whoever read a state in a URL could end the sign-in it belongs to.
-- **The consume runs before the exchange.** Of two requests with one state, one loses before either reaches the provider. A state is not given back when a later step fails.
-- **A user is found by the subject.** The user `FindUserByEmail` returns is signed in only once `linkByVerifiedEmail` has linked the subject to it, which needs a listed provider and the email verified on both sides. Any other path from that lookup to a session would let every provider open every account with a matching email.
-- **A sign-in writes nothing to an existing user.** The provider's email, name, and picture are read at sign-up only.
-- **`oauth_provider` is in `Values` from the start, and the email once it is known.** `oauth.HookValueProvider` is published before the first dispatch. `hooks.HookValueEmail` is published for a new subject, after the exchange, so a handler on `auth.signUp.before` and the failed points have it.
+- Steps 1 to 3 run before the consume. A request that fails one of them leaves the state usable. If the consume came first, whoever read a state in a URL could end the sign-in it belongs to.
+- The consume runs before the exchange. Of two requests with one state, one loses before either reaches the provider. A state is not given back when a later step fails.
+- A user is found by the subject. The user `FindUserByEmail` returns is signed in only once `linkByVerifiedEmail` has linked the subject to it, which needs a listed provider and the email verified on both sides. Any other path from that lookup to a session would let every provider open every account with a matching email.
+- A sign-in writes nothing to an existing user. The provider's email, name, and picture are read at sign-up only.
+- `oauth_provider` is in `Values` from the start, and the email once it is known. `oauth.HookValueProvider` is published before the first dispatch. `hooks.HookValueEmail` is published for a new subject, after the exchange, so a handler on `auth.signUp.before` and the failed points have it.
 
 `[Limit]` `account_not_linked` tells whoever signed in at the provider that an account with the email exists. When the provider verified the email, that is the mailbox's holder. When it did not, it is anyone who can claim the address at that provider. The email/password sign-up already answers `email_taken` to anyone, so this adds no new way to learn it.
 
@@ -208,11 +208,11 @@ Every `Fail` of steps 1 to 7 answers with `invalid_oauth_callback`, and names th
 
 Invariants:
 
-- **The link attaches to the state's user, never to the caller.** The caller has to be that user, in the session that started the link. If a link attached to whoever completes it, a callback forged with the attacker's state and code would attach the attacker's provider account to a victim who is signed in.
-- **Steps 1 to 4 come before the consume.** A request from another session leaves the state usable, as a wrong binding value does.
-- **Revoking a session stops the links started in it.** The caller check and step 4 need that session to be valid at the completion. Somebody who held a stolen fresh session long enough to start a link loses it when the user signs out everywhere.
-- **Freshness is checked when a link starts, not when it completes.** The user may spend longer at the provider than `SessionConfig.FreshAge` leaves, and the state ties the completion to the fresh session that started it.
-- **A link creates no session and writes nothing to the user.** The provider's email and profile are not read.
+- The link attaches to the state's user, never to the caller. The caller has to be that user, in the session that started the link. If a link attached to whoever completes it, a callback forged with the attacker's state and code would attach the attacker's provider account to a victim who is signed in.
+- Steps 1 to 4 come before the consume. A request from another session leaves the state usable, as a wrong binding value does.
+- Revoking a session stops the links started in it. The caller check and step 4 need that session to be valid at the completion. Somebody who held a stolen fresh session long enough to start a link loses it when the user signs out everywhere.
+- Freshness is checked when a link starts, not when it completes. The user may spend longer at the provider than `SessionConfig.FreshAge` leaves, and the state ties the completion to the fresh session that started it.
+- A link creates no session and writes nothing to the user. The provider's email and profile are not read.
 
 ### Unlinking
 
@@ -250,9 +250,9 @@ For a provider in `Options.StoreTokens`, the tokens of an exchange go into the a
 
 `issuedChanges` replaces the access token and its expiry, and keeps what the provider did not issue again:
 
-- **A refresh token, with its expiry.** Google issues one at the first consent only, and most providers keep the refresh token at a refresh.
-- **The ID token.** A refresh issues none that the plugin checked, and the built-in providers drop the one a refresh answers with.
-- **The scope.** An answer without one leaves the granted scope as it was (RFC 6749, section 5.1). The built-in providers fill in the requested scope when the answer to a code exchange names none.
+- A refresh token, with its expiry: Google issues one at the first consent only, and most providers keep the refresh token at a refresh.
+- The ID token: a refresh issues none that the plugin checked, and the built-in providers drop the one a refresh answers with.
+- The scope: an answer without one leaves the granted scope as it was (RFC 6749, section 5.1). The built-in providers fill in the requested scope when the answer to a code exchange names none.
 
 A provider whose `Exchange` gives no access token leaves the stored tokens as they are at a sign-in. Expiries are stored in UTC.
 
@@ -272,9 +272,9 @@ A provider whose `Exchange` gives no access token leaves the stored tokens as th
 
 Invariants:
 
-- **One refresh per account at a time, within a process.** A provider that rotates refresh tokens refuses the second of two refreshes that use the same one. The shared call runs with `context.WithoutCancel`, so a caller that gives up does not fail the others. The HTTP client's timeout bounds it.
-- **A token is never in a hook payload, an audit event, or a log line.** The account rows that data hooks see are sealed by the store, and no result the plugin hands to a point carries a token.
-- **No route hands out a token.** `AccessToken` is a flow for the application's server.
+- One refresh per account at a time, within a process. A provider that rotates refresh tokens refuses the second of two refreshes that use the same one. The shared call runs with `context.WithoutCancel`, so a caller that gives up does not fail the others. The HTTP client's timeout bounds it.
+- A token is never in a hook payload, an audit event, or a log line. The account rows that data hooks see are sealed by the store, and no result the plugin hands to a point carries a token.
+- No route hands out a token. `AccessToken` is a flow for the application's server.
 
 `[Limit]` Two replicas can refresh one account at the same moment. With a provider that rotates refresh tokens, one of them is refused, and `forgetTokens` finds the other's tokens. A provider that also revokes the token family when a refresh token is used twice ends both. `docs/ongoing.md` has the entry.
 
@@ -324,8 +324,8 @@ The cookie is built in `bindingCookie`:
 
 Invariants:
 
-- **The `__Host-` prefix is what keeps a sibling subdomain out.** Without it, a page on `evil.example.com` could set a cookie for the parent domain with its own binding value, and send the victim's browser to the callback page with its own code and state. With `CookieInsecure` set the prefix can't be used, because a browser accepts it only on a `Secure` cookie, so that development setting loses this protection.
-- **The binding value is in the body only for a delivery that already puts the session token where a script reads it.** Under `DeliveryCookie`, a script on the application's page can neither read the session token nor the binding value.
+- The `__Host-` prefix is what keeps a sibling subdomain out. Without it, a page on `evil.example.com` could set a cookie for the parent domain with its own binding value, and send the victim's browser to the callback page with its own code and state. With `CookieInsecure` set the prefix can't be used, because a browser accepts it only on a `Secure` cookie, so that development setting loses this protection.
+- The binding value is in the body only for a delivery that already puts the session token where a script reads it. Under `DeliveryCookie`, a script on the application's page can neither read the session token nor the binding value.
 
 `[Limit]` A refused completion leaves its cookie until the sign-in expires. Only a successful one removes it.
 
@@ -410,12 +410,12 @@ An ID token without a `kid` is checked against every key of the set that fits it
 
 `githubProvider` redeems the code at `https://github.com/login/oauth/access_token`, then calls `GET /user` and `GET /user/emails` with the access token:
 
-- **The subject is the numeric `id`,** as a string. A login can be renamed, and the old one taken by somebody else.
-- **The email is the primary address, and only when GitHub verified it.** The other addresses are ignored. Without the `user:email` scope, `/user/emails` answers `404`, and the identity has no email.
-- **GitHub names no issuer,** so an `iss` parameter is not checked.
-- **GitHub separates scopes with commas.** `githubTokens` turns them into the spaces of OAuth 2.0.
-- **Only a GitHub App's user tokens expire.** They come with a refresh token, which `Refresh` redeems at the same token endpoint, and which GitHub replaces at every refresh. An OAuth App's tokens never expire and have none.
-- **`Revoke` deletes the application's grant** (`DELETE /applications/{client_id}/grant`), with the client id and secret as Basic credentials and an access token of the user in the body. That ends every token GitHub issued the application for the user. GitHub refuses an access token that expired, so a GitHub App's grant can stay behind when its access token expired before the unlink.
+- The subject is the numeric `id`, as a string. A login can be renamed, and the old one taken by somebody else.
+- The email is the primary address, and only when GitHub verified it. The other addresses are ignored. Without the `user:email` scope, `/user/emails` answers `404`, and the identity has no email.
+- GitHub names no issuer, so an `iss` parameter is not checked.
+- GitHub separates scopes with commas. `githubTokens` turns them into the spaces of OAuth 2.0.
+- Only a GitHub App's user tokens expire. They come with a refresh token, which `Refresh` redeems at the same token endpoint, and which GitHub replaces at every refresh. An OAuth App's tokens never expire and have none.
+- `Revoke` deletes the application's grant (`DELETE /applications/{client_id}/grant`), with the client id and secret as Basic credentials and an access token of the user in the body. That ends every token GitHub issued the application for the user. GitHub refuses an access token that expired, so a GitHub App's grant can stay behind when its access token expired before the unlink.
 
 `[Limit]` The ID token's `at_hash` is not checked. In the code flow the ID token comes from the token endpoint over TLS, and OpenID Connect Core makes the check optional there.
 

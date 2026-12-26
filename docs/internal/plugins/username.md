@@ -43,13 +43,13 @@ A user read from the database has the key with a nil value, and one fresh from `
 | `onUserCreate` | `data.user.beforeCreate` | takes the two from the row, or else from `Values`; validates them, checks the username is free, and writes both to the row |
 | `onUserUpdate` | `data.user.beforeUpdate` | the same for an update that names `username`; the row's own id is not a conflict. An update that names only `display_username` goes to `respell` |
 
-- **The data handlers are the enforcement.** They run for a sign-up, for `Store.UpdateUser` and `Store.CreateUser` called by the application, and for any later plugin that writes users. The email verification plugin covers address changes the same way.
-- **The sign-up handler exists for two reasons.** The email/password plugin copies only its own profile fields from the sign-up input to the user, so the username has to travel another way: the user's create is an operation nested in the sign-up, and starts with a copy of the sign-up's `Values`. The handler also refuses a bad username before the password is hashed.
-- **The taken check runs in the write's transaction** (`hctx.Tx.FindUserBy`). It gives the typed `username_taken` in the usual case. Two writes racing for one name can both pass it, and the unique constraint refuses the second. The store answers that with the column's code, `username_taken` too, since the column is declared unique ([`../database/adapters/unique_keys.md`](../database/adapters/unique_keys.md)). Only the message differs: "username is already taken".
-- **`onSignUp` clears its note first.** A sign-up started inside another sign-up's operation would otherwise inherit the outer one's username.
-- **`resolve` pairs the two values.** It takes the username and the display form as they arrive and returns both in the form to store. Without a display form it uses the username as typed, trimmed. With one it requires `Normalize(display) == name`.
-- **`respell` does not validate the username again.** It reads the user's username in the write's transaction and compares. A username accepted under older limits can still be respelled, as it can still sign in.
-- **`RequireAtSignUp` is about sign-up only.** A user created by `Store.CreateUser` or by another sign-in plugin needs no username.
+- The data handlers are the enforcement. They run for a sign-up, for `Store.UpdateUser` and `Store.CreateUser` called by the application, and for any later plugin that writes users. The email verification plugin covers address changes the same way.
+- The sign-up handler exists for two reasons. The email/password plugin copies only its own profile fields from the sign-up input to the user, so the username has to travel another way: the user's create is an operation nested in the sign-up, and starts with a copy of the sign-up's `Values`. The handler also refuses a bad username before the password is hashed.
+- The taken check runs in the write's transaction (`hctx.Tx.FindUserBy`). It gives the typed `username_taken` in the usual case. Two writes racing for one name can both pass it, and the unique constraint refuses the second. The store answers that with the column's code, `username_taken` too, since the column is declared unique ([`../database/adapters/unique_keys.md`](../database/adapters/unique_keys.md)). Only the message differs: "username is already taken".
+- `onSignUp` clears its note first. A sign-up started inside another sign-up's operation would otherwise inherit the outer one's username.
+- `resolve` pairs the two values. It takes the username and the display form as they arrive and returns both in the form to store. Without a display form it uses the username as typed, trimmed. With one it requires `Normalize(display) == name`.
+- `respell` does not validate the username again. It reads the user's username in the write's transaction and compares. A username accepted under older limits can still be respelled, as it can still sign in.
+- `RequireAtSignUp` is about sign-up only. A user created by `Store.CreateUser` or by another sign-in plugin needs no username.
 
 ## Sign-in
 

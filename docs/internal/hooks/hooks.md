@@ -25,8 +25,6 @@ The code lives in:
 - `dispatch/datahooks.go`: `dataHooks`, the adapter between the store and the dispatcher
 - `store/store.go` and `store/create.go`: `store.Hooks` and the write paths that call it
 
----
-
 ## From declaration to execution
 
 A hook goes through four stages. The first three happen once, at startup. The fourth happens on every request.
@@ -86,8 +84,6 @@ What a failure does depends on where it happens:
 - A handler error in step 3 stops the sign-up before anything is written. `WithLifecycle` fires `auth.signUp.failed` with code `rejected_by_hook`.
 - A handler error in step 5 or 7, or a failed insert in step 8, rolls the transaction back. Step 10 never runs. A handler's typed rejection is returned to the caller as it is, and `signUpBody` fires `auth.signUp.failed` with code `rejected_by_hook` for it. A system failure fires no failed point.
 - A handler error in step 10 or 11 is logged. The user exists and the sign-up succeeds.
-
----
 
 ## Terms
 

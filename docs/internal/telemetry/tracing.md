@@ -32,7 +32,7 @@ type Span interface {
 }
 ```
 
-`Start` returns a context carrying the new span. Work done with that context nests under it. That is the only way spans relate to each other: behemoth passes the context on and never names a parent.
+`Start` returns a context carrying the new span. Work done with that context nests under it. That is the only way spans relate to each other: Behemoth passes the context on and never names a parent.
 
 The tracer is the one sink set by an option, `telemetry.WithTracer(t)`, and not by a positional argument of `New`. `New(logger, audit, metrics)` has many callers, and tracing was added after them. `OrDefault` and `Telemetry.Named` keep the tracer.
 
@@ -138,8 +138,8 @@ Until the context was added, the email/password plugin started these spans aroun
 
 No request encloses background work, so the first span that it starts is the root of a trace. A store operation starts a span by itself. A loop that reads a table every few seconds would therefore make one trace for each read, whether or not it finds a row.
 
-- **A poll runs on `telemetry.ContextWithoutSpans(ctx)`.** Its duration and its errors are still in `behemoth.store.duration` and `behemoth.store.errors`, and the loop logs its own failures.
-- **A piece of work that the poll finds gets a span of its own.** The store operations and the calls to other services nest under it, so the work is one trace.
+- A poll runs on `telemetry.ContextWithoutSpans(ctx)`. Its duration and its errors are still in `behemoth.store.duration` and `behemoth.store.errors`, and the loop logs its own failures.
+- A piece of work that the poll finds gets a span of its own. The store operations and the calls to other services nest under it, so the work is one trace.
 
 The senders of the webhooks plugin follow both rules, and its clean-up has no spans at all. The purges that `Boot` starts follow neither. A purge runs up to six deletes, each a trace of its own, and at an interval of an hour that is at most 144 traces a day.
 
@@ -172,11 +172,11 @@ A nil provider means the global one. The instrumentation scope of every span and
 
 The adapter has these properties:
 
-- **It depends on the OpenTelemetry API.** The SDK appears in `go.mod` for the tests only. The application builds the SDK, its providers and exporters, and shuts them down.
-- **Attributes keep their type.** `attributes` converts strings, booleans, integers, and floats to typed key-values, in key order, and formats anything else.
-- **`RecordError`** adds the error as a span event and sets the status to `Error`. Since `FinishSpan` only calls it for system failures, a rejected request keeps the status `Unset`.
-- **Instruments are created on first use** and cached by name behind a read-write lock. A histogram whose name ends in `.duration` gets the unit `s`. An instrument that cannot be created is reported to OpenTelemetry's error handler and its measurements are dropped.
-- **`WithTraceIDs` decorates a logger** and does not export logs. It reads the span context from the line's context and adds the two IDs. It goes inside `telemetry.New`, which adds redaction and the request ID around it.
+- It depends on the OpenTelemetry API. The SDK appears in `go.mod` for the tests only. The application builds the SDK, its providers and exporters, and shuts them down.
+- Attributes keep their type. `attributes` converts strings, booleans, integers, and floats to typed key-values, in key order, and formats anything else.
+- `RecordError` adds the error as a span event and sets the status to `Error`. Since `FinishSpan` only calls it for system failures, a rejected request keeps the status `Unset`.
+- Instruments are created on first use and cached by name behind a read-write lock. A histogram whose name ends in `.duration` gets the unit `s`. An instrument that cannot be created is reported to OpenTelemetry's error handler and its measurements are dropped.
+- `WithTraceIDs` decorates a logger and does not export logs. It reads the span context from the line's context and adds the two IDs. It goes inside `telemetry.New`, which adds redaction and the request ID around it.
 
 ### No log exporter in the adapter
 
@@ -187,7 +187,7 @@ The adapter has these properties:
 - *Implement `telemetry.Logger` on the OpenTelemetry Logs API.* Logs would reach the collector with no further setup. The Logs API for Go is younger than the trace and metric APIs, and the adapter would duplicate what `otelslog` already does for any slog logger.
 - *Decorate an existing logger with the trace and span IDs.* Works with stdout today. An application that wants logs in its collector builds a slog logger over `otelslog` and passes it to `telemetry.NewSlogLogger`, and the decorator still adds the IDs.
 
-**Decision:** The decorator. Correlating a line with its trace is the part only behemoth's adapter can do; transporting log records is not.
+**Decision:** The decorator. Correlating a line with its trace is the part only Behemoth's adapter can do; transporting log records is not.
 
 **Revisit if:** applications keep writing the same `otelslog` wiring, at which point a constructor for it belongs here.
 

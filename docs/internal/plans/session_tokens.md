@@ -104,11 +104,11 @@ The keys are derived from the master secret, one EdDSA key per secret version ([
 
 The route follows these security rules:
 
-- **The route is a `POST`.** Under the cookie deliveries, the origin check refuses a request from another site, which a `GET` would not get.
-- **A pending session gets no token.** A session that still waits for a second factor is not a signed-in user.
-- **The token never reaches a cookie or a URL.** It is a bearer credential for another service. A cookie would send it with every request to Behemoth's host, and a URL ends up in logs and in `Referer` headers.
-- **Behemoth never accepts a session token as a session.** `RequireSession` takes the session's own token only. A session token can't be used to call Behemoth's routes, so a service that receives one can't sign in as the user.
-- **The algorithm comes from the key, not from the token's header** ([ADR-0002](../decisions/0002-deriving-external-jwt-keys.md)). A service should do the same, which every common JWT library allows.
+- The route is a `POST`. Under the cookie deliveries, the origin check refuses a request from another site, which a `GET` would not get.
+- A pending session gets no token. A session that still waits for a second factor is not a signed-in user.
+- The token never reaches a cookie or a URL. It is a bearer credential for another service. A cookie would send it with every request to Behemoth's host, and a URL ends up in logs and in `Referer` headers.
+- Behemoth never accepts a session token as a session. `RequireSession` takes the session's own token only. A session token can't be used to call Behemoth's routes, so a service that receives one can't sign in as the user.
+- The algorithm comes from the key, not from the token's header ([ADR-0002](../decisions/0002-deriving-external-jwt-keys.md)). A service should do the same, which every common JWT library allows.
 
 ## Other approaches
 
@@ -120,9 +120,9 @@ Built on 2026-12-23 as `POST /session/introspect`. A service posts a session's t
 
 Introspection has these properties:
 
-- **Revocation:** immediate.
-- **Cost:** one call per request, which a service may cache for a few seconds. The service has to authenticate to Behemoth, so that the route is not an oracle for stolen tokens.
-- **Fits:** a few services, or an operation that has to see a sign-out at once. With `sid`, a service can use session tokens for most requests and introspect only for the sensitive ones.
+- Revocation: immediate.
+- Cost: one call per request, which a service may cache for a few seconds. The service has to authenticate to Behemoth, so that the route is not an oracle for stolen tokens.
+- Fits: a few services, or an operation that has to see a sign-out at once. With `sid`, a service can use session tokens for most requests and introspect only for the sensitive ones.
 
 ### Forward authentication
 
@@ -130,27 +130,27 @@ Built on 2026-12-23, as headers of `GET /session`. A gateway in front of the ser
 
 Forward authentication has these properties:
 
-- **Revocation:** immediate.
-- **Cost:** Behemoth is on the path of every request.
-- **Fits:** services behind one gateway that should hold no authentication code at all.
+- Revocation: immediate.
+- Cost: Behemoth is on the path of every request.
+- Fits: services behind one gateway that should hold no authentication code at all.
 
 ### Behemoth as an OAuth 2.0 and OpenID Connect provider
 
 Behemoth would issue tokens to other applications, with client registration, consent, the authorization code flow, and ID tokens. This is planned. Session tokens are laid out so that it fits later:
 
-- **The keys and the key set** are the same. An OpenID Connect provider publishes its keys at a `jwks_uri`, which is the key set route.
-- **The path `/token` is kept free** for the provider's token endpoint (RFC 6749, section 3.2). Session tokens use `/session/token`.
-- **`iss`, `sub`, `sid`, and `aud`** have the meanings OpenID Connect gives them.
-- **The issuer** is the provider's issuer, so a discovery document can name the same value.
+- The keys and the key set are the same. An OpenID Connect provider publishes its keys at a `jwks_uri`, which is the key set route.
+- The path `/token` is kept free for the provider's token endpoint (RFC 6749, section 3.2). Session tokens use `/session/token`.
+- `iss`, `sub`, `sid`, and `aud` have the meanings OpenID Connect gives them.
+- The issuer is the provider's issuer, so a discovery document can name the same value.
 
 ## Never: a session token that is a JWT
 
 `Not to be built.` The token that authenticates a session to Behemoth must stay an opaque random value, looked up in `sessions`, at any time. It must not be replaced by a self-contained JWT, not as an option, and not for "stateless sessions". The reasons:
 
-- **Revocation stops working.** A sign-out, a revoked session, a deleted user, or a password change would leave the token valid until it expires. The session limits (`MaxConcurrent`) and the rolling expiry rest on the row too.
-- **A key rotation ends every session**, or the old keys have to stay valid for as long as the longest session, which is days.
-- **The token grows** with every claim, and travels with every request.
-- **Session tokens already give** what a JWT session would: a credential other services verify without a call. They do it for 15 minutes, and next to a session that can still be revoked.
+- Revocation stops working. A sign-out, a revoked session, a deleted user, or a password change would leave the token valid until it expires. The session limits (`MaxConcurrent`) and the rolling expiry rest on the row too.
+- A key rotation ends every session, or the old keys have to stay valid for as long as the longest session, which is days.
+- The token grows with every claim, and travels with every request.
+- Session tokens already give what a JWT session would: a credential other services verify without a call. They do it for 15 minutes, and next to a session that can still be revoked.
 
 ## Design decisions
 

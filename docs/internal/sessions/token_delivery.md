@@ -16,8 +16,6 @@ The code lives in:
 - `httpapi/caller_sessions.go`: `signOutHandler`, the one route that ends its caller's session
 - `models/user.go`: the user's JSON
 
----
-
 ## Two directions, one setting
 
 `RouterConfig.Carrier.Delivery` decides both how a sign-in delivers the token and where a request is expected to carry it. It also decides what a sign-out has to undo, and what has to follow when a session is extended.
@@ -128,12 +126,12 @@ The authentication stage is where both are called, for every request that carrie
 4. The handler runs.
 5. If the cookie was written, the stage sets `Cache-Control: no-store`.
 
-- **Best effort.** A failed `Touch` is not an error of the request. The session is used as it was validated, and nothing is written.
-- **A request that is not due costs nothing.** Steps 1 to 3 run on every authenticated request. `Touch` reads whether an extension is due off the session it is handed (`DefaultSessionManager.extensionDue`: less than `UpdateAge` is left, and never with `UpdateAge` at zero), and returns without touching the database when it is not. With a session cache, where `Get` is answered from the cache, such a request runs no statement at all. Without one it runs the read that validates the token.
-- **When it is due, the row decides.** `Touch` then reads the row and checks again before it writes. The session it was handed may be a cached copy, and another request may have extended or revoked the session a moment earlier. A row that is no longer due, or is revoked, is left alone and `Touch` returns nil. The write is guarded on the version read ([ADR-0011](../decisions/0011-ordering-session-cache-writes-by-row-version.md)): a request that changed the row between the read and the write wins, and `Touch` returns nil too. The read and the write happen once per extension.
-- **Only the cookie's own token.** `Extend` writes the cookie when the request carried the token in it. Under `DeliveryBoth` a request may present the token in the `Authorization` header, which `Extract` reads first, while its cookie holds another session's token. Writing the cookie then would replace that other session's token in the browser.
-- **The header and body deliveries need nothing.** Their clients keep the token without a date, and the server alone decides when it ends. `Extend` returns false, and no `Set-Auth-Token` is sent: that header is for a sign-in.
-- **`no-store` is set after the handler, and overrides it.** The response carries the session token. A handler that marks its responses cacheable does so for the content it wrote and does not know the stage added a credential. A shared cache that stored such a response would hand the token to its next reader. `WriteSignIn` marks its response the same way. This affects the one response per extension.
+- Best effort: a failed `Touch` is not an error of the request. The session is used as it was validated, and nothing is written.
+- A request that is not due costs nothing. Steps 1 to 3 run on every authenticated request. `Touch` reads whether an extension is due off the session it is handed (`DefaultSessionManager.extensionDue`: less than `UpdateAge` is left, and never with `UpdateAge` at zero), and returns without touching the database when it is not. With a session cache, where `Get` is answered from the cache, such a request runs no statement at all. Without one it runs the read that validates the token.
+- When it is due, the row decides. `Touch` then reads the row and checks again before it writes. The session it was handed may be a cached copy, and another request may have extended or revoked the session a moment earlier. A row that is no longer due, or is revoked, is left alone and `Touch` returns nil. The write is guarded on the version read ([ADR-0011](../decisions/0011-ordering-session-cache-writes-by-row-version.md)): a request that changed the row between the read and the write wins, and `Touch` returns nil too. The read and the write happen once per extension.
+- Only the cookie's own token: `Extend` writes the cookie when the request carried the token in it. Under `DeliveryBoth` a request may present the token in the `Authorization` header, which `Extract` reads first, while its cookie holds another session's token. Writing the cookie then would replace that other session's token in the browser.
+- The header and body deliveries need nothing. Their clients keep the token without a date, and the server alone decides when it ends. `Extend` returns false, and no `Set-Auth-Token` is sent: that header is for a sign-in.
+- `no-store` is set after the handler, and overrides it. The response carries the session token. A handler that marks its responses cacheable does so for the content it wrote and does not know the stage added a credential. A shared cache that stored such a response would hand the token to its next reader. `WriteSignIn` marks its response the same way. This affects the one response per extension.
 
 `[Implementation Detail]` **One `Set-Cookie` per response.** The sign-out route is authenticated like every route. A sign-out of a session that is due would queue two cookies: the extended one from step 3 and the expired one from `Clear`. `TokenCarrier.setCookie`, which all three writers use, removes a session cookie already queued on the recorder before it adds the new one, so the last write is the only one sent. A response should not set one cookie twice (RFC 6265, section 4.1.1), and here the two would contradict each other.
 
@@ -152,11 +150,11 @@ The authentication stage resolves the token of every request, and a request with
 
 The error is the caller's `AuthError`, which the authenticator set; for a request without a token it is nil, and `RequireSession` names `session_missing` itself. The stage calls `Clear` before the route runs, whatever the route, when the authenticator reports `AuthOutcome.Ended`.
 
-- **Not found is translated, once.** To `SessionManager.Get`, a token that resolves to nothing is a not-found error, and the router answers that category with `404`. To a route that needs a session the same token is a request without one. The authenticator is the place that knows which of the two it is, so it wraps the error there and `Get` keeps answering a lookup as a lookup.
-- **A failure is not a refusal.** A `401` tells a client that its session is gone, and a client acts on that by signing the user out. When the database is down the session may be perfectly good, so the error passes through and becomes a `500`, which also puts it in the log at Error and marks the request's span as failed.
-- **A session that is gone loses its cookie.** Invalid, revoked, and expired are final (`sessionIsGone` in `auth/authenticator.go`), so the authenticator reports `Ended` and the stage calls `Clear` before the route runs. The `Set-Cookie` is on the recorder by then, and the route's answer, or the router's mapping of `RequireSession`'s error, goes out in the same response. A pending session is still live and needs its cookie to present the second factor. An error that is not one of the three says the lookup failed, not what became of the session, so nothing is taken from the client.
-- **`RequireFreshSession`** adds one more refusal after these, `session_not_fresh`, also a session error. The session is live, so the cookie stays.
-- **A service has no session.** A caller with a valid service key gets `session_missing` from `RequireSession`, as a system caller does. A cookie next to the key is ignored and stays.
+- Not found is translated, once. To `SessionManager.Get`, a token that resolves to nothing is a not-found error, and the router answers that category with `404`. To a route that needs a session the same token is a request without one. The authenticator is the place that knows which of the two it is, so it wraps the error there and `Get` keeps answering a lookup as a lookup.
+- A failure is not a refusal. A `401` tells a client that its session is gone, and a client acts on that by signing the user out. When the database is down the session may be perfectly good, so the error passes through and becomes a `500`, which also puts it in the log at Error and marks the request's span as failed.
+- A session that is gone loses its cookie. Invalid, revoked, and expired are final (`sessionIsGone` in `auth/authenticator.go`), so the authenticator reports `Ended` and the stage calls `Clear` before the route runs. The `Set-Cookie` is on the recorder by then, and the route's answer, or the router's mapping of `RequireSession`'s error, goes out in the same response. A pending session is still live and needs its cookie to present the second factor. An error that is not one of the three says the lookup failed, not what became of the session, so nothing is taken from the client.
+- `RequireFreshSession` adds one more refusal after these, `session_not_fresh`, also a session error. The session is live, so the cookie stays.
+- A service has no session. A caller with a valid service key gets `session_missing` from `RequireSession`, as a system caller does. A cookie next to the key is ignored and stays.
 
 ## Defaults
 
@@ -188,8 +186,6 @@ A response carries a user as `AuthContext.Public.Of(user)`: a flat map of the us
 
 `models.User` also has `json` tags equal to its column names, for code that decodes a response into the model. Encoding the model directly is not what the routes do: it would carry every contributed column under `extra`.
 
----
-
 ## Tests
 
 | Test | File | Covers |
@@ -217,8 +213,6 @@ A response carries a user as `AuthContext.Public.Of(user)`: a flat map of the us
 | `TestBootRefusesAnUnknownTokenDelivery` | same | the configuration error, which names `RouterConfig.Carrier.Delivery` |
 | `TestBootWarnsAboutAnInsecureCookieAndAMissingBaseURL` | `tests/engine/boot_warnings_test.go` | the Warn line while `CookieInsecure` is set: under `DeliveryCookie` and `DeliveryBoth`, and not under the bearer deliveries or without a driver |
 | `TestMagicLinkRoutes` | `tests/plugins/magiclink_test.go` | the verify route delivers the token like the password route |
-
----
 
 ## Design decisions
 
@@ -369,11 +363,11 @@ The decisions written before the token carrier existed use the names of that tim
 
 **Options considered:**
 
-- *A default at each use.* Local. Easy to miss one, which is what had happened for every field.
+- *A default at each use.* Local. One use can be missed, and that had happened for every field.
 - *Normalize once, where the manager is built.* One function to read and test.
 - *Require every field.* No hidden values. A zero-value config, which the rest of `BootConfig` supports, would stop working.
 
-**Decision:** `WithDefaults`, called by `NewSessionManager`, so a manager built outside `Boot` (a test, a worker) gets the same values. It covers the fields whose zero value did not work. `UpdateAge` is left alone, because its zero value does. `Boot` calls `Validate` first, because a misspelled transport should stop the process and not quietly become the cookie.
+**Decision:** `WithDefaults`, called by `NewSessionManager`, so a manager built outside `Boot` (a test, a worker) gets the same values. It covers the fields whose zero value did not work. `UpdateAge` is left alone, because its zero value does. `Boot` calls `Validate` first, because a misspelled transport should stop the process and not turn into the cookie.
 
 ### Users are keyed by column name in JSON
 

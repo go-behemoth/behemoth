@@ -1,6 +1,6 @@
 # The HTTP contract and its clients
 
-This document explains what a client of behemoth's routes depends on, and what follows for anyone who adds or changes a route. Client SDKs are planned, a SvelteKit SDK first, and none exists yet. The guidelines are here so that routes written in the meantime do not have to change when one does.
+This document explains what a client of Behemoth's routes depends on, and what follows for anyone who adds or changes a route. Client SDKs are planned, a SvelteKit SDK first, and none exists yet. The guidelines are here so that routes written in the meantime do not have to change when one does.
 
 They are suggestions for new code and for changes. They do not describe a finished state: *Where the code differs today* lists the places that do not follow them yet.
 
@@ -110,9 +110,9 @@ The page posts the token to behemoth. `docs/internal/plugins/magiclink.md` has t
 
 The plan is one core client with client plugins, and thin packages per framework:
 
-- **The core client** sends requests, keeps a bearer token where the delivery needs one, turns an error body into one error type (status, code, message, request ID, retry delay) and holds the session's state.
-- **A client plugin** matches one server plugin and adds its methods and types. Email and password is a client plugin like the others, since it is optional on the server.
-- **A framework package** (Svelte, SvelteKit, React) takes a client and adds reactivity or server integration. It does not know about plugins.
+- The core client sends requests, keeps a bearer token where the delivery needs one, turns an error body into one error type (status, code, message, request ID, retry delay) and holds the session's state.
+- A client plugin matches one server plugin and adds its methods and types. Email and password is a client plugin like the others, since it is optional on the server.
+- A framework package (Svelte, SvelteKit, React) takes a client and adds reactivity or server integration. It does not know about plugins.
 
 Two things follow for server code. A plugin's routes, keys, and codes should make sense on their own, because one client plugin is written against one server plugin. What the core client calls has to exist whichever plugins are installed, which is the reason for *Put what every client needs in core*.
 

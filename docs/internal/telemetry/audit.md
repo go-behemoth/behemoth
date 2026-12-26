@@ -139,7 +139,7 @@ A point declared with `Audit: &core.AuditSpec{}` records one event per dispatch,
 
 The impersonated user is the actor, in the same way as an impersonation session stores that user in `user_id`. A query by `ActorID` then finds what was done as the user, and the delegate says who did it.
 
-A failed operation is never attributed to its subject. A wrong password for an account was not typed by its owner as far as behemoth knows, so the event has that account as subject and an anonymous actor.
+A failed operation is never attributed to its subject. A wrong password for an account was not typed by its owner as far as Behemoth knows, so the event has that account as subject and an anonymous actor.
 
 **Other fields:**
 
@@ -182,7 +182,7 @@ That point has come: the actor is now the caller on the context, which the authe
 
 - *The delegate as the actor, and the principal in `Metadata`.* No schema change. A query by `ActorID` for the user would miss what was done as them, and a key in `Metadata` can't be filtered on.
 - *The principal as the actor, and the delegate in `Metadata`.* No schema change. The delegate can't be filtered on either, and `Metadata` is redacted like log fields.
-- *Two nullable columns, `delegate_type` and `delegate_id`.* The principal stays the actor, as the session row stores the impersonated user in `user_id`, and the delegate is a value of its own. Both columns are additions, so the previous version of behemoth keeps working against the new schema.
+- *Two nullable columns, `delegate_type` and `delegate_id`.* The principal stays the actor, as the session row stores the impersonated user in `user_id`, and the delegate is a value of its own. Both columns are additions, so the previous version of Behemoth keeps working against the new schema.
 
 **Decision:** two columns. `AuditFilter` does not filter on the delegate yet; that is a field to add when a query needs it.
 
@@ -304,6 +304,6 @@ To keep the table and add a sink, the application passes `telemetry.MultiRecorde
 
 These parts are deferred:
 
-- An HTTP route to query events. It needs an authorization model behemoth does not have. Reading is a Go API: `ac.Store.QueryAuditEvents`.
+- An HTTP route to query events. It needs an authorization model Behemoth does not have. Reading is a Go API: `ac.Store.QueryAuditEvents`.
 - Tamper evidence, such as a hash chain over rows.
 - A fail-closed mode for best-effort events.

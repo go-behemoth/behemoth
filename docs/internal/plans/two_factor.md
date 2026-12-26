@@ -60,12 +60,12 @@ These gaps remain:
 
 Deferred: no step below includes these.
 
-- **Trusted devices** ("remember this browser for 30 days"). The checkpoint's payload carries the user, not the request, and a hook handler doesn't read the request. A device credential would first have to reach every sign-in flow's input.
-- **A second factor for an active session**, before a sensitive change. It needs a call that moves `FreshAt` in place, which L24 in `docs/ongoing.md` describes.
-- **Requiring two-factor for every user, or for a role.** It needs a state between signed in and signed out, in which a user may only set up a method.
-- **Notices** by email when a method is turned on or off, a recovery code is used, or the lock turns on.
-- **Passkeys (WebAuthn)**, the phishing-resistant method. They need a plugin of their own.
-- **A route for the admin reset.** No admin principal exists yet, so only code in the process can call it, as with `phonenumber.AddNumber`.
+- Trusted devices ("remember this browser for 30 days"). The checkpoint's payload carries the user, not the request, and a hook handler doesn't read the request. A device credential would first have to reach every sign-in flow's input.
+- A second factor for an active session, before a sensitive change. It needs a call that moves `FreshAt` in place, which L24 in `docs/ongoing.md` describes.
+- Requiring two-factor for every user, or for a role. It needs a state between signed in and signed out, in which a user may only set up a method.
+- Notices by email when a method is turned on or off, a recovery code is used, or the lock turns on.
+- Passkeys (WebAuthn), the phishing-resistant method. They need a plugin of their own.
+- A route for the admin reset: no admin principal exists yet, so only code in the process can call it, as with `phonenumber.AddNumber`.
 
 ## Methods
 
@@ -160,11 +160,11 @@ The challenge flows take the user from the pending session, never from their inp
 
 ### Setting up
 
-- **`Enroll`** takes a method. For `totp`, it generates a secret, stores it sealed in `pending_secret`, and returns the secret and the link. A user who has TOTP already keeps the old secret until the new one is confirmed. For `email`, it sends a setup code to the user's address. For `sms`, it sends one to the number in the input, checked with `phonenumber.Parse`.
-- **`Confirm`** takes a method and a code. It checks the code against the pending secret, or consumes the setup code, and marks the method confirmed with its destination. For TOTP it records the code's step in `last_step`, so the same code can't sign in afterwards. When this is the user's first method, it also creates the recovery codes, returns them once, and ends the user's other sessions with the reason `two_factor_enabled`.
-- **`Disable`** takes a method and deletes it. When no method is left, the recovery codes and the failure count go too.
-- **`RegenerateRecoveryCodes`** replaces the user's codes with a new set, and returns the set once. It requires the plugin to be on.
-- **`Status`** returns the confirmed methods with their destinations, the number of unused recovery codes, and whether the lock is on.
+- `Enroll` takes a method. For `totp`, it generates a secret, stores it sealed in `pending_secret`, and returns the secret and the link. A user who has TOTP already keeps the old secret until the new one is confirmed. For `email`, it sends a setup code to the user's address. For `sms`, it sends one to the number in the input, checked with `phonenumber.Parse`.
+- `Confirm` takes a method and a code. It checks the code against the pending secret, or consumes the setup code, and marks the method confirmed with its destination. For TOTP it records the code's step in `last_step`, so the same code can't sign in afterwards. When this is the user's first method, it also creates the recovery codes, returns them once, and ends the user's other sessions with the reason `two_factor_enabled`.
+- `Disable` takes a method and deletes it. When no method is left, the recovery codes and the failure count go too.
+- `RegenerateRecoveryCodes` replaces the user's codes with a new set, and returns the set once. It requires the plugin to be on.
+- `Status` returns the confirmed methods with their destinations, the number of unused recovery codes, and whether the lock is on.
 
 ### Sign-in: the checkpoint
 
@@ -176,9 +176,9 @@ The plugin registers a handler on `auth.signIn.credentialsVerified`. It reads `u
 
 ### Sign-in: the challenge
 
-- **`Challenge`** returns the methods that the pending session may use, computed as in the checkpoint from `SessionRef.Factors`. Destinations are partly hidden: `a***@example.com`, `+1******0123`. Under the lock, it lists recovery codes only, and says that the lock is on.
-- **`SendCode`** takes `email` or `sms`. It issues a sign-in code with the pending session's id in its metadata, and sends it to the method's destination. A new code replaces the user's earlier one for that channel. Under the lock it sends nothing.
-- **`Verify`** takes a method and a code, and runs these steps:
+- `Challenge` returns the methods that the pending session may use, computed as in the checkpoint from `SessionRef.Factors`. Destinations are partly hidden: `a***@example.com`, `+1******0123`. Under the lock, it lists recovery codes only, and says that the lock is on.
+- `SendCode` takes `email` or `sms`. It issues a sign-in code with the pending session's id in its metadata, and sends it to the method's destination. A new code replaces the user's earlier one for that channel. Under the lock it sends nothing.
+- `Verify` takes a method and a code, and runs these steps:
 
 | Step | What | Refusal |
 | --- | --- | --- |
@@ -191,9 +191,9 @@ The plugin registers a handler on `auth.signIn.credentialsVerified`. It reads `u
 
 Step 4 spends a code as follows:
 
-- **TOTP:** `Check` against the sealed secret, then an update of `last_step` to the matched step, guarded on `last_step` being lower. Of two requests with one code, one passes.
-- **Email and SMS:** `Codes.Consume`, then the metadata's `session_id` must be the caller's session. The consume comes first, so a mismatch spends the code.
-- **Recovery code:** normalized for case, dashes, spaces, and the letters Crockford's base32 reads as digits. It is compared with each unused code of the user, then marked used with an update guarded on `used_at` being NULL.
+- TOTP: `Check` against the sealed secret, then an update of `last_step` to the matched step, guarded on `last_step` being lower. Of two requests with one code, one passes.
+- Email and SMS: `Codes.Consume`, then the metadata's `session_id` must be the caller's session. The consume comes first, so a mismatch spends the code.
+- Recovery code: normalized for case, dashes, spaces, and the letters Crockford's base32 reads as digits. It is compared with each unused code of the user, then marked used with an update guarded on `used_at` being NULL.
 
 The route answers with `httpapi.WriteSignIn`. The client parses the body of a finished sign-in, and the new token reaches it the configured way. The pending token stops working at once.
 
@@ -347,12 +347,12 @@ The factor that each sign-in records:
 
 The design holds only while these rules hold:
 
-- **A pending session authenticates nobody.** `Access` answers `session_pending` for it, and only the challenge flows read it. If another flow accepted it, the first factor would be enough.
-- **A second factor is spent before the session is promoted.** One TOTP step, one code, or one recovery code completes at most one sign-in.
-- **Promotion renews the token** ([ADR-0008](../decisions/0008-renewing-the-session-token-on-promotion.md)). Otherwise a pending token that leaked becomes an active session.
-- **A channel counts once** ([ADR-0009](../decisions/0009-recording-the-factors-of-a-session.md)). A sign-in flow that records no factor leaves the rule nothing to exclude.
-- **A failed second factor counts against the user, not the session.** Otherwise a new pending session would start the count again.
-- **No code or secret leaves the flow,** except the TOTP secret and the recovery codes in the one answer that hands them to the user. Payloads, results, logs, and audit events carry none.
+- A pending session authenticates nobody. `Access` answers `session_pending` for it, and only the challenge flows read it. If another flow accepted it, the first factor would be enough.
+- A second factor is spent before the session is promoted. One TOTP step, one code, or one recovery code completes at most one sign-in.
+- Promotion renews the token ([ADR-0008](../decisions/0008-renewing-the-session-token-on-promotion.md)). Otherwise a pending token that leaked becomes an active session.
+- A channel counts once ([ADR-0009](../decisions/0009-recording-the-factors-of-a-session.md)). A sign-in flow that records no factor leaves the rule nothing to exclude.
+- A failed second factor counts against the user, not the session. Otherwise a new pending session would start the count again.
+- No code or secret leaves the flow, except the TOTP secret and the recovery codes in the one answer that hands them to the user. Payloads, results, logs, and audit events carry none.
 
 ### Threats and controls
 
@@ -452,9 +452,9 @@ Steps 2 and 3 change what a sign-in plugin passes and what `Promote` returns, so
 
 These entries in `docs/ongoing.md` affect the design:
 
-- **M23, "The session limit counts sessions that can't be used".** Step 1 resolved it, and removed the entry.
-- **L24, "Nothing refreshes a session in place".** A second factor for an active session waits for it.
-- **L6, "`ActionLockout` is declared but not built".** The lock here is the plugin's own count, and does not need it.
-- **M9, "A new core table has to be migrated before the version that needs it runs".** `sessions.factors` is the same case for a column: an application migrates before it deploys step 2.
-- **M10, "Nothing removes old sessions, tokens or rate-limit counters".** Every sign-in with a second factor writes a pending session, and an abandoned one stays until its user is deleted.
-- **H1, "Every rate-limit rejection writes an audit row".** The plugin's rules per user added rejections to it. It was resolved outside this plan: only the first refusal of a window is an audit event, and the entry is removed.
+- M23, "The session limit counts sessions that can't be used". Step 1 resolved it, and removed the entry.
+- L24, "Nothing refreshes a session in place": a second factor for an active session waits for it.
+- L6, "`ActionLockout` is declared but not built": the lock here is the plugin's own count, and does not need it.
+- M9, "A new core table has to be migrated before the version that needs it runs". `sessions.factors` is the same case for a column: an application migrates before it deploys step 2.
+- M10, "Nothing removes old sessions, tokens or rate-limit counters". Every sign-in with a second factor writes a pending session, and an abandoned one stays until its user is deleted.
+- H1, "Every rate-limit rejection writes an audit row". The plugin's rules per user added rejections to it. It was resolved outside this plan: only the first refusal of a window is an audit event, and the entry is removed.

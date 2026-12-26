@@ -1,6 +1,6 @@
 # The origin check
 
-This document explains how behemoth protects cookie-authenticated routes from cross-site request forgery: what the origin check compares, the refusal of form content types behind it, where both sit in the request pipeline, when `Boot` installs them, and what they leave out.
+This document explains how Behemoth protects cookie-authenticated routes from cross-site request forgery: what the origin check compares, the refusal of form content types behind it, where both sit in the request pipeline, when `Boot` installs them, and what they leave out.
 
 The code lives in:
 
@@ -16,12 +16,12 @@ The code lives in:
 
 ## The problem
 
-Under the cookie deliveries a browser attaches the session cookie to every request to behemoth's host, whichever page caused the request. A page of another origin can therefore make a signed-in user's browser send a state-changing request.
+Under the cookie deliveries a browser attaches the session cookie to every request to Behemoth's host, whichever page caused the request. A page of another origin can therefore make a signed-in user's browser send a state-changing request.
 
 The cookie's `SameSite=Lax` attribute stops the cookie on a cross-site `POST`. It leaves two cases open:
 
-- **A sibling subdomain.** `evil.example.com` and `auth.example.com` are one site and two origins. `SameSite` does not tell them apart.
-- **Sign-in.** A sign-in needs no cookie, so `SameSite` has nothing to withhold. A forged sign-in puts the victim's browser into the attacker's account.
+- A sibling subdomain: `evil.example.com` and `auth.example.com` are one site and two origins. `SameSite` does not tell them apart.
+- Sign-in: a sign-in needs no cookie, so `SameSite` has nothing to withhold. A forged sign-in puts the victim's browser into the attacker's account.
 
 ## What the check does
 
@@ -35,7 +35,7 @@ The cookie's `SameSite=Lax` attribute stops the cookie on a cross-site `POST`. I
 | 4 | `Origin` is absent or empty, and `Sec-Fetch-Site` is anything else | refused, `cross_site` |
 | 5 | `Origin` is sent more than once, or is not an `http` or `https` origin | refused, `malformed_origin` |
 | 6 | `Origin` is `null` | refused, `null_origin` |
-| 7 | `Origin` is behemoth's own origin, or `TrustedOrigins` has it | pass |
+| 7 | `Origin` is Behemoth's own origin, or `TrustedOrigins` has it | pass |
 | 8 | anything else | refused, `untrusted_origin` |
 
 Every refusal is one error for a client: a `CategoryForbidden` error with the code `untrusted_origin`, which the router answers as `403 {"error": "request from an untrusted origin", "code": "untrusted_origin"}`. The reason in the last column is the `reason` attribute of the `behemoth.http.origin_refused` counter and part of the error's internal message.
@@ -54,11 +54,11 @@ Step 7 accepts a trusted origin whatever its scheme. Anyone on the network path 
 
 Three cases get no mention:
 
-- **`localhost` and the loopback addresses.** Their pages don't cross the network. A staging deployment that lets developers run the front end on their own machine would otherwise warn at every start.
-- **An `http` base URL.** Every page is then served over plain HTTP, and the `CookieInsecure` warning covers it.
-- **No base URL.** `Boot` can't tell the scheme, and the `BaseURL` warning applies.
+- `localhost` and the loopback addresses: their pages don't cross the network. A staging deployment that lets developers run the front end on their own machine would otherwise warn at every start.
+- An `http` base URL: every page is then served over plain HTTP, and the `CookieInsecure` warning covers it.
+- No base URL: `Boot` can't tell the scheme, and the `BaseURL` warning applies.
 
-The origin stays trusted, since refusing it would break an internal front end served over plain HTTP. Such a front end works with a `Secure` cookie: the cookie travels on its requests to behemoth's `https` address.
+The origin stays trusted, since refusing it would break an internal front end served over plain HTTP. Such a front end works with a `Secure` cookie: the cookie travels on its requests to Behemoth's `https` address.
 
 ## The refusal of form content types
 
@@ -68,16 +68,16 @@ Handlers decode their body as JSON whatever its `Content-Type` says. A page of a
 
 It is a second layer. The origin check already refuses those requests from another origin. This one holds when the check passed a browser it should not have: one that sent no `Origin` and no `Sec-Fetch-Site`.
 
-Invariant: no route of behemoth reads a form body. A route that has to, such as an OAuth callback a provider posts, is refused under the cookie deliveries until the middleware gets an exemption per route. See "No route can accept a form body under the cookie deliveries" in `docs/ongoing.md`.
+Invariant: no route of Behemoth reads a form body. A route that has to, such as an OAuth callback a provider posts, is refused under the cookie deliveries until the middleware gets an exemption per route. See "No route can accept a form body under the cookie deliveries" in `docs/ongoing.md`.
 
 ## The cookie and the base URL
 
 `RouterConfig.Carrier.CookieSameSite`, `CookieInsecure`, and `CookieDomain` decide when a browser keeps and sends the session cookie, so `Boot` checks them against the base URL (`checkCookieAgainstBaseURL`), under the cookie deliveries only:
 
-- **`SameSiteNone` needs `BaseURL`.** The browser then sends the cookie with cross-site requests, and the origin check is all that refuses a forged one. Without a base URL the check compares with the `Host` header and ignores the scheme.
-- **`CookieInsecure` needs an `http` `BaseURL`.** Over HTTPS a browser keeps a `Secure` cookie, behind a proxy that terminates TLS too. There the setting only takes protections away: the cookie also travels on plain-HTTP requests to the host, a plain-HTTP response can replace it, and the OAuth binding cookie loses its `__Host-` prefix. Without a base URL, `Boot` can't tell which scheme the browser uses, so the setting needs one.
-- **An `http` `BaseURL` needs `CookieInsecure`, `localhost` included.** A browser drops a `Secure` cookie that arrives over plain HTTP. Chrome and Firefox make an exception for `localhost`, and Safari does not. Sign-in would answer `200` and leave no session.
-- **`CookieDomain` has to cover the host of `BaseURL`.** A browser drops a cookie whose `Domain` is neither the host that set it nor a parent of it. Sign-in would answer `200` and leave no session.
+- `SameSiteNone` needs `BaseURL`. The browser then sends the cookie with cross-site requests, and the origin check is all that refuses a forged one. Without a base URL the check compares with the `Host` header and ignores the scheme.
+- `CookieInsecure` needs an `http` `BaseURL`. Over HTTPS a browser keeps a `Secure` cookie, behind a proxy that terminates TLS too. There the setting only takes protections away: the cookie also travels on plain-HTTP requests to the host, a plain-HTTP response can replace it, and the OAuth binding cookie loses its `__Host-` prefix. Without a base URL, `Boot` can't tell which scheme the browser uses, so the setting needs one.
+- An `http` `BaseURL` needs `CookieInsecure`, `localhost` included. A browser drops a `Secure` cookie that arrives over plain HTTP. Chrome and Firefox make an exception for `localhost`, and Safari does not. Sign-in would answer `200` and leave no session.
+- `CookieDomain` has to cover the host of `BaseURL`. A browser drops a cookie whose `Domain` is neither the host that set it nor a parent of it. Sign-in would answer `200` and leave no session.
 
 The scheme of `BaseURL` therefore fixes `CookieInsecure`: off with `https`, on with `http`. Without a base URL it has to be off.
 
@@ -91,8 +91,8 @@ A `CookieDomain` widens who receives the cookie to every subdomain, and one of t
 request scope -> tracing -> metrics -> error mapping -> origin check -> form content types -> plugin middlewares -> route rate limit -> route middlewares -> handler
 ```
 
-- **Inside error mapping.** A refusal is mapped, logged once at Debug and counted in `behemoth.http.requests` like any other rejection.
-- **Outside the plugins' middleware and the rate limit.** A forged request runs no plugin code. It also does not count against the per-address limit of the user whose browser sent it.
+- Inside error mapping: a refusal is mapped, logged once at Debug and counted in `behemoth.http.requests` like any other rejection.
+- Outside the plugins' middleware and the rate limit. A forged request runs no plugin code. It also does not count against the per-address limit of the user whose browser sent it.
 
 `Boot` adds both middlewares when `RouterConfig.Carrier.Delivery` is `cookie` or `both` (`TokenDelivery.ReadsCookie`). Under `header` and `body` no request is authenticated by something the browser sends on its own, so the check would refuse requests and protect nothing.
 
@@ -102,12 +102,12 @@ Invariant: the check is the only thing that stands between a cross-origin page a
 
 These parts are deferred:
 
-- **A CSRF token.** Nothing implements one. `CSRFProtector`, an interface without an implementation or a caller, was removed. `docs/plans.md` has what a token would take, under "A CSRF token".
-- **A requirement of `application/json`.** A request with no `Content-Type`, or with one that is not a form type, is decoded as JSON.
-- **`X-Forwarded-Host`.** An application behind a proxy that rewrites `Host` sets `BaseURL`. Deferred: see "The origin check does not read `X-Forwarded-Host`" in `docs/ongoing.md`.
-- **A `Referer` fallback and wildcard origins.**
-- **An audit event for a refusal.** The counter and the Debug line are the record.
-- **Routes that change state on `GET`.** There are none. A plugin that adds one is not covered. A WebSocket upgrade is a `GET` too, so a future socket transport calls `OriginCheck.Check` itself or adds a check of its own (`docs/plans.md`, "Long-lived connections").
+- A CSRF token: nothing implements one. `CSRFProtector`, an interface without an implementation or a caller, was removed. `docs/plans.md` has what a token would take, under "A CSRF token".
+- A requirement of `application/json`: a request with no `Content-Type`, or with one that is not a form type, is decoded as JSON.
+- `X-Forwarded-Host`: an application behind a proxy that rewrites `Host` sets `BaseURL`. Deferred: see "The origin check does not read `X-Forwarded-Host`" in `docs/ongoing.md`.
+- A `Referer` fallback and wildcard origins.
+- An audit event for a refusal: the counter and the Debug line are the record.
+- Routes that change state on `GET`: there are none. A plugin that adds one is not covered. A WebSocket upgrade is a `GET` too, so a future socket transport calls `OriginCheck.Check` itself or adds a check of its own (`docs/plans.md`, "Long-lived connections").
 
 ## Design decisions
 
@@ -126,7 +126,7 @@ These parts are deferred:
 
 ### A request with neither header passes
 
-**Context:** Command-line tools, mobile apps and other servers send no `Origin`. The planned SvelteKit package calls behemoth from its server with the browser's cookie.
+**Context:** Command-line tools, mobile apps and other servers send no `Origin`. The planned SvelteKit package calls Behemoth from its server with the browser's cookie.
 
 **Options considered:**
 
@@ -158,7 +158,7 @@ These parts are deferred:
 **Options considered:**
 
 - *Require `BaseURL` under the cookie deliveries.* Exact, scheme included. Every existing application and test has to set it before it boots again.
-- *List the own origin in `TrustedOrigins`.* No new field. The list would then mix where a browser may be sent with where behemoth lives, and later uses of the base URL, such as an OAuth callback, would need the field anyway.
+- *List the own origin in `TrustedOrigins`.* No new field. The list would then mix where a browser may be sent with where Behemoth lives, and later uses of the base URL, such as an OAuth callback, would need the field anyway.
 - *Optional, with the `Host` header as the fallback.* Works unconfigured for an application reached directly. The scheme is not compared, because behind a proxy that ends TLS the request arrives over plain HTTP. A proxy that rewrites `Host` makes every browser request fail, which is visible at once.
 
 **Decision:** optional, with a Warn line at `Boot`. The fallback fails closed.
@@ -167,17 +167,17 @@ These parts are deferred:
 
 ### `CookieInsecure` has to match the base URL's scheme
 
-**Context:** Nothing compared `CookieInsecure` with the base URL. With an `https` base URL it only took protections away, and a proxy that terminates TLS invites the mistake, since behemoth itself then receives plain HTTP. With an `http` base URL and the default `Secure`, every sign-in seemed to work and left no session.
+**Context:** Nothing compared `CookieInsecure` with the base URL. With an `https` base URL it only took protections away, and a proxy that terminates TLS invites the mistake, since Behemoth itself then receives plain HTTP. With an `http` base URL and the default `Secure`, every sign-in seemed to work and left no session.
 
 **Options considered:**
 
 - *Warn only.* The behavior before. A production deployment could keep the weakened cookie, with a line in its log at each start.
-- *Refuse each mismatch.* Two settings have to agree before the cookie loses `Secure`. One setup can't be configured: behemoth at an `https` base URL and also at a second, plain-HTTP address listed in `TrustedOrigins`. That setup takes `Secure` off the cookie of every user, the users of the `https` address too. TLS on the second address fixes it.
+- *Refuse each mismatch.* Two settings have to agree before the cookie loses `Secure`. One setup can't be configured: Behemoth at an `https` base URL and also at a second, plain-HTTP address listed in `TrustedOrigins`. That setup takes `Secure` off the cookie of every user, the users of the `https` address too. TLS on the second address fixes it.
 - *Set `Secure` from the base URL's scheme, and remove `CookieInsecure`.* One setting less, and nothing to mismatch. One wrong value in `BaseURL`, such as the address a proxy forwards to, would then turn `Secure` off in production, with only a warning.
 
 **Decision:** refuse each mismatch, `localhost` included. An exception for `localhost` would let a setup start that Safari can't sign in with.
 
-**Revisit if:** applications need behemoth at a plain-HTTP and an HTTPS address at once, or every major browser keeps a `Secure` cookie on `http://localhost`.
+**Revisit if:** applications need Behemoth at a plain-HTTP and an HTTPS address at once, or every major browser keeps a `Secure` cookie on `http://localhost`.
 
 ### Installed for the cookie deliveries only
 
@@ -197,7 +197,7 @@ These parts are deferred:
 **Options considered:**
 
 - *Require `application/json` on every route that reads a body.* The strictest, and it forces a preflight for every cross-origin request. It refuses every client that sends no `Content-Type` today.
-- *Refuse the three types a form can send.* Those are the only ones that reach behemoth from another origin without a preflight. A client that sends JSON under one of them is refused, which in practice is `curl -d` without a header.
+- *Refuse the three types a form can send.* Those are the only ones that reach Behemoth from another origin without a preflight. A client that sends JSON under one of them is refused, which in practice is `curl -d` without a header.
 - *Leave it to the origin check.* Nothing breaks, and there is one layer.
 
 **Decision:** refuse the three, under the cookie deliveries only. A bearer-only API gains nothing from it, and its `curl -d` callers would break.
