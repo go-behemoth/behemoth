@@ -229,9 +229,15 @@ func (l *Lab) checkDuplicates() {
 
 // excusedLine reports whether a log line was written while something was broken.
 func (l *Lab) excusedLine(entry map[string]any) bool {
+	at, ok := timeOf(entry)
+	return ok && l.excused(at, at)
+}
+
+// timeOf returns the time of a log line.
+func timeOf(entry map[string]any) (at time.Time, ok bool) {
 	text, _ := entry["time"].(string)
 	at, err := time.Parse(time.RFC3339Nano, text)
-	return err == nil && l.excused(at, at)
+	return at, err == nil
 }
 
 // fraction matches the fraction of a second in a time, whose digits can look
@@ -277,18 +283,18 @@ func (l *Lab) checkLogs() {
 	for value, what := range map[string]string{messageSecret: "the secret of the messages", hookSecret: "the secret of the webhooks", oauthSecret: "the client secret", serviceKey: "the service key"} {
 		secrets[value] = what
 	}
-	for _, replica := range l.replicas {
-		for n, line := range replica.log() {
+	for name, lines := range l.logs() {
+		for n, line := range lines.copy() {
 			var entry map[string]any
-			if err := json.Unmarshal([]byte(line), &entry); err != nil && !replica.lines.isCut(n) {
-				l.Errorf("%s logged a line that is no JSON: %.300s", replica.name, line)
+			if err := json.Unmarshal([]byte(line), &entry); err != nil && !lines.isCut(n) {
+				l.Errorf("%s logged a line that is no JSON: %.300s", name, line)
 				continue
 			}
-			if entry["level"] == "ERROR" && !l.excusedLine(entry) {
-				l.Errorf("nothing was wrong, and %s logged an error: %s", replica.name, line)
+			if entry["level"] == "ERROR" && !l.excusedLine(entry) && !l.deadlockLine(entry) {
+				l.Errorf("nothing was wrong, and %s logged an error: %s", name, line)
 			}
 			for _, what := range secretsIn(line, secrets) {
-				l.Errorf("%s logged a secret (%s): %s", replica.name, what, line)
+				l.Errorf("%s logged a secret (%s): %s", name, what, line)
 			}
 		}
 	}

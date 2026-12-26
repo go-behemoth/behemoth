@@ -20,7 +20,7 @@ const lastRequests = 100 * time.Millisecond
 // which requests may fail, and Restart starts the replica again.
 func (l *Lab) Kill(n int) {
 	l.Helper()
-	replica := l.programOf(n)
+	replica := l.runningOf(n)
 	if replica.away.Load() {
 		l.Fatalf("lab: %s was killed already", replica.name)
 	}
@@ -33,7 +33,7 @@ func (l *Lab) Kill(n int) {
 // on without knowing that time has passed.
 func (l *Lab) Freeze(n int) {
 	l.Helper()
-	replica := l.programOf(n)
+	replica := l.runningOf(n)
 	if replica.away.Load() {
 		l.Fatalf("lab: %s was killed, and can't be frozen", replica.name)
 	}
@@ -87,7 +87,7 @@ func (l *Lab) restart(n int) error {
 	cfg, wait := l.settingsOf(n), lastRequests
 	if l.gateway != nil {
 		// The gateway knows the replica by its address.
-		cfg.Listen, wait = replica.now.Load().address, gatewayNotices
+		cfg.Listen, wait = replica.now.Load().address, gatewayNotices // StartsEmpty has no gateway
 	}
 	if !replica.away.Swap(true) {
 		if l.gateway != nil {
@@ -127,4 +127,14 @@ func (l *Lab) programOf(n int) *Replica {
 		l.Fatal("lab: a Bubble can't kill, freeze, or restart its replica")
 	}
 	return l.replica(n)
+}
+
+// runningOf is programOf for a replica that has to run already, or to have run.
+func (l *Lab) runningOf(n int) *Replica {
+	l.Helper()
+	replica := l.programOf(n)
+	if replica.now.Load() == nil {
+		l.Fatalf("lab: %s doesn't run yet: call Restart first", replica.name)
+	}
+	return replica
 }

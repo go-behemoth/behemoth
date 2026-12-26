@@ -35,6 +35,7 @@ type combination struct {
 	events      bool          // whether a Bubble sends events
 	noEvents    bool          // whether Run sends no events
 	rotates     bool          // whether the master secrets can change
+	empty       bool          // whether the database has no tables and no replica runs
 }
 
 // name is the name of the subtest that runs on c.

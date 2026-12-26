@@ -4,6 +4,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"iter"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -93,12 +94,28 @@ func (l *Lab) explain(components combination, seed uint64) {
 	l.Logf("the timeline and the logs of the replicas are in %s", folder)
 }
 
+// logs returns the log of each replica and of each migration, with its name.
+func (l *Lab) logs() iter.Seq2[string, *logLines] {
+	return func(yield func(string, *logLines) bool) {
+		for _, replica := range l.replicas {
+			if !yield(replica.name, replica.lines) {
+				return
+			}
+		}
+		for _, m := range l.migrations {
+			if !yield(m.name, m.lines) {
+				return
+			}
+		}
+	}
+}
+
 // saveArtifacts writes the timeline and the logs of the replicas to folder.
 // command starts the timeline.
 func (l *Lab) saveArtifacts(folder, command string) error {
 	files := map[string]string{"timeline.txt": command + "\n\n" + l.timeline.String()}
-	for _, replica := range l.replicas {
-		files[strings.ReplaceAll(replica.name, " ", "-")+".log"] = strings.Join(replica.log(), "\n") + "\n"
+	for name, lines := range l.logs() {
+		files[strings.ReplaceAll(name, " ", "-")+".log"] = strings.Join(lines.copy(), "\n") + "\n"
 	}
 	if l.gateway != nil {
 		files[l.gateway.name+".log"] = strings.Join(l.gateway.log(), "\n") + "\n"

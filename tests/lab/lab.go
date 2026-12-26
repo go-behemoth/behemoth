@@ -40,10 +40,11 @@
 //
 // Keep starts a system and leaves it running, to try things by hand.
 //
-// Secrets rotates the master secret.
+// Secrets rotates the master secret. With StartsEmpty, a scenario also runs the
+// migrations: Migrate, StartMigration, PauseMigration, and KillMigration.
 //
-// docs/internal/plans/scenario_tests.md has the plan. Migrations that are killed
-// are not built yet, and neither are runs against a deployment.
+// docs/internal/plans/scenario_tests.md has the plan. Runs against a deployment
+// are not built yet.
 package lab
 
 import (
@@ -104,13 +105,15 @@ type Lab struct {
 
 // running is what the parts of one run share.
 type running struct {
-	replicas []*Replica
-	gateway  *runningGateway // in front of the replicas, or nil without one
-	outside  *outsideServices
-	clients  atomic.Int64 // counts the clients, each of which gets an address
-	turn     atomic.Int64 // counts the requests, which the replicas take in turn
-	record   *record
-	timeline timeline
+	replicas   []*Replica
+	migrates   bool // whether the tables come from migrations; see StartsEmpty
+	migrations []*Migration
+	gateway    *runningGateway // in front of the replicas, or nil without one
+	outside    *outsideServices
+	clients    atomic.Int64 // counts the clients, each of which gets an address
+	turn       atomic.Int64 // counts the requests, which the replicas take in turn
+	record     *record
+	timeline   timeline
 
 	randomMu sync.Mutex
 	random   *mathrand.Rand // for the choices that a scenario leaves open
@@ -136,6 +139,7 @@ type running struct {
 	faultMu sync.Mutex
 	windows []window // when something was broken; the last one has no end until Restore
 	kills   []window // when the lab killed a replica, which takes a moment for a container
+	altered []window // when a migration could make a request lose a deadlock; see mayLoseDeadlock
 
 	driverFault fault // the one that the replicas' drivers cause now
 }
@@ -227,7 +231,8 @@ func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 
 // MostlyWaits runs a test next to the others that call it, after the rest. Call it
 // first in a test that spends its time waiting for a timeout, an expiry, or a
-// retry. The test runs alone when the flags name a database with a server, or
+// retry, or in a Bubble that takes seconds: its clock stands still while the other
+// tests keep the computer busy. The test runs alone when the flags name a database with a server, or
 // replicas in containers, because several of them at once need too much memory.
 func MostlyWaits(t *testing.T) {
 	t.Helper()
@@ -320,6 +325,9 @@ func (l *Lab) next(only *Replica) *Replica {
 	if len(living) == 0 {
 		living = l.replicas // which say how they ended
 	}
+	if living[0].now.Load() == nil {
+		l.Fatal("lab: no replica runs yet: call Restart first")
+	}
 	return living[int(l.turn.Add(1))%len(living)]
 }
 
@@ -365,7 +373,11 @@ func (l *Lab) start(components combination) {
 		server.Host = l.redis.Address()
 		redis = server.String()
 	}
-	if err := createTables(l.Context(), components.database, dsn); err != nil {
+	if l.migrates = components.empty; l.migrates {
+		if !components.database.IsSQL() {
+			l.Skip("lab: MongoDB has no migrations")
+		}
+	} else if err := createTables(l.Context(), components.database, dsn); err != nil {
 		l.Fatalf("create the tables: %v", err)
 	}
 	dsn, proxy, err := components.database.BehindProxy(l.TB, l.host, dsn)
@@ -381,10 +393,14 @@ func (l *Lab) start(components combination) {
 	if components.gateway != gatewayNone {
 		cfg.Proxies = at.subnet // the gateway gets its address when it starts, after the replicas
 	}
-	cfg.NoEvents = components.noEvents
+	cfg.NoEvents, cfg.Older = components.noEvents, components.empty
 	l.cfg = cfg
 	for n := range components.replicas {
 		name := fmt.Sprintf("replica %d", n+1)
+		if components.empty {
+			l.add(newReplica(name, &logLines{}, nil))
+			continue
+		}
 		replica, err := startReplica(l.TB, name, l.settingsOf(n+1), l.place, l.timeline.note)
 		if err != nil {
 			l.Fatal(err)

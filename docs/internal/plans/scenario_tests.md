@@ -409,7 +409,7 @@ The timeline also has every request with its answer. A check at the end can fail
 | 23 | Two replicas migrate at once | the migration lock | | 8 |
 | 24 | The receiver of the webhooks fails, for seconds and for days | callouts, the outbox | | 7 |
 
-Scenario 23 runs on PostgreSQL, MySQL, and SQL Server, whose migration drivers have a lock. Scenarios 22 and 23 skip MongoDB, which has no migration driver.
+Scenarios 22 and 23 skip MongoDB, which has no migration driver. The drivers of PostgreSQL, MySQL, and SQL Server have a migration lock. SQLite lets one transaction write at a time.
 
 ## What the lab can't do
 
@@ -495,7 +495,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 7c | Scenario 16, and a nightly job for each gateway on PostgreSQL. | Done |
 | 8a | Killing, freezing, and restarting replicas. Scenarios 19 to 21. | Done |
 | 8b | The fake secret manager, rotations, and files that change. Scenarios 17 and 18. | Done |
-| 8c | Migrations that are killed or run twice at once. Scenarios 22 and 23. | Not started |
+| 8c | Migrations that are killed or run twice at once. Scenarios 22 and 23. | Done |
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
 
 - Step 1 changes tests only, and the store contract is its check.
@@ -514,6 +514,10 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - Step 8b found no bug in Behemoth (2026-12-26). Eleven bugs were put into Behemoth one at a time, such as a key manager that drops the old versions, a key set that publishes only the current key, a watch that ends at the first failed load, and a reseal that skips the two-factor plugin. With both sources, a scenario failed for each.
 - Scenario 17 is three tests: a rotation, a replica that lacks the current version, and a version that is retired.
 - Scenario 19 is two tests. The one with events takes more than a minute, because a claim on an event lasts that long. It is skipped with the default flags.
+- Step 8c found M73 (2026-12-26): on MySQL and SQL Server, requests can fail while a migration changes the tables they use. A sign-up lost a deadlock with the migration in 3 of 39 runs on MySQL. On SQL Server it took a load of 80 visits a second, and thousands of requests were then refused.
+- It also reproduced M54: on MySQL, the migration after a killed one fails, in the first migration and in an update. On the other three databases, migrations were killed before every third statement (every tenth on SQLite), and the next one always began where the first had. The replicas of the older release worked after each kill, on MySQL too.
+- Eight bugs were put into Behemoth to check scenarios 22 and 23, and six made a scenario fail. The other two removed the migration lock of PostgreSQL and of SQL Server. There, the changes of one migration already make another wait, which then plans again. `tests/storage/migrations` checks the lock itself.
+- Scenario 23 is two tests: three migrations that start together, and one that starts while another is halfway. Only the second one notices a run that refuses a half-migrated database without waiting, and only on MySQL.
 
 ## Related entries
 

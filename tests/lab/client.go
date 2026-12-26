@@ -284,7 +284,7 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		if c.load != nil {
 			c.load.count(a, took)
 		}
-		if a.Unknown() && !(c.lab.mayBusy && a.Busy()) && !c.lab.excused(start, time.Now()) {
+		if a.Unknown() && !(c.lab.mayBusy && a.Busy()) && !c.lab.excused(start, time.Now()) && !c.lab.lostDeadlock(a, start, time.Now()) {
 			c.lab.Errorf("nothing was wrong, and a request had no clear answer: %s", a)
 		}
 	}()

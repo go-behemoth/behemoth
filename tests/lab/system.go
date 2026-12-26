@@ -143,6 +143,10 @@ type systemConfig struct {
 	Outside  string         // the address of the fake outside services
 	Proxies  string         // the addresses whose X-Forwarded-For Behemoth believes, in CIDR form: the gateway's, or the lab's
 	NoEvents bool           // whether the webhooks plugin sends no events
+	Older    bool           // whether this is the older release; see StartsEmpty
+	Migrate  bool           // whether the program migrates the database, and serves nothing
+	HangAt   int            // the statement of the migration that waits, or 0; see KillMigration
+	HangFor  time.Duration  // how long it waits, or 0 for ever; see PauseMigration
 	Listen   string         // the address for Behemoth's routes, or empty for any free port
 
 	SessionLife time.Duration // see SessionsLast, or 0 for the default
@@ -174,6 +178,9 @@ type system struct {
 //     need more than the server allows.
 func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper, logger telemetry.Logger) (_ *system, err error) {
 	s := &system{plugins: newPlugins(cfg.NoEvents)}
+	if cfg.Older {
+		s.plugins = s.plugins.older()
+	}
 	defer func() {
 		if err != nil {
 			_ = s.closeStorages()

@@ -23,7 +23,7 @@ import (
 )
 
 // replicaVariable makes the test binary run a replica instead of the tests.
-// Its value is a systemConfig as JSON.
+// Its value is a systemConfig as JSON. The program is a migration when that says so.
 const replicaVariable = "BEHEMOTH_LAB_REPLICA"
 
 // logServing is the line that a replica logs once it answers requests, with
@@ -51,7 +51,7 @@ func runReplica(config string) int {
 	_ = mysql.SetLogger(driverLog{logger}) // it returns an error only for nil
 	goredis.SetLogger(driverLog{logger})
 	if err := replica(ctx, config, logger); err != nil {
-		fmt.Fprintln(os.Stderr, "lab: the replica failed:", err)
+		fmt.Fprintln(os.Stderr, "lab: the program failed:", err)
 		return 1
 	}
 	return 0
@@ -76,6 +76,9 @@ func replica(ctx context.Context, config string, logger telemetry.Logger) error 
 	var cfg systemConfig
 	if err := json.Unmarshal([]byte(config), &cfg); err != nil {
 		return err
+	}
+	if cfg.Migrate {
+		return migrate(ctx, cfg, logger)
 	}
 	s, err := newSystem(ctx, cfg, reroute{cfg.Outside}, logger)
 	if err != nil {
