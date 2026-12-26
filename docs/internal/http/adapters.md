@@ -1,6 +1,6 @@
 # Router adapters
 
-This page explains how an adapter mounts Behemoth's routes on the application's framework, how it finds a route that the application registered too, and what is special about net/http and fiber. [`request_routing.md`](request_routing.md) explains how the route table is built. `internal/routertest` holds the contract tests that every adapter runs.
+This page explains how an adapter mounts Behemoth's routes on the application's framework, how it finds a route that the application registered too, and what is special about net/http and fiber. [`request_routing.md`](request_routing.md) explains how the route table is built. `internal/routertest` holds the contract tests that every adapter runs. [`../extending/router.md`](../extending/router.md) has the steps for a new adapter.
 
 ## `FrameworkDriver`
 

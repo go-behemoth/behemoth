@@ -430,3 +430,5 @@ The lab doesn't know what you did, so it runs no checks at the end.
 ## Add a component
 
 A database is an entry in `testutils.Databases`. A router is one in `routers()` of `tests/lab/routers.go`, and a gateway is one in `gateways()` of `gateway.go`. A new plugin goes into `newPlugins` in `system.go`, its routes into `flows.go`, and a part for it into `TestFlows`.
+
+[`../extending/overview.md`](../extending/overview.md) has the steps for the rest of the repository.
