@@ -160,7 +160,7 @@ To cover a new flow, add it to `faultFlows`: a function that prepares the applic
 
 ## Scenario tests
 
-A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and one or more replicas. A replica is a program with Behemoth and every plugin, behind the chosen router. It runs as a process, or in a container with a memory limit. The lab also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, two OAuth providers, and a secret manager. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
+A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and one or more replicas. A replica is a program with Behemoth and every plugin, behind the chosen router. It runs as a process, or in a container with a memory limit. The lab also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, two OAuth providers, and a secret manager. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design.
 
 ### Run a scenario
 
@@ -184,6 +184,7 @@ go test ./lab -run Flows -db all -timeout 30m                      # one databas
 | `-secrets` | `BEHEMOTH_LAB_SECRETS` | `manager`, `files`: see [Rotate the master secret](#rotate-the-master-secret) | `manager` |
 | `-seed` | | a number, which sets the order of random choices such as `users.Any()` | a new one in each run |
 | `-keep` | | see [Try things by hand](#try-things-by-hand) | off |
+| `-target`, `-target-base-url`, `-target-is-a-test-system` | | see [Run against a deployment](#run-against-a-deployment) | none |
 
 `-db`, `-router`, `-kv`, `-in`, `-gateway`, and `-secrets` take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
 
@@ -545,6 +546,30 @@ The command includes `-artifacts`, which makes `go test` keep the files of a tes
 - `replica-1.log` and so on: the whole log of each replica
 - `nginx.log` or that of another gateway
 
+### Run against a deployment
+
+With `-target`, the lab starts nothing. It sends the scenarios to a system that runs already, such as a staging system, or `behemothd` in its own image:
+
+```sh
+go test ./lab -v -run 'Flows|Visitors|ForgedAddress|OriginBehindAGateway' \
+  -target https://auth.staging.example.com -target-is-a-test-system
+```
+
+- The lab signs users up there and sends load, and it leaves the users behind. Nothing tells it a test system from production, so it refuses to start without `-target-is-a-test-system`.
+- `-target-base-url` is the `base_url` of the deployment, when the lab reaches it at another address, such as a forwarded port. The requests then go to `-target`, with the host and the origin of `-target-base-url`.
+- The base path is `/api/auth`, unless the URL has a path.
+- The deployment has to trust the address that the lab's requests come from (`router.trusted_proxies`). The lab names an address for each client in `X-Forwarded-For`, as a gateway does. A deployment that doesn't trust the lab counts all of them as one client, and its rate limits then refuse most requests.
+- Each request opens a connection of its own, so that a load balancer spreads them over the replicas.
+
+A scenario that needs more than HTTP requests is skipped, or only the part of it that does. The log has the reason:
+
+- Faults, kills, and restarts need a system of the lab's own. The same goes for messages, webhooks, OAuth providers, and operations without a route.
+- A flow is skipped when the deployment answers `404` or `405` without a code of Behemoth's, because a plugin or one of its options is off.
+
+The checks at the end cover the sessions and the passwords. There are no events and no logs to check.
+
+`TestVisitors` in `target_test.go` is a load that needs nothing but HTTP. CI runs it with three other scenarios against the Kubernetes example, in `scripts/kubernetes_example.sh`.
+
 ### Try things by hand
 
 `TestKeep` starts a system and leaves it running until Ctrl+C:
@@ -592,6 +617,5 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the step of [`tests/lab`](#scenario-tests) that is not built: runs against a deployment.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

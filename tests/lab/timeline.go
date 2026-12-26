@@ -7,6 +7,7 @@ import (
 	"iter"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"strings"
 	"sync"
@@ -43,28 +44,41 @@ func (t *timeline) String() string {
 }
 
 // Error, Errorf, Fatal, and Fatalf fail the test as those of testing.TB do. They
-// also put the failure into the timeline, next to the requests around it.
+// also put the failure into the timeline, next to the requests around it. Once the
+// scenario is over, they fail nothing.
 
 func (l *Lab) Error(args ...any) {
 	l.Helper()
+	if l.over() {
+		return
+	}
 	l.failure(fmt.Sprintln(args...))
 	l.TB.Error(args...)
 }
 
 func (l *Lab) Errorf(format string, args ...any) {
 	l.Helper()
+	if l.over() {
+		return
+	}
 	l.failure(fmt.Sprintf(format, args...))
 	l.TB.Errorf(format, args...)
 }
 
 func (l *Lab) Fatal(args ...any) {
 	l.Helper()
+	if l.over() {
+		runtime.Goexit()
+	}
 	l.failure(fmt.Sprintln(args...))
 	l.TB.Fatal(args...)
 }
 
 func (l *Lab) Fatalf(format string, args ...any) {
 	l.Helper()
+	if l.over() {
+		runtime.Goexit()
+	}
 	l.failure(fmt.Sprintf(format, args...))
 	l.TB.Fatalf(format, args...)
 }
@@ -81,8 +95,11 @@ func (l *Lab) explain(components combination, seed uint64) {
 	if !l.Failed() {
 		return
 	}
-	command := commandOf(l.Name(), components, seed)
+	command := commandOf(l.Name(), l.target, components, seed)
 	l.Logf("to run it again: %s", command)
+	if l.target != nil && l.limited.Load() {
+		l.Log(limitedAdvice)
+	}
 	if kept := flag.Lookup("test.artifacts"); kept == nil || kept.Value.String() != "true" {
 		return
 	}
@@ -128,12 +145,17 @@ func (l *Lab) saveArtifacts(folder, command string) error {
 }
 
 // commandOf returns the command that runs the test called name again, on the
-// same components. It runs in the folder of the tests module.
-func commandOf(name string, c combination, seed uint64) string {
+// same components, or on the deployment d when it isn't nil. It runs in the folder
+// of the tests module.
+func commandOf(name string, d *deployment, c combination, seed uint64) string {
 	test, _, _ := strings.Cut(name, "/")
 	command := "go test"
 	if raceDetector() {
 		command += " -race"
+	}
+	if d != nil {
+		return command + fmt.Sprintf(" %s -run '^%s$' -count 1 -artifacts -target %s%s -target-base-url %s -target-is-a-test-system -seed %d",
+			packagePath(), test, d.at, d.basePath, d.public, seed)
 	}
 	command += fmt.Sprintf(" %s -run '^%s$' -count 1 -artifacts -db %s -router %s -kv %s -replicas %d -in %s -gateway %s -seed %d",
 		packagePath(), test, c.database.Name, c.router.name, c.kv, c.replicas, c.in, c.gateway, seed)

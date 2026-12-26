@@ -219,6 +219,7 @@ func (r Redis) Refuse() {
 // copy on disk. No request fails because of it, so nothing has to be restored.
 func (r Redis) Flush() {
 	r.l.Helper()
+	r.l.needsStorageFaults()
 	if r.l.redis == nil {
 		r.l.Fatal("lab: there is no Redis: pass NeedsRedis to Run, or run with -kv redis")
 	}
@@ -242,9 +243,11 @@ func (r Redis) proxy(what string) *testutils.Proxy {
 	return r.l.redis
 }
 
-// needsStorageFaults ends the test in a Bubble, whose storages can't fail.
+// needsStorageFaults ends the test in a Bubble, whose storages can't fail, and
+// skips it on a deployment.
 func (l *Lab) needsStorageFaults() {
 	l.Helper()
+	l.needsOwn("a storage that it can break")
 	if l.bubble {
 		l.Fatal("lab: the storages of a Bubble have no faults")
 	}
@@ -254,6 +257,7 @@ func (l *Lab) needsStorageFaults() {
 // timeline, such as "Redis hangs".
 func (l *Lab) breaks(what string) {
 	l.Helper()
+	l.needsOwn("a part that it can break")
 	l.timeline.note("%s", what)
 	l.faultMu.Lock()
 	defer l.faultMu.Unlock()

@@ -20,7 +20,8 @@
 #   5. waits for the rollout, and checks that no pod of the service
 #      restarted: the service started on a migrated database
 #   6. sends a sign-up and a sign-in through a port-forward to the Service
-#   7. deletes a pod, and checks that its log ends with the line "stopped":
+#   7. runs the scenarios of tests/lab that need no more than HTTP requests
+#   8. deletes a pod, and checks that its log ends with the line "stopped":
 #      the service stopped within the grace period
 #
 # kubectl reads a kubeconfig of the script's own, so the script never changes
@@ -28,7 +29,7 @@
 # deletes the cluster at the end, unless KEEP_CLUSTER=1. On a failure it
 # prints the state of the cluster first.
 #
-# It needs Docker, kind, kubectl, and curl. CI runs it in the job test-image
+# It needs Docker, kind, kubectl, curl, and Go. CI runs it in the job test-image
 # of .github/workflows/go.yml.
 
 set -euo pipefail
@@ -36,6 +37,7 @@ set -euo pipefail
 CLUSTER=behemoth-example
 LOCAL_IMAGE=behemothd:local
 POSTGRES_IMAGE=postgres:18-alpine
+LAB_PORT=30080 # of each node, for the scenarios of tests/lab
 
 die() { echo "kubernetes_example: $*" >&2; exit 1; }
 step() { echo; echo "== $*"; }
@@ -49,7 +51,7 @@ case "${1:-}" in -h|--help) usage ;; esac
 [ $# -le 1 ] || usage
 IMAGE=${1:-$LOCAL_IMAGE}
 
-for tool in docker kind kubectl curl; do
+for tool in docker kind kubectl curl go; do
   command -v "$tool" >/dev/null || die "$tool is not installed"
 done
 
@@ -124,7 +126,15 @@ step "the cluster $CLUSTER"
 # A cluster left by KEEP_CLUSTER=1 holds a migrated database, on which the
 # review prints nothing.
 kind delete cluster --name "$CLUSTER" >/dev/null 2>&1 || true
-kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 3m
+# The port is for the scenarios of tests/lab.
+kind create cluster --name "$CLUSTER" --kubeconfig "$KUBECONFIG" --wait 3m --config - <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraPortMappings:
+      - {containerPort: $LAB_PORT, hostPort: $LAB_PORT, listenAddress: 127.0.0.1}
+EOF
 kind load docker-image "$LOCAL_IMAGE" --name "$CLUSTER"
 
 step "PostgreSQL"
@@ -230,6 +240,37 @@ expect 201 "$(status POST /api/auth/sign-up/email "$credentials")" "a sign-up"
 expect 200 "$(status POST /api/auth/sign-in/email "$credentials")" "a sign-in"
 kill "$PORT_FORWARD"
 PORT_FORWARD=
+
+step "the scenarios of tests/lab"
+# A port-forward leads to one pod. A Service with a port on the node leads to a pod
+# of the cluster's choice for each connection. The lab names the address of each of
+# its clients, as an ingress does, so the service has to trust the address that the
+# requests come from: the node's own, or its address in the pod network.
+node=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+gateway=$(kubectl get nodes -o jsonpath='{.items[0].spec.podCIDR}')
+kubectl set env deployment/behemothd "BEHEMOTH_CONFIG__ROUTER__TRUSTED_PROXIES=[$node/32, $gateway]"
+kubectl rollout status deployment/behemothd --timeout=3m
+kubectl apply -f - <<EOF
+apiVersion: v1
+kind: Service
+metadata:
+  name: behemothd-lab
+spec:
+  type: NodePort
+  selector:
+    app.kubernetes.io/name: behemothd
+  ports:
+    - {port: 80, targetPort: http, nodePort: $LAB_PORT}
+EOF
+for _ in $(seq 30); do
+  [ "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$LAB_PORT/readyz")" = 200 ] && break
+  sleep 1
+done
+(
+  cd "$REPO/tests"
+  go test ./lab -count=1 -v -run '^(TestFlows|TestForgedAddress|TestOriginBehindAGateway|TestVisitors)$' \
+    -target "http://127.0.0.1:$LAB_PORT" -target-base-url https://auth.example.com -target-is-a-test-system
+)
 
 step "a pod that stops"
 pod=$(kubectl get pods -l "$selector" -o jsonpath='{.items[0].metadata.name}')

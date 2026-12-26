@@ -1,6 +1,7 @@
 package lab
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"math/rand/v2"
@@ -92,13 +93,16 @@ type options struct {
 	replicas                                   *string
 	seed                                       *uint64
 	keep                                       *bool
+	target, targetBaseURL                      *string
+	targetIsTest                               *bool
 }
 
 // choices are what the flags say.
 type choices struct {
 	combinations []combination
-	seed         uint64 // of the random choices in every run
-	keep         bool   // whether Keep runs
+	seed         uint64      // of the random choices in every run
+	keep         bool        // whether Keep runs
+	target       *deployment // where the scenarios run in place of the combinations, or nil
 }
 
 // variableReplicas is the variable of the flag -replicas.
@@ -144,12 +148,34 @@ func (o *options) register(flags *flag.FlagSet) {
 	o.replicas = flags.String("replicas", replicas, fmt.Sprintf("how many replicas run, at least 1 (variable %s)", variableReplicas))
 	o.seed = flags.Uint64("seed", rand.Uint64(), "the start of the random choices in a scenario, to make the same ones again")
 	o.keep = flags.Bool("keep", false, "make TestKeep start a system and leave it running until Ctrl+C")
+	o.target = flags.String("target", "", "the URL of a deployment that runs already: the scenarios run there, and the lab starts nothing for them. A path in it replaces "+basePath)
+	o.targetBaseURL = flags.String("target-base-url", "", "the base_url of the deployment, when it isn't the URL that the lab reaches it at")
+	o.targetIsTest = flags.Bool("target-is-a-test-system", false, "confirm that -target is no production system: the lab signs users up there, and sends load")
 }
 
 // choices returns what the flags say.
 func (o *options) choices() (choices, error) {
 	found, err := o.combinations()
-	return choices{combinations: found, seed: *o.seed, keep: *o.keep}, err
+	if err != nil {
+		return choices{}, err
+	}
+	target, err := o.deployment()
+	return choices{combinations: found, seed: *o.seed, keep: *o.keep, target: target}, err
+}
+
+// deployment returns the deployment that -target names, or nil without one.
+func (o *options) deployment() (*deployment, error) {
+	switch {
+	case *o.target == "" && (*o.targetBaseURL != "" || *o.targetIsTest):
+		return nil, errors.New("-target-base-url and -target-is-a-test-system go with -target, which is missing")
+	case *o.target == "":
+		return nil, nil
+	case !*o.targetIsTest:
+		return nil, errNoTestSystem
+	case *o.keep:
+		return nil, errKeepTarget
+	}
+	return newDeployment(*o.target, *o.targetBaseURL)
 }
 
 // chosen returns the values that were given, in the order of c.values. It

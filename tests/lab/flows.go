@@ -49,7 +49,7 @@ func (c *Client) MessageTo(to, kind string) Message {
 }
 
 // Mails returns how many mails of kind the user has got so far.
-func (l *Lab) Mails(u *User, kind string) int { return l.outside.inbox.count(u.Email, kind) }
+func (l *Lab) Mails(u *User, kind string) int { return l.fakes().inbox.count(u.Email, kind) }
 
 // SignUp creates u with their email and password, and their username when they
 // have one.
@@ -174,6 +174,8 @@ func (c *Client) SessionToken() *Answer { return c.post("/session/token", nil) }
 // VerifyJWT checks a JWT of SessionToken as another service does, with the code
 // of docs/api/session-tokens.md, and returns the user's ID.
 func (l *Lab) VerifyJWT(token string) (userID string, err error) {
+	l.Helper()
+	l.needsOwn("the audience of the JWTs")
 	source, err := keysource.NewJWKSet(&http.Client{Transport: toReplica{l.Client()}}, authURL+"/.well-known/jwks.json")
 	if err != nil {
 		return "", err

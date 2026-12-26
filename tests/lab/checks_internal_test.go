@@ -209,7 +209,7 @@ func TestChecksFindWhatIsWrong(t *testing.T) {
 				res.Header.Set("Set-Cookie", strings.ReplaceAll(res.Header.Get("Set-Cookie"), "; Secure", ""))
 			}}
 			c.SignIn(u)
-		}, "the session cookie is not Secure and HttpOnly"},
+		}, "has Secure false and HttpOnly true"},
 		{"two users with one address", func(l *Lab) {
 			u := l.SignUp()
 			l.outside.receiver.mu.Lock()

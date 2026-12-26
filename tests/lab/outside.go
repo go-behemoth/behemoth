@@ -277,7 +277,7 @@ var errReused = errors.New("a refresh token that was used")
 // OnReuse says what a provider does from now on when a refresh token is used a
 // second time.
 func (l *Lab) OnReuse(provider string, what Reuse) {
-	p := l.outside.provider(provider)
+	p := l.fakes().provider(provider)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.onReuse = what
@@ -285,7 +285,7 @@ func (l *Lab) OnReuse(provider string, what Reuse) {
 
 // Reused returns how often a provider got a refresh token that was used before.
 func (l *Lab) Reused(provider string) int {
-	p := l.outside.provider(provider)
+	p := l.fakes().provider(provider)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.reused
@@ -294,7 +294,7 @@ func (l *Lab) Reused(provider string) int {
 // TokensLast sets how long the access tokens live that a provider gives out
 // from now on. Behemoth refreshes a token in its last minute.
 func (l *Lab) TokensLast(provider string, d time.Duration) {
-	p := l.outside.provider(provider)
+	p := l.fakes().provider(provider)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.life = d
@@ -315,7 +315,7 @@ func newSigningKey(id string) (*signingKey, error) {
 // signing with the old one until UseNewKey, as someone who stole it would.
 func (l *Lab) PublishNewKey(provider string) {
 	l.Helper()
-	p := l.outside.provider(provider)
+	p := l.fakes().provider(provider)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	key, err := newSigningKey(p.published.id + "+")
@@ -327,7 +327,7 @@ func (l *Lab) PublishNewKey(provider string) {
 
 // UseNewKey makes a provider sign with the key in its key set.
 func (l *Lab) UseNewKey(provider string) {
-	p := l.outside.provider(provider)
+	p := l.fakes().provider(provider)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.signing = p.published
@@ -335,7 +335,7 @@ func (l *Lab) UseNewKey(provider string) {
 
 // Asked returns how often Behemoth has requested a path of a provider.
 func (l *Lab) Asked(provider, path string) int {
-	p := l.outside.provider(provider)
+	p := l.fakes().provider(provider)
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.asked[path]

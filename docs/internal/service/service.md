@@ -510,7 +510,7 @@ The service reads its file at the start, and Compose recreates a container only 
 
 **Context:** The manifests' usual mistakes show only when they run: a Secret's mode, `fsGroup`, a probe's path, a read-only filesystem. A schema check wouldn't see them.
 
-**Decision:** `scripts/kubernetes_example.sh` runs the README's steps in a kind cluster, chosen by the user on 2026-12-22, and checks the result: the review prints SQL, no pod of the service restarts, the probes, a sign-up and a sign-in through a port-forward, and a deleted pod whose log ends with `stopped`. CI runs it in the job `test-image`, after the image is built, and not in a job of its own that would build the image again. The script reads a kubeconfig of its own, so a local run never changes the current context or touches another cluster. GitHub's Ubuntu images have kind and kubectl.
+**Decision:** `scripts/kubernetes_example.sh` runs the README's steps in a kind cluster, chosen by the user on 2026-12-22, and checks the result: the review prints SQL, no pod of the service restarts, the probes, a sign-up and a sign-in through a port-forward, and a deleted pod whose log ends with `stopped`. Since 2026-12-26, it also runs four scenarios of `tests/lab` against both pods, through a Service with a port on the node. CI runs it in the job `test-image`, after the image is built, and not in a job of its own that would build the image again. The script reads a kubeconfig of its own, so a local run never changes the current context or touches another cluster. GitHub's Ubuntu images have kind and kubectl.
 
 ### The custom build's image is built from its folder
 
