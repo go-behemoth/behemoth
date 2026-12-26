@@ -43,8 +43,10 @@
 // Secrets rotates the master secret. With StartsEmpty, a scenario also runs the
 // migrations: Migrate, StartMigration, PauseMigration, and KillMigration.
 //
-// docs/internal/plans/scenario_tests.md has the plan. Runs against a deployment
-// are not built yet.
+// With -target, the lab starts nothing, and sends the scenarios to a deployment.
+// What needs more than HTTP requests is skipped there.
+//
+// docs/internal/plans/scenario_tests.md has the plan.
 package lab
 
 import (
@@ -108,10 +110,15 @@ type running struct {
 	replicas   []*Replica
 	migrates   bool // whether the tables come from migrations; see StartsEmpty
 	migrations []*Migration
-	gateway    *runningGateway // in front of the replicas, or nil without one
-	outside    *outsideServices
-	clients    atomic.Int64 // counts the clients, each of which gets an address
-	turn       atomic.Int64 // counts the requests, which the replicas take in turn
+	gateway    *runningGateway           // in front of the replicas, or nil without one
+	target     *deployment               // in place of all the components, or nil; see -target
+	outside    *outsideServices          // nil with a target
+	clients    atomic.Int64              // counts the clients, each of which gets an address
+	addressOf  func(n int64) string      // returns the address of client n
+	limited    atomic.Bool               // whether a rate limit refused a request
+	checking   atomic.Bool               // whether the scenario has ended, and the checks run
+	part       atomic.Pointer[testing.T] // the innermost Part that runs, or nil
+	turn       atomic.Int64              // counts the requests, which the replicas take in turn
 	record     *record
 	timeline   timeline
 
@@ -148,7 +155,7 @@ type running struct {
 // choices from the seed, so that a scenario that runs alone makes the same ones.
 func newRunning() *running {
 	return &running{
-		record: newRecord(), eventLimit: answerLimit, recoveryLimit: 10 * time.Second, host: "127.0.0.1",
+		record: newRecord(), addressOf: clientAddress, eventLimit: answerLimit, recoveryLimit: 10 * time.Second, host: "127.0.0.1",
 		random: mathrand.New(mathrand.NewPCG(chosen.seed, 0)),
 	}
 }
@@ -213,10 +220,17 @@ func WithoutEvents(c *combination) { c.noEvents = true }
 // Run runs a scenario once for each combination of components that the flags
 // name, each as a subtest with a system of its own. A combination that needs
 // Docker is skipped under go test -short.
+//
+// With -target, it runs the scenario once, on that deployment. A scenario that
+// needs more than HTTP requests is skipped there, or the part of it that does.
 func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	t.Helper()
 	if len(chosen.combinations) == 0 {
 		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
+	}
+	if chosen.target != nil {
+		t.Run("target", func(t *testing.T) { runOn(t, chosen.target, scenario, needs) })
+		return
 	}
 	for _, components := range meeting(needs, chosen.combinations) {
 		t.Run(components.name(), func(t *testing.T) {
@@ -236,6 +250,9 @@ func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 // replicas in containers, because several of them at once need too much memory.
 func MostlyWaits(t *testing.T) {
 	t.Helper()
+	if chosen.target != nil {
+		return
+	}
 	for _, c := range chosen.combinations {
 		if c.in == inContainer || !strings.HasSuffix(c.database.Name, "/sqlite") {
 			return
@@ -250,6 +267,9 @@ func MostlyWaits(t *testing.T) {
 // stay fast.
 func TakesMinutes(t *testing.T) {
 	t.Helper()
+	if chosen.target != nil {
+		return
+	}
 	for _, c := range chosen.combinations {
 		if c.in == inContainer || !strings.HasSuffix(c.database.Name, "/sqlite") {
 			return
@@ -286,6 +306,8 @@ func (l *Lab) Part(name string, part func(l *Lab)) {
 	l.t.Run(name, func(t *testing.T) {
 		one := *l
 		one.TB, one.t = t, t
+		before := l.part.Swap(t)
+		defer l.part.Store(before)
 		part(&one)
 	})
 }
@@ -305,11 +327,16 @@ func (l *Lab) at(replica *Replica) *Lab {
 }
 
 // Replicas returns how many replicas run.
-func (l *Lab) Replicas() int { return len(l.replicas) }
+func (l *Lab) Replicas() int {
+	l.Helper()
+	l.needsOwn("replicas that it can choose from")
+	return len(l.replicas)
+}
 
 // replica returns replica n, counted from 1.
 func (l *Lab) replica(n int) *Replica {
 	l.Helper()
+	l.needsOwn("replicas that it can choose from")
 	if n < 1 || n > len(l.replicas) {
 		l.Fatalf("lab: there is no replica %d: pass NeedsReplicas(%d) to Run", n, n)
 	}

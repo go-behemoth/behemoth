@@ -50,7 +50,7 @@ type Client struct {
 func (l *Lab) Client() *Client {
 	n := l.clients.Add(1)
 	jar, _ := cookiejar.New(nil) // never fails
-	c := &Client{lab: l, only: l.only, failover: l.failover, address: clientAddress(n), jar: jar, headers: http.Header{}}
+	c := &Client{lab: l, only: l.only, failover: l.failover, address: l.addressOf(n), jar: jar, headers: http.Header{}}
 	c.http = &http.Client{Jar: jar, Timeout: answerLimit, Transport: toReplica{c}}
 	return c
 }
@@ -97,6 +97,10 @@ func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
 		*asked = t.only.name + " through " + g.name
 		return g.send(req, t.address, t.only.lane)
 	}
+	if d := t.lab.target; d != nil {
+		*asked = "the deployment"
+		return d.send(req, t.address)
+	}
 	replica := t.lab.next(t.only)
 	if t.failover {
 		replica = t.lab.first()
@@ -140,9 +144,9 @@ func (c *Client) Twin() *Client {
 	other := c.lab.Client()
 	other.only, other.failover, other.address = c.only, c.failover, c.address
 	other.user, other.kept, other.bearer, other.headers = c.user, c.kept, c.bearer, c.headers.Clone()
-	u, _ := url.Parse(authURL) // a constant
+	u, _ := url.Parse(c.lab.BaseURL()) // parsed before
 	for _, cookie := range c.jar.Cookies(u) {
-		other.jar.SetCookies(u, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/", Secure: true}})
+		other.jar.SetCookies(u, []*http.Cookie{{Name: cookie.Name, Value: cookie.Value, Path: "/", Secure: c.lab.overTLS()}})
 	}
 	return other
 }
@@ -169,6 +173,8 @@ func (c *Client) SessionEnds() time.Time {
 // Service returns a client that is another service of the application's, with a
 // key that may ask about sessions.
 func (l *Lab) Service() *Client {
+	l.Helper()
+	l.needsOwn("the key of a service")
 	c := l.Client()
 	c.bearer = serviceKey
 	return c
@@ -264,13 +270,13 @@ func (a *Answer) userID() string {
 type fields map[string]any
 
 // get and post send a request to a path below the base path.
-func (c *Client) get(path string) *Answer { return c.send(http.MethodGet, basePath+path, nil) }
+func (c *Client) get(path string) *Answer { return c.send(http.MethodGet, c.lab.path(path), nil) }
 
 func (c *Client) post(path string, body fields) *Answer {
 	if body == nil {
 		body = fields{}
 	}
-	return c.send(http.MethodPost, basePath+path, body)
+	return c.send(http.MethodPost, c.lab.path(path), body)
 }
 
 func (c *Client) send(method, path string, body fields) *Answer {
@@ -302,7 +308,7 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		reader = bytes.NewReader(encoded)
 	}
 	ctx := context.WithValue(c.lab.Context(), askedReplica{}, &asked)
-	req, err := http.NewRequestWithContext(ctx, method, authURL+path, reader)
+	req, err := http.NewRequestWithContext(ctx, method, c.lab.BaseURL()+path, reader)
 	if err != nil {
 		a.err = err
 		return a
@@ -313,7 +319,7 @@ func (c *Client) send(method, path string, body fields) *Answer {
 	if c.bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+c.bearer)
 	} else {
-		req.Header.Set("Origin", appURL)
+		req.Header.Set("Origin", c.lab.origin())
 	}
 	for name, values := range c.headers {
 		if len(values) > 0 {
@@ -331,19 +337,25 @@ func (c *Client) send(method, path string, body fields) *Answer {
 		a.err = err
 		return a
 	}
+	if a.missing(res, content) {
+		return a
+	}
 	if err := json.Unmarshal(content, &a.Body); err != nil {
 		a.err = fmt.Errorf("status %d with a body that is no JSON object: %.200q", res.StatusCode, content)
 		return a
 	}
 	a.Status, a.Code = res.StatusCode, a.Text("code")
+	if a.Code == string(errs.CategoryRateLimited) {
+		c.lab.limited.Store(true)
+	}
 	for _, cookie := range res.Cookies() {
 		if cookie.Value == "" {
 			continue
 		}
 		c.lab.record.secret(cookie.Value, "the cookie "+cookie.Name)
 		if cookie.Name == sessionCookie {
-			if !cookie.Secure || !cookie.HttpOnly {
-				c.lab.Errorf("%s: the session cookie is not Secure and HttpOnly", a.request)
+			if !cookie.HttpOnly || cookie.Secure != c.lab.overTLS() {
+				c.lab.Errorf("%s: the session cookie at %s has Secure %t and HttpOnly %t", a.request, c.lab.BaseURL(), cookie.Secure, cookie.HttpOnly)
 			}
 			a.token = cookie.Value
 			c.lab.record.lasts(cookie.Value, cookie.Expires)
@@ -360,7 +372,7 @@ func (c *Client) send(method, path string, body fields) *Answer {
 
 // token returns the session token that the client holds, or an empty text.
 func (c *Client) token() string {
-	u, _ := url.Parse(authURL) // a constant
+	u, _ := url.Parse(c.lab.BaseURL()) // parsed before
 	for _, cookie := range c.jar.Cookies(u) {
 		if cookie.Name == sessionCookie {
 			return cookie.Value
@@ -371,8 +383,8 @@ func (c *Client) token() string {
 
 // hold makes the client hold a session token, as a browser that has it.
 func (c *Client) hold(token string) {
-	u, _ := url.Parse(authURL)
-	c.jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: token, Path: "/", Secure: true}})
+	u, _ := url.Parse(c.lab.BaseURL())
+	c.jar.SetCookies(u, []*http.Cookie{{Name: sessionCookie, Value: token, Path: "/", Secure: c.lab.overTLS()}})
 }
 
 // message waits for a message of kind to an address or a number.
@@ -380,7 +392,7 @@ func (c *Client) message(to, kind string) Message {
 	c.lab.Helper()
 	ctx, cancel := context.WithTimeout(c.lab.Context(), answerLimit)
 	defer cancel()
-	message, err := c.lab.outside.inbox.take(ctx, to, kind)
+	message, err := c.lab.fakes().inbox.take(ctx, to, kind)
 	if err != nil {
 		c.lab.Fatal(err)
 	}

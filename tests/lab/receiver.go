@@ -162,12 +162,13 @@ func (l *Lab) EventsGivenUp(u *User) {
 // that have. An event that is sent again counts each time, under one ID.
 func (l *Lab) Events(point core.HookPoint, u *User, n int) []Event {
 	l.Helper()
+	l.fakes()
 	if !l.events {
 		l.Fatal("lab: a Bubble has no events: pass SendsEvents to it")
 	}
 	ctx, cancel := context.WithTimeout(l.Context(), l.eventLimit)
 	defer cancel()
-	events, err := l.outside.receiver.await(ctx, point, u.ID, n)
+	events, err := l.fakes().receiver.await(ctx, point, u.ID, n)
 	if err != nil {
 		l.Fatalf("%s: %v", u.Email, err)
 	}

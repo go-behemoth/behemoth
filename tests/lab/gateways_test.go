@@ -2,6 +2,7 @@ package lab_test
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/go-behemoth/behemoth/tests/lab"
@@ -49,8 +50,13 @@ func TestForgedAddress(t *testing.T) {
 func TestOriginBehindAGateway(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		u := l.SignUp()
-		l.Client().Header("Origin", "https://auth.lab.test").SignIn(u).MustBeDone()
-		for _, origin := range []string{"http://auth.lab.test", "https://evil.example", "https://auth.lab.test.evil.example", "null"} {
+		own := l.BaseURL()
+		l.Client().Header("Origin", own).SignIn(u).MustBeDone()
+		otherScheme := "http" + strings.TrimPrefix(own, "https")
+		if !strings.HasPrefix(own, "https") {
+			otherScheme = "https" + strings.TrimPrefix(own, "http")
+		}
+		for _, origin := range []string{otherScheme, "https://evil.example", own + ".evil.example", "null"} {
 			// A forwarded host or scheme must not make the origin a trusted one.
 			c := l.Client().Header("Origin", origin).Header("X-Forwarded-Host", "evil.example").Header("X-Forwarded-Proto", "http")
 			c.SignIn(u).MustBeRefused("untrusted_origin")

@@ -17,6 +17,7 @@ import (
 func TestFlows(t *testing.T) {
 	lab.Run(t, func(l *lab.Lab) {
 		l.Part("password", passwordFlows)
+		l.Part("password reset", passwordResetFlows)
 		l.Part("username", usernameFlows)
 		l.Part("magic link", magicLinkFlows)
 		l.Part("email verification", emailVerificationFlows)
@@ -40,7 +41,12 @@ func passwordFlows(l *lab.Lab) {
 	l.Client().SignInWith(u, lab.NewPassword()).MustBeRefused("invalid_credentials")
 	c.SignOut().MustBeDone()
 	c.Session().MustBeRefused("session_missing") // the answer removed the cookie
+	c.SignIn(u).MustBeDone()
+	c.MustBe(u)
+}
 
+func passwordResetFlows(l *lab.Lab) {
+	u := l.SignUp()
 	phone, laptop := l.Client(), l.Client()
 	phone.SignIn(u).MustBeDone()
 	laptop.SignIn(u).MustBeDone()
@@ -319,11 +325,6 @@ func deletionFlows(l *lab.Lab) {
 }
 
 func webhookFlows(l *lab.Lab) {
-	// The receiver of the callout decides who may sign up.
-	blocked := l.NewUser()
-	blocked.Email = blocked.Email[:10] + "@" + lab.BlockedDomain
-	l.Client().SignUp(blocked).MustBeRefused(lab.BlockedCode)
-
 	u := l.SignUp()
 	created := l.Event(hooks.HookUserCreated, u)
 	assert.Equal(l, u.Email, created.Data["user"].(map[string]any)["email"])
@@ -331,4 +332,9 @@ func webhookFlows(l *lab.Lab) {
 	l.Event(hooks.HookSignInFailed, u)
 	require.NoError(l, l.DeleteUser(u))
 	l.Event(hooks.HookUserDeleted, u)
+
+	// The receiver of the callout decides who may sign up.
+	blocked := l.NewUser()
+	blocked.Email = blocked.Email[:10] + "@" + lab.BlockedDomain
+	l.Client().SignUp(blocked).MustBeRefused(lab.BlockedCode)
 }

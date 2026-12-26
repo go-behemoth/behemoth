@@ -39,6 +39,9 @@ func Bubble(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	if len(chosen.combinations) == 0 {
 		t.Fatal("lab: no components were chosen: call lab.Main from TestMain")
 	}
+	if chosen.target != nil {
+		t.Skip("lab: not on a deployment (-target): this needs a fake clock")
+	}
 	inside := func(c *combination) { c.replicas, c.kv, c.in, c.gateway = 1, kvNone, inProcess, gatewayNone }
 	for _, components := range meeting(append(needs, inside), chosen.combinations) {
 		t.Run(components.name(), func(t *testing.T) {

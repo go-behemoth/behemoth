@@ -73,10 +73,10 @@ func TestArtifacts(t *testing.T) {
 func TestCommandOf(t *testing.T) {
 	c := chosen.combinations[0]
 	c.kv, c.replicas, c.in, c.gateway = kvRedis, 2, inContainer, "traefik"
-	command := commandOf("TestFlows/sql/sqlite,nethttp,redis,replicas=2,container", c, 7)
+	command := commandOf("TestFlows/sql/sqlite,nethttp,redis,replicas=2,container", nil, c, 7)
 	assert.Contains(t, command, " ./lab -run '^TestFlows$' -count 1 -artifacts -db "+c.database.Name+" ")
 	assert.Contains(t, command, " -kv redis -replicas 2 -in container -gateway traefik -seed 7")
 	assert.NotContains(t, command, "-secrets")
 	c.rotates, c.secrets = true, secretsFiles
-	assert.Contains(t, commandOf("TestMasterSecretRotation", c, 7), " -secrets files")
+	assert.Contains(t, commandOf("TestMasterSecretRotation", nil, c, 7), " -secrets files")
 }

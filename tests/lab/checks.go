@@ -39,10 +39,16 @@ func (l *Lab) checkSystem() {
 	}
 	l.record.mu.Unlock()
 
-	for _, refusal := range l.outside.refusals() {
-		l.Errorf("a service outside Behemoth refused a request: %s", refusal)
+	asked := l.living()
+	if l.target != nil {
+		asked = []*Replica{{name: "the deployment"}} // which chooses the replica itself
+	} else {
+		for _, refusal := range l.outside.refusals() {
+			l.Errorf("a service outside Behemoth refused a request: %s", refusal)
+		}
+		l.checkAddresses()
 	}
-	for _, replica := range l.living() {
+	for _, replica := range asked {
 		for token, s := range sessions {
 			l.checkSession(replica, token, s)
 		}
@@ -58,7 +64,6 @@ func (l *Lab) checkSystem() {
 	for _, user := range users {
 		l.checkUser(user)
 	}
-	l.checkAddresses()
 	if !l.events {
 		return
 	}

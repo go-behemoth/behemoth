@@ -1,8 +1,8 @@
 # Scenario tests
 
-This document proposes `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
+This document describes the design of `tests/lab`, a package for testing Behemoth as a running system. A scenario is a Go test that starts Behemoth with chosen components, sends it traffic, makes something fail, and checks what callers saw. The components are chosen when the test runs, so one scenario covers every database, router, gateway, and number of replicas.
 
-**Status:** in progress, as of 2026-12-25. Steps 1 to 6 are built. [Implementation steps](#implementation-steps) lists the rest. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
+**Status:** built, as of 2026-12-26. [Implementation steps](#implementation-steps) lists the steps and what they found. The results of experiments outside the repository are in [Cutting a reply](#cutting-a-reply), [Where a replica runs](#where-a-replica-runs), and [A fake clock](#a-fake-clock).
 
 The documents it builds on are:
 
@@ -82,7 +82,7 @@ Three rules keep a scenario independent of its components:
 
 ### Choose the components
 
-Flags of the test choose the components. `-target` comes with its step, and the others are built:
+Flags of the test choose the components:
 
 ```sh
 cd tests
@@ -356,7 +356,7 @@ Scripts and other tools fit some of the work better than the lab:
 
 Compose files or shell scripts in place of the lab were rejected. Each combination would need a file of its own, a fault at a chosen moment is hard to time from a script, and the invariants need the record of every answer.
 
-With `-target`, the lab starts nothing and sends a scenario to a deployment that runs already, such as the Compose example, the `kind` cluster, or a staging system. That also covers `behemothd` in its own image, which the lab's program does not. A scenario that needs a fault, the second listener, or the fake mail receiver is skipped with the reason. What can run are the flows that send no message, such as sign-up and sign-in, the load, and the invariants that need HTTP only.
+With `-target`, the lab starts nothing and sends a scenario to a deployment that runs already, such as the Compose example, the `kind` cluster, or a staging system. That also covers `behemothd` in its own image, which the lab's program does not. A scenario that needs a fault, the second listener, or the fake mail receiver is skipped with the reason. What can run are the flows that send no message, such as sign-up and sign-in, the load, and the invariants that need HTTP only. The deployment has to trust the lab's address as a proxy. Without that, its rate limits count all clients as one.
 
 `-target` creates users and load. It refuses to run without `-target-is-a-test-system`, because nothing tells the lab a staging system from production.
 
@@ -496,7 +496,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 8a | Killing, freezing, and restarting replicas. Scenarios 19 to 21. | Done |
 | 8b | The fake secret manager, rotations, and files that change. Scenarios 17 and 18. | Done |
 | 8c | Migrations that are killed or run twice at once. Scenarios 22 and 23. | Done |
-| 9 | `-target`, run in CI against the `kind` example. | Not started |
+| 9 | `-target`, run in CI against the `kind` example. | Done |
 
 - Step 1 changes tests only, and the store contract is its check.
 - Step 2 runs every plugin on the 12 combinations that `tests/plugins` leaves out. On 2026-12-24, scenario 1 passed on all 13 without Redis (81 seconds) and with it (86 seconds), on the oldest supported releases. It found no bug. The webhooks plugin was added to the lab later that day. On SQLite, 13 of 20 runs then failed with "database is locked", which is M12. The lab now opens SQLite with `_txlock=immediate`, as `docs/api/username.md` asks, and scenario 1 passes on all 13 again.
@@ -518,6 +518,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - It also reproduced M54: on MySQL, the migration after a killed one fails, in the first migration and in an update. On the other three databases, migrations were killed before every third statement (every tenth on SQLite), and the next one always began where the first had. The replicas of the older release worked after each kill, on MySQL too.
 - Eight bugs were put into Behemoth to check scenarios 22 and 23, and six made a scenario fail. The other two removed the migration lock of PostgreSQL and of SQL Server. There, the changes of one migration already make another wait, which then plans again. `tests/storage/migrations` checks the lock itself.
 - Scenario 23 is two tests: three migrations that start together, and one that starts while another is halfway. Only the second one notices a run that refuses a half-migrated database without waiting, and only on MySQL.
+- Step 9 found no bug in Behemoth (2026-12-26). Every scenario ran against the Compose example, and passed or was skipped with a reason. CI runs four of them against the `kind` example: `TestFlows`, `TestForgedAddress`, `TestOriginBehindAGateway`, and `TestVisitors`.
 
 ## Related entries
 

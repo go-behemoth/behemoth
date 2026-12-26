@@ -289,8 +289,9 @@ jobs:
       run: docker compose config -q
 
     # The steps of the README of examples/service, in a kind cluster with
-    # PostgreSQL: the review Job, the migration Job, the rollout, requests, and
-    # a pod that stops. kind and kubectl come with GitHub's Ubuntu images.
+    # PostgreSQL: the review Job, the migration Job, the rollout, requests,
+    # scenarios of tests/lab, and a pod that stops. kind and kubectl come with
+    # GitHub's Ubuntu images.
     - name: Run the Kubernetes example in kind
       run: scripts/kubernetes_example.sh behemothd:test
 

@@ -6,6 +6,8 @@ package lab
 // operate runs an operation on the replica whose turn it is, or on the one that
 // On chose.
 func (l *Lab) operate(path string, in controlRequest) (controlAnswer, error) {
+	l.Helper()
+	l.needsOwn("an operation that has no route")
 	replica := l.next(l.only)
 	out, err := replica.call(l.Context(), path, in)
 	l.timeline.note("the application asked %s: %s %s, error: %v", replica.name, path, in.UserID, err)
@@ -65,7 +67,7 @@ func (l *Lab) AccessToken(u *User, provider string, who Identity) (string, error
 	out, err := l.operate(controlAccessToken, controlRequest{UserID: u.ID, Provider: provider})
 	if err == nil {
 		l.record.secret(out.AccessToken, "an access token of "+provider)
-		if !l.outside.provider(provider).knows(out.AccessToken, who) {
+		if !l.fakes().provider(provider).knows(out.AccessToken, who) {
 			l.Errorf("%s does not know the access token that Behemoth returned for %s", provider, u.Email)
 		}
 	}
@@ -73,4 +75,4 @@ func (l *Lab) AccessToken(u *User, provider string, who Identity) (string, error
 }
 
 // Revocations returns how many tokens Behemoth has revoked at a provider.
-func (l *Lab) Revocations(provider string) int { return l.outside.provider(provider).revocations() }
+func (l *Lab) Revocations(provider string) int { return l.fakes().provider(provider).revocations() }

@@ -435,7 +435,7 @@ A load test measures what one process can't show: network round trips, connectio
 
 ### The target
 
-The load target is the replica program of the lab, which [`scenario_tests.md`](scenario_tests.md) proposes, in the `tests` module. The lab starts it with every plugin, the chosen database, and Redis from containers, and leaves it running with `-keep`. A load test needs these parts too:
+The load target is the replica program of the lab, which [`scenario_tests.md`](scenario_tests.md) describes, in the `tests` module. The lab starts it with every plugin, the chosen database, and Redis from containers, and leaves it running with `-keep`. A load test needs these parts too:
 
 - `net/http/pprof` on a port of its own, which the load generator doesn't reach
 - the OpenTelemetry adapter (`telemetry/adapters/otel`), exporting to a collector

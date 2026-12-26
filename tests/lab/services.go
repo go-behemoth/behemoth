@@ -70,9 +70,9 @@ func (s Service) Delay(d time.Duration) {
 func (s Service) Slow(d time.Duration) {
 	s.l.Helper()
 	s.l.timeline.note("%s takes %s for each request", s.name, d)
-	s.l.outside.mu.Lock()
-	defer s.l.outside.mu.Unlock()
-	s.l.outside.slow[s.at] = d
+	s.l.fakes().mu.Lock()
+	defer s.l.fakes().mu.Unlock()
+	s.l.fakes().slow[s.at] = d
 }
 
 // Hang stops the service from answering until Restore. It then goes on with the
@@ -108,7 +108,7 @@ func (s Service) Await(n int) {
 	s.l.Helper()
 	ctx, cancel := context.WithTimeout(s.l.Context(), answerLimit)
 	defer cancel()
-	if err := s.l.outside.awaitMeeting(ctx, s.at, n); err != nil {
+	if err := s.l.fakes().awaitMeeting(ctx, s.at, n); err != nil {
 		s.l.Fatalf("%s: %v", s.name, err)
 	}
 }
@@ -117,7 +117,7 @@ func (s Service) fail(what string, o *outage) {
 	s.l.Helper()
 	o.what, o.over, o.meeting = s.name+" "+what, make(chan struct{}), make(chan struct{})
 	s.l.breaks(o.what)
-	s.l.outside.fail(s.at, o)
+	s.l.fakes().fail(s.at, o)
 }
 
 // outage is what a service does with each request while it fails.
