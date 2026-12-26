@@ -48,7 +48,8 @@ func (l *Lab) EventReceiver() Service {
 // Provider returns an OAuth provider: Acme or Globex.
 func (l *Lab) Provider(id string) Service { return Service{l, id, placeOf(issuerOf(id))} }
 
-// At returns only a path of a provider, such as "/token" or "/jwks".
+// At returns only a path of a service, such as "/token" of a provider, or "/2" of
+// the secret manager.
 func (s Service) At(path string) Service {
 	return Service{s.l, s.name + path, s.at + path}
 }

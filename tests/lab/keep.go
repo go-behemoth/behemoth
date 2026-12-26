@@ -37,7 +37,9 @@ func Keep(t *testing.T) {
 	interrupted, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	l := &Lab{TB: t, t: t, running: newRunning()}
-	l.start(chosen.combinations[0])
+	components := chosen.combinations[0]
+	RotatesSecrets(&components)
+	l.start(components)
 	desk := httptest.NewServer(l.desk())
 	defer desk.Close()
 	l.Log(l.instructions(desk.URL))
@@ -111,6 +113,10 @@ func faultsByHand() []byHand {
 		{"/replica/kill?n=1", func(l *Lab, s url.Values) error { return number(s, "n", l.Kill) }},
 		{"/replica/freeze?n=1", func(l *Lab, s url.Values) error { return number(s, "n", l.Freeze) }},
 		{"/replica/restart?n=1", func(l *Lab, s url.Values) error { return number(s, "n", l.Restart) }},
+		{"/secrets/add", func(l *Lab, _ url.Values) error { l.Secrets().Add(); l.Secrets().Await(); return nil }},
+		{"/secrets/use?version=2", func(l *Lab, s url.Values) error {
+			return number(s, "version", func(n int) { l.Secrets().Use(n); l.Secrets().Await() })
+		}},
 		{"/restore", func(l *Lab, _ url.Values) error { l.Restore(); return nil }},
 	}
 }
@@ -125,12 +131,14 @@ func (l *Lab) serviceNamed(name string) (Service, error) {
 		return l.SMSReceiver(), nil
 	case "callouts":
 		return l.CalloutReceiver(), nil
+	case "secrets":
+		return l.SecretManager(), nil
 	case "events":
 		return l.EventReceiver(), nil
 	}
 	switch id, path, one := strings.Cut(name, "/"); {
 	case id != Acme && id != Globex:
-		return Service{}, fmt.Errorf("name: %q is not mail, sms, callouts, events, %s, %s, or a path of a provider such as %s/token", name, Acme, Globex, Acme)
+		return Service{}, fmt.Errorf("name: %q is not mail, sms, callouts, events, secrets, %s, %s, or a path of a provider such as %s/token", name, Acme, Globex, Acme)
 	case one:
 		return l.Provider(id).At("/" + path), nil
 	default:

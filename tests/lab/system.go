@@ -30,6 +30,7 @@ import (
 	"github.com/go-behemoth/behemoth/plugins/webhooks"
 	"github.com/go-behemoth/behemoth/schema"
 	redisadapter "github.com/go-behemoth/behemoth/storage/adapters/redis"
+	"github.com/go-behemoth/behemoth/store"
 	"github.com/go-behemoth/behemoth/telemetry"
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
@@ -138,6 +139,7 @@ type systemConfig struct {
 	Redis    string         // the URL of a Redis, or empty for none
 	Secrets  map[int]string // the master secrets, by version
 	Current  int            // the version in use
+	Source   string         // where the replica reads the master secrets instead, or empty; see secretSource
 	Outside  string         // the address of the fake outside services
 	Proxies  string         // the addresses whose X-Forwarded-For Behemoth believes, in CIDR form: the gateway's, or the lab's
 	NoEvents bool           // whether the webhooks plugin sends no events
@@ -225,11 +227,12 @@ func newSystem(ctx context.Context, cfg systemConfig, outside http.RoundTripper,
 	if cfg.HashCost {
 		password = nil
 	}
+	var secrets crypto.SecretSource = crypto.StaticSecretSource{Secrets: cfg.Secrets, Current: cfg.Current}
+	if cfg.Source != "" {
+		secrets = secretSource(cfg.Source, outside)
+	}
 	boot := engine.BootConfig{
-		Crypto: crypto.Config{
-			Secrets:  crypto.StaticSecretSource{Secrets: cfg.Secrets, Current: cfg.Current},
-			Password: password,
-		},
+		Crypto:    crypto.Config{Secrets: secrets, Password: password},
 		Session:   session,
 		Purge:     engine.PurgeConfig{Interval: time.Hour},
 		Telemetry: tel,
@@ -277,17 +280,19 @@ func (s *system) closeStorages() error {
 }
 
 // The operations of the control listener. They have no route in Behemoth,
-// because an application calls them from its own code. The first three belong to
+// because an application calls them from its own code. The first four belong to
 // the lab, and an application has nothing like them.
 const (
 	controlFault          = "/fault"            // sets a fault in the database's driver
 	controlWithhold       = "/withhold"         // keeps the answers to clients from now on, and counts them
 	controlLeave          = "/leave"            // fails the health checks of a gateway from now on
+	controlSecrets        = "/secrets"          // the versions of the master secret that the replica holds
 	controlReady          = "/ready"            // Instance.Ready
 	controlDeleteUser     = "/delete-user"      // Store.DeleteUser
 	controlAccessToken    = "/access-token"     // oauth.Plugin.AccessToken
 	controlResetTwoFactor = "/reset-two-factor" // twofactor.Plugin.Reset
 	controlRevokeSessions = "/revoke-sessions"  // SessionManager.RevokeAllForUser
+	controlRetireVersion  = "/retire-version"   // Instance.Reseal and Instance.RetireVersion
 )
 
 // controlRequest is the body of a request to the control listener.
@@ -295,6 +300,7 @@ type controlRequest struct {
 	UserID   string `json:"user_id,omitempty"`
 	Provider string `json:"provider,omitempty"`
 	Fault    *fault `json:"fault,omitempty"`
+	Version  int    `json:"version,omitempty"`
 }
 
 // controlAnswer is the body of its answer. Error is empty when the operation
@@ -303,6 +309,8 @@ type controlAnswer struct {
 	Error       string `json:"error,omitempty"`
 	Withheld    int    `json:"withheld,omitempty"`
 	AccessToken string `json:"access_token,omitempty"`
+	Versions    []int  `json:"versions,omitempty"`
+	Current     int    `json:"current,omitempty"`
 }
 
 // control returns the handler of the listener that only the lab's program
@@ -349,6 +357,10 @@ func (s *system) control(public *withholding) http.Handler {
 		public.leaving.Store(true)
 		return controlAnswer{}, nil
 	})
+	handle(controlSecrets, func(context.Context, controlRequest) (controlAnswer, error) {
+		keys := s.instance.Auth.Crypto.Keys
+		return controlAnswer{Versions: keys.Versions(), Current: keys.CurrentVersion()}, nil
+	})
 	handle(controlReady, func(ctx context.Context, _ controlRequest) (controlAnswer, error) {
 		return controlAnswer{}, s.instance.Ready(ctx)
 	})
@@ -368,6 +380,14 @@ func (s *system) control(public *withholding) http.Handler {
 	})
 	handle(controlRevokeSessions, func(ctx context.Context, in controlRequest) (controlAnswer, error) {
 		return controlAnswer{}, s.instance.Auth.SessionManager.RevokeAllForUser(identity.WithCaller(ctx, system), in.UserID, "signed out by an admin", "")
+	})
+	handle(controlRetireVersion, func(ctx context.Context, in controlRequest) (controlAnswer, error) {
+		ctx = identity.WithCaller(ctx, system)
+		if _, err := s.instance.Reseal(ctx, in.Version, store.ResealOptions{}); err != nil {
+			return controlAnswer{}, err
+		}
+		_, err := s.instance.RetireVersion(ctx, in.Version, engine.RetireOptions{})
+		return controlAnswer{}, err
 	})
 	return mux
 }

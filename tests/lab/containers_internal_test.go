@@ -76,4 +76,7 @@ func TestCommandOf(t *testing.T) {
 	command := commandOf("TestFlows/sql/sqlite,nethttp,redis,replicas=2,container", c, 7)
 	assert.Contains(t, command, " ./lab -run '^TestFlows$' -count 1 -artifacts -db "+c.database.Name+" ")
 	assert.Contains(t, command, " -kv redis -replicas 2 -in container -gateway traefik -seed 7")
+	assert.NotContains(t, command, "-secrets")
+	c.rotates, c.secrets = true, secretsFiles
+	assert.Contains(t, commandOf("TestMasterSecretRotation", c, 7), " -secrets files")
 }

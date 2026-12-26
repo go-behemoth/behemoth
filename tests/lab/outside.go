@@ -31,8 +31,8 @@ const (
 )
 
 // outsideServices are the services around Behemoth: the receiver of its mail
-// and text messages, the receiver of the webhooks plugin, and the OAuth
-// providers. They run in the test's process, as one handler that tells them
+// and text messages, the receiver of the webhooks plugin, the OAuth providers, and
+// a secret manager. They run in the test's process, as one handler that tells them
 // apart by the host that a request names.
 //
 // They check what a real service would check, such as the signature of a
@@ -42,6 +42,7 @@ type outsideServices struct {
 	inbox     *inbox
 	receiver  *receiver
 	providers map[string]*provider // by the host of their issuer
+	secrets   *secretKeeper        // behind the secret manager, or nil without one
 
 	mu      sync.Mutex
 	refused []string
@@ -89,6 +90,10 @@ func (o *outsideServices) serve(w http.ResponseWriter, r *http.Request) {
 		err = o.inbox.receive(r)
 	case hooksURL:
 		err = o.receiver.serve(w, r)
+	case secretsURL:
+		if o.secrets != nil {
+			err = o.secrets.serve(w, r)
+		}
 	default:
 		if provider := o.providers[r.Host]; provider != nil {
 			err = provider.serve(w, r)

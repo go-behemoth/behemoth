@@ -311,6 +311,9 @@ func (l *Lab) Restore() {
 		l.setDriverFault(fault{})
 	}
 	unmet := l.outside.restore()
+	if l.secrets != nil {
+		l.Secrets().CatchUp()
+	}
 	if _, byHand := l.TB.(attempt); !byHand && !l.Failed() {
 		for _, what := range unmet {
 			l.Errorf("%s, and no request met this fault", what)
@@ -323,6 +326,9 @@ func (l *Lab) Restore() {
 		if err != nil {
 			l.Fatalf("%s does not work %s after the last fault: %v", replica.name, l.recoveryLimit, err)
 		}
+	}
+	if l.secrets != nil {
+		l.Secrets().Await()
 	}
 	if l.gateway != nil && len(l.living()) < len(l.replicas) {
 		if err := succeeds(start, l.recoveryLimit, func() error { return l.gatewayWorks() }); err != nil {
