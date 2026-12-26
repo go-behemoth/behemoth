@@ -17,12 +17,12 @@ func TestContainer(t *testing.T) {
 	l.start(meeting([]Need{NeedsMemoryLimit(200)}, chosen.combinations[:1])[0])
 	l.Client().SignUp(l.NewUser()).MustBeDone()
 	replica := l.replicas[0]
-	settings, err := docker("inspect", "--format", "{{.HostConfig.Memory}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PortBindings}}", replica.container)
+	settings, err := docker("inspect", "--format", "{{.HostConfig.Memory}} {{.HostConfig.ReadonlyRootfs}} {{.HostConfig.CapDrop}} {{.HostConfig.SecurityOpt}} {{.HostConfig.PortBindings}}", replica.now.Load().container)
 	require.NoError(t, err)
 	assert.Equal(t, "209715200 true [ALL] [no-new-privileges] map[]", settings)
 	replica.kill()
 	assert.Equal(t, "was killed by the lab", replica.exited())
-	_, err = docker("inspect", replica.container)
+	_, err = docker("inspect", replica.now.Load().container)
 	assert.Error(t, err, "the container is removed")
 }
 

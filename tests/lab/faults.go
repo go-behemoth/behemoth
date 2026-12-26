@@ -7,6 +7,8 @@ import (
 	"strings"
 	"time"
 
+	goredis "github.com/redis/go-redis/v9"
+
 	"github.com/go-behemoth/behemoth/engine"
 	"github.com/go-behemoth/behemoth/tests/testutils"
 )
@@ -19,6 +21,12 @@ const claimLimit = 70 * time.Second
 // window is a time in which something was broken. Requests and log lines from
 // that time may report a failure.
 type window struct{ from, to time.Time }
+
+// overlaps reports whether w has a time between from and to. A window without an
+// end lasts until now.
+func (w window) overlaps(from, to time.Time) bool {
+	return !to.Before(w.from) && (w.to.IsZero() || !from.After(w.to))
+}
 
 // fault is a fault for the database driver inside a replica. The lab sends it to
 // the replica as JSON, and it replaces the one before it.
@@ -171,7 +179,11 @@ func (d Database) driver(what string, f fault) {
 
 func (l *Lab) setDriverFault(f fault) {
 	l.Helper()
+	l.driverFault = f
 	for _, replica := range l.living() {
+		if replica.frozen.Load() {
+			l.Fatalf("lab: %s is frozen: cause a fault of the database before Freeze", replica.name)
+		}
 		if _, err := replica.call(l.Context(), controlFault, controlRequest{Fault: &f}); err != nil {
 			l.Fatalf("set a fault in %s: %v", replica.name, err)
 		}
@@ -201,6 +213,21 @@ func (r Redis) Hang() {
 func (r Redis) Refuse() {
 	r.l.Helper()
 	r.proxy("is unreachable").Refuse()
+}
+
+// Flush removes everything that Redis holds, as a restart does when Redis keeps no
+// copy on disk. No request fails because of it, so nothing has to be restored.
+func (r Redis) Flush() {
+	r.l.Helper()
+	if r.l.redis == nil {
+		r.l.Fatal("lab: there is no Redis: pass NeedsRedis to Run, or run with -kv redis")
+	}
+	client := goredis.NewClient(&goredis.Options{Addr: r.l.redisServer})
+	defer client.Close()
+	r.l.timeline.note("Redis loses everything it holds")
+	if err := client.FlushAll(r.l.Context()).Err(); err != nil {
+		r.l.Fatal(err)
+	}
 }
 
 // proxy returns the proxy, for a method that causes a fault with it. what
@@ -255,7 +282,7 @@ func (l *Lab) excused(from, to time.Time) bool {
 	l.faultMu.Lock()
 	defer l.faultMu.Unlock()
 	for _, w := range l.windows {
-		if !to.Before(w.from) && (w.to.IsZero() || !from.After(w.to)) {
+		if w.overlaps(from, to) {
 			return true
 		}
 	}
@@ -263,11 +290,17 @@ func (l *Lab) excused(from, to time.Time) bool {
 }
 
 // Restore ends every fault, and waits until each replica is ready and signs a
-// user up. The test fails when that takes longer than 10 seconds.
+// user up. The test fails when that takes longer than 10 seconds. A replica that
+// was killed stays away until Restart.
 func (l *Lab) Restore() {
 	l.Helper()
 	if !l.broken() {
 		return
+	}
+	for _, replica := range l.replicas {
+		if err := replica.thaw(); err != nil {
+			l.Fatal(err)
+		}
 	}
 	for _, proxy := range []*testutils.Proxy{l.database, l.redis} {
 		if proxy != nil {

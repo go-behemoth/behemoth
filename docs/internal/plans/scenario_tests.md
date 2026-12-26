@@ -313,6 +313,8 @@ In scenario 16, the replica withholds its answers, and the lab kills it once it 
 
 A connection to the address of a container that was killed gets no answer. By default, Traefik waits 30 seconds for one and nginx waits 60, so the lab gives all three gateways one second.
 
+Before the lab restarts a replica, it makes the replica fail the gateway's health checks, and the replica goes on answering requests for 1.5 seconds. The gateway stops using it in that time, as Kubernetes does with a pod whose readiness probe fails. The replica then starts again at the address that the gateway knows. No request failed this way behind any of the three (2026-12-26).
+
 ## Secrets and key management
 
 Behemoth ships no client of a secret manager or a key management service (KMS).
@@ -397,7 +399,7 @@ The timeline also has every request with its answer. A check at the end can fail
 | 16 | A replica dies behind a gateway | requests sent twice | | 7 |
 | 17 | The master secret is rotated under load, and one replica learns of it late | key versions, sealed values | | 8 |
 | 18 | The secret manager is slow or gone | startup, rotation | | 8 |
-| 19 | A replica is killed under load | done changes are kept | | 8 |
+| 19 | A replica is killed under load | done changes are kept, claims of the outbox | | 8 |
 | 20 | A replica is frozen while a session is revoked, then goes on | the session cache | | 8 |
 | 21 | Replicas restart one by one under load | shutdown, startup | | 8 |
 | 22 | A migration is killed partway, then runs again | the migration drivers | M54 | 8 |
@@ -488,7 +490,9 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 7a | The faults of the fake services. Scenarios 13, 14, and 24. | Done |
 | 7b | `-gateway`, with nginx, Traefik, and HAProxy. Scenario 15. | Done |
 | 7c | Scenario 16, and a nightly job for each gateway on PostgreSQL. | Done |
-| 8 | The fake secret manager. Killing, freezing, and restarting replicas, and migrations. Scenarios 17 to 23. | Not started |
+| 8a | Killing, freezing, and restarting replicas. Scenarios 19 to 21. | Done |
+| 8b | The fake secret manager. Scenarios 17 and 18. | Not started |
+| 8c | Migrations that are killed or run twice at once. Scenarios 22 and 23. | Not started |
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
 
 - Step 1 changes tests only, and the store contract is its check.
@@ -502,6 +506,9 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - Step 7b found no bug (2026-12-26). To check the scenarios themselves, four things in Behemoth were broken one at a time, and each one made a scenario fail. With one of them, Behemoth read only the first line of `X-Forwarded-For`. Scenario 15 then fails behind HAProxy and without a gateway, and passes behind the other two.
 - Step 7c found no bug in Behemoth (2026-12-26). Scenario 16 is two tests: a replica that dies before it answers, and a request that reaches two replicas at the same time. To check them, seven things that make a link, a code, or an email address unique were broken one at a time. Six made a test fail, some of them only on PostgreSQL, because SQLite runs one transaction after the other. The seventh was the refusal of a mailed code that another request has just used. Each attempt first updates the code's count of attempts, which keeps two requests apart, so the lab doesn't catch it. `TestCodeUsedDuringAConsumeIsRefused` in `tests/store` does.
 - Step 7c first had two mistakes in the lab, which showed only with replicas in containers behind Traefik. The recovery check asked the replica that was gone, and Traefik waited 30 seconds for its address. The port of a process that was killed refuses a connection at once, and that hid both. Run a scenario that kills a replica with `-in container` too.
+- Step 8a found no bug in Behemoth (2026-12-26). To check the scenarios, six things in Behemoth were broken one at a time, and each one made a scenario fail in every run. In scenario 19, a sign-out was answered before it was stored, and an event was removed before it was sent. In scenario 21, a stop dropped the queued mail, didn't wait for the mail being sent, or kept its claims on events. In scenario 20, the session cache took an older copy of a session. That one shows only on a database server, because SQLite's delay comes before a read.
+- Four of the six went unnoticed at first, or in most runs. The lab's receivers answer within 2 ms, so a replica that stopped or died had no mail and no event in progress. The receivers in scenarios 19 and 21 are slow for that reason.
+- Scenario 19 is two tests. The one with events takes more than a minute, because a claim on an event lasts that long. It is skipped with the default flags.
 
 ## Related entries
 

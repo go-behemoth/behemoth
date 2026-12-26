@@ -99,12 +99,12 @@ func (t toReplica) RoundTrip(req *http.Request) (*http.Response, error) {
 	}
 	replica := t.lab.next(t.only)
 	if t.failover {
-		replica = t.lab.living()[0]
+		replica = t.lab.first()
 	}
 	*asked = replica.name
 	res, err := t.toOne(req, replica)
-	if err != nil && t.failover && replica.killed.Load() {
-		replica = t.lab.living()[0]
+	if err != nil && t.failover && replica.away.Load() {
+		replica = t.lab.first()
 		*asked += " and then " + replica.name
 		return t.toOne(req, replica)
 	}
@@ -122,7 +122,7 @@ func (t toReplica) toOne(req *http.Request, replica *Replica) (*http.Response, e
 		out.Body = body
 	}
 	out.Header.Add("X-Forwarded-For", t.address) // after a line that the client wrote
-	return replica.send(replica.public, out)
+	return replica.ask(out)
 }
 
 // On makes replica n take the client's requests from now on, and returns the

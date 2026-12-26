@@ -204,6 +204,7 @@ func TestPasswordReset(t *testing.T) {
 - `l.Part` runs a part of a scenario as a subtest on the same system. The other parts go on when one fails.
 - An operation without a route, such as the deletion of a user, is a method of the lab in `operations.go`.
 - A test that spends seconds waiting calls `lab.MostlyWaits(t)` first. On SQLite, it then runs next to the others that do.
+- A test that takes a minute or more calls `lab.TakesMinutes(t)` first. It is skipped unless the flags name a database with a server, or replicas in containers.
 
 The rate limits have their defaults, so a scenario that repeats one action for one user can run into them.
 
@@ -232,6 +233,7 @@ func TestSignOutDuringAnOutage(t *testing.T) {
 | `FailCommit(after)` | as `LoseCommit`, but the database rolls back | every SQL database |
 
 - `l.Redis()` has `Delay`, `Hang`, and `Refuse`. A scenario that uses it passes `lab.NeedsRedis` as the last argument of `lab.Run`, and then runs with Redis whatever `-kv` says.
+- `l.Redis().Flush()` removes everything that Redis holds, as a restart without a copy on disk does. It is no fault, so every request still has to work.
 - A method replaces the fault that the same storage had before. `l.Restore` ends all of them, and waits until each replica is ready and signs a user up. The test fails when that takes more than 10 seconds.
 - A scenario is skipped on a database that doesn't support the fault it asks for.
 - `MustFail` expects a `500` or a `503`. During an outage, a `4xx` would tell users that they made a mistake.
@@ -269,6 +271,7 @@ The services are `l.MailReceiver()`, `l.SMSReceiver()`, `l.CalloutReceiver()`, `
 - A method replaces the fault that the same service had before, and `l.Restore` ends all of them.
 - `Await(n)` waits until n requests have met the fault. Call it before `Restore` when Behemoth sends in the background, as it does with most messages and with events. Otherwise the message may arrive after the fault.
 - `Restore` fails the test when no request met a fault.
+- `Slow(d)` makes a service answer `d` later for the rest of the run, and is no fault. Use it when a scenario needs mail or events in progress at a certain moment.
 - `l.Events(point, u, n)` waits until n events about a user have arrived. An event that was sent twice counts twice, and both have the same `ID`.
 - `undisturbed` in `services_test.go` runs a request of each kind, and expects each to be done within 3 seconds. Use it to show that nothing waits for the service that fails.
 
@@ -300,6 +303,7 @@ The last arguments of `lab.Run` are what the scenario needs. They win over the f
 - `lab.MaxConnections(n)`: at most n connections from each replica to a SQL database, where the default is 20.
 - `lab.CallsLast(d)`: a call to an OAuth provider ends after `d`, where the default is 10 seconds.
 - `lab.NeedsMemoryLimit(n)`: replicas in containers with n MiB of memory each, and every processor of the machine.
+- `lab.WithoutEvents`: the webhooks plugin sends no events, and the checks at the end expect none.
 - `lab.DefaultHashCost`: password hashing at its default cost, where the lab otherwise uses the lowest. The lab then accepts `503` with `server_busy`, which Behemoth answers when too many hashes wait.
 
 `replicas_test.go` has the scenarios of this kind. To make two requests meet, start them at the same time and slow the database down with `l.Database().Delay`.
@@ -319,6 +323,7 @@ load.Wait()
 - `l.Load` starts the function 50 times a second for 6 seconds, each time with a new client. It returns at once, so the scenario can break something meanwhile.
 - A visit starts on time whether or not the earlier ones have ended.
 - `load.Wait` waits for the last visit. It logs how many answers of each kind arrived, and the slowest ones. A slow answer doesn't fail the test.
+- `load.End` starts no more visits, and then does what `Wait` does. Use it when the load has to last as long as the rest of the scenario, with a minute as the limit of `l.Load`.
 - `load.Answers(200)` returns how many answers had a status.
 
 ### Run replicas in containers
@@ -353,7 +358,36 @@ go test ./lab -run ForgedAddress -gateway all
 
 `gateways_test.go` has the scenarios of this kind. `TestGatewaysPassTheClientOn` checks how each gateway writes the header and what it does when a replica dies, so that a new release that changes this is noticed.
 
-### Kill a replica, or send a request twice
+### Kill, freeze, or restart a replica
+
+```go
+func TestSignInsWhileAReplicaIsGone(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		users := l.SignUpMany(20)
+		load := l.Load(20, time.Minute, func(c *lab.Client) { c.SignIn(users.Any()) })
+		l.Kill(1)
+		time.Sleep(time.Second)
+		l.Restart(1)
+		l.Restore()
+		load.End()
+	}, lab.NeedsReplicas(2), lab.WithoutEvents)
+}
+```
+
+| Method | What happens to replica n |
+| --- | --- |
+| `l.Kill(n)` | it ends at once, with the requests it has, and stays away until `Restart` |
+| `l.Freeze(n)` | it stops where it is, and goes on after `Restore` |
+| `l.Restart(n)` | it gets no new requests, finishes the ones it has, stops, and starts again. After `Kill`, it starts again |
+
+- `Kill` and `Freeze` are faults, so requests may fail until `Restore`. `Restart` isn't one: a request that fails during it fails the test, also behind a gateway.
+- While a replica is away, the others take the requests.
+- The webhooks plugin claims an event for a minute before it sends it. When a replica dies with a claim, another one sends the event after that minute. A scenario that doesn't test this passes `lab.WithoutEvents`, and one that does calls `lab.TakesMinutes`.
+- Cause a fault of the database before `Freeze`, because a frozen replica can't be told about it.
+
+`restarts_test.go` has the scenarios of this kind. Run one with `-in container` too. The address of a killed container gives no answer, so a gateway waits for its connection limit. The port of a killed process refuses a connection at once.
+
+### Send a request twice
 
 ```go
 func TestSignUpAtADyingReplica(t *testing.T) {
@@ -376,12 +410,10 @@ func TestSignUpAtADyingReplica(t *testing.T) {
 - `l.KillUnanswered` runs its functions at the same time, and each one sends a request. Replica 1 handles all of them, and is killed before it answers any.
 - nginx, HAProxy, and the lab without a gateway then send the request to the other replica. Traefik answers `502`, which is an unknown answer.
 - A refusal of a request that may have reached two replicas doesn't say that nothing changed. The checks at the end accept both results, so the scenario itself checks that the change is there.
-- The replica stays away for the rest of the run. The lab can't start one again yet.
+- The replica stays away until `l.Restart(1)`.
 - `c.Twin()` returns a client that sends what `c` would. With `On`, two replicas get one request at the same time.
 
 `twice_test.go` has the scenarios of this kind. When you add something that works once, add a request for it to `repeats` there. Run it on a database server, because SQLite runs one transaction after the other and shows no race.
-
-Run a scenario that kills a replica with `-in container` too. The address of a killed container gives no answer, so a gateway waits for its connection limit. The port of a killed process refuses a connection at once.
 
 ### Let days pass
 
@@ -488,6 +520,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: key management, replicas that are killed under load, frozen, or restarted, and a deployment that runs already.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: key management, migrations that are killed or run twice at once, and a deployment that runs already.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

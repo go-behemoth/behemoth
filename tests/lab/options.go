@@ -32,6 +32,7 @@ type combination struct {
 	hashCost    bool          // whether password hashing has its default cost
 	calls       time.Duration // the limit of a call to another service, or 0 for Behemoth's default
 	events      bool          // whether a Bubble sends events
+	noEvents    bool          // whether Run sends no events
 }
 
 // name is the name of the subtest that runs on c.

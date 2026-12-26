@@ -278,12 +278,9 @@ func (l *Lab) checkLogs() {
 		secrets[value] = what
 	}
 	for _, replica := range l.replicas {
-		lines := replica.log()
-		for n, line := range lines {
+		for n, line := range replica.log() {
 			var entry map[string]any
-			// A replica may have been killed while it wrote its last line.
-			cut := replica.killed.Load() && n == len(lines)-1
-			if err := json.Unmarshal([]byte(line), &entry); err != nil && !cut {
+			if err := json.Unmarshal([]byte(line), &entry); err != nil && !replica.lines.isCut(n) {
 				l.Errorf("%s logged a line that is no JSON: %.300s", replica.name, line)
 				continue
 			}

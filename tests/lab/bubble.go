@@ -89,22 +89,22 @@ func (l *Lab) startInside(components combination, dsn string) {
 	if err != nil {
 		l.Fatal(err)
 	}
-	replica := &Replica{name: "replica 1", public: inMemory{s.server}, control: inMemory{s.control(nil)}, lines: lines}
+	inside := &program{public: inMemory{s.server}, control: inMemory{s.control(nil)}}
 	var stopped atomic.Bool
-	replica.stop = sync.OnceValue(func() error {
+	inside.stop = sync.OnceValue(func() error {
 		stopped.Store(true)
 		ctx, cancel := context.WithTimeout(ctx, stopLimit)
 		defer cancel()
 		return s.close(ctx)
 	})
-	replica.kill = func() { _ = replica.stop() }
-	replica.exited = func() string {
+	inside.kill = func() { _ = inside.stop() }
+	inside.exited = func() string {
 		if stopped.Load() {
 			return "was stopped"
 		}
 		return ""
 	}
-	l.add(replica)
+	l.add(newReplica("replica 1", lines, inside))
 }
 
 // SendsEvents makes the webhooks plugin send events in a Bubble, as it does in

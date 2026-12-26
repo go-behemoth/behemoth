@@ -45,11 +45,12 @@ type outsideServices struct {
 
 	mu      sync.Mutex
 	refused []string
-	outages map[string]*outage // by the host that fails, or the host and the path
+	outages map[string]*outage       // by the host that fails, or the host and the path
+	slow    map[string]time.Duration // how long a service takes, by the same
 }
 
 func newOutside() (*outsideServices, error) {
-	o := &outsideServices{inbox: newInbox(), receiver: newReceiver(), providers: map[string]*provider{}, outages: map[string]*outage{}}
+	o := &outsideServices{inbox: newInbox(), receiver: newReceiver(), providers: map[string]*provider{}, outages: map[string]*outage{}, slow: map[string]time.Duration{}}
 	for _, id := range []string{Acme, Globex} {
 		key, err := newSigningKey("k1")
 		if err != nil {
@@ -72,6 +73,10 @@ func newOutside() (*outsideServices, error) {
 func (o *outsideServices) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if outage := o.meet(r); outage != nil {
 		outage.handle(w, r, o.serve)
+		return
+	}
+	if d := o.slowness(r); d > 0 {
+		(&outage{delay: d}).handle(w, r, o.serve)
 		return
 	}
 	o.serve(w, r)

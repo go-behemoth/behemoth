@@ -42,6 +42,13 @@ func TestDesk(t *testing.T) {
 	do("/service/fail?name=mail", 409, "status: ")
 	do("/restore", 200, "done")
 	l.Client().SignUp(l.NewUser()).MustBeDone()
+	do("/replica/freeze?n=1", 200, "done")
+	do("/restore", 200, "done")
+	do("/replica/kill?n=1", 200, "done")
+	do("/replica/kill?n=1", 409, "was killed already")
+	do("/replica/restart?n=1", 200, "done")
+	do("/restore", 200, "done")
+	l.Client().SignUp(l.NewUser()).MustBeDone()
 	assert.False(t, t.Skipped())
 
 	l.Client().Mail(u, MailVerification) // it has arrived
