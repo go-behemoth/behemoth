@@ -246,6 +246,7 @@ Tags are never moved or deleted after they are pushed.
 
 - A migration that renames a column renames the existing column to the declared one. It had the two names the wrong way round, so it failed when it was applied.
 - A migration that changes an index or a foreign key together with its columns runs in an order that works: it drops the index or the key before its columns change, and adds it after them.
+- The error for a column whose type Behemoth can't map lists each column on a line of its own. It printed `\n` as text, on one long line.
 - On MySQL and SQL Server, a purge no longer fails when it deadlocks with a purge in another process. `Store.Purge` and the purges of one table run a delete that lost a deadlock again, up to three times.
 - On MySQL and SQL Server, a request that deadlocks with a purge no longer fails when it counts against a rate limit, asks for a new one-time code, or reserves a value. The store runs the statement that lost again. Inside `Store.Transaction`, these operations and the purges still return the error.
 - The GORM and bun adapters report a missing table as `undefined_table` (`errs.IsUndefinedTable`), as the other SQL adapters do. They reported it as a plain database error.
