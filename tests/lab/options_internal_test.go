@@ -52,10 +52,20 @@ func TestNeeds(t *testing.T) {
 	both[0].replicas, both[1].replicas = 3, 3
 	assert.Equal(t, 3, meeting([]Need{NeedsReplicas(2)}, both)[0].replicas, "more than it needs")
 	assert.Equal(t, kvNone, both[0].kv, "the flags' own combinations stay as they were")
+
+	manager, files := both[0], both[0]
+	manager.secrets, files.secrets = secretsManager, secretsFiles
+	sources := []combination{manager, files}
+	assert.Len(t, meeting(nil, sources), 1, "the secrets don't change")
+	assert.Len(t, meeting([]Need{NeedsSecretManager}, sources), 1)
+	met = meeting([]Need{RotatesSecrets}, sources)
+	require.Len(t, met, 2)
+	assert.Equal(t, "sql/sqlite,gin,none,replicas=3", met[0].name())
+	assert.Equal(t, "sql/sqlite,gin,none,replicas=3,files", met[1].name())
 }
 
 func TestOptions(t *testing.T) {
-	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV", "BEHEMOTH_LAB_IN", "BEHEMOTH_LAB_GATEWAY", variableReplicas} {
+	for _, name := range []string{"BEHEMOTH_LAB_DB", "BEHEMOTH_LAB_ROUTER", "BEHEMOTH_LAB_KV", "BEHEMOTH_LAB_IN", "BEHEMOTH_LAB_GATEWAY", "BEHEMOTH_LAB_SECRETS", variableReplicas} {
 		t.Setenv(name, "") // a run may have them set
 	}
 	names, err := choose(t)
@@ -109,8 +119,8 @@ func TestOptions(t *testing.T) {
 }
 
 // The nightly workflow names every database and every gateway, since a matrix
-// can't ask for them.
-func TestNightlyRunHasEveryDatabaseAndGateway(t *testing.T) {
+// can't ask for them. It has the lab read the master secrets from each source.
+func TestNightlyRunHasEveryComponent(t *testing.T) {
 	workflow, err := os.ReadFile("../../.github/workflows/scenarios.yml")
 	require.NoError(t, err)
 	for _, database := range testutils.Databases() {
@@ -119,4 +129,5 @@ func TestNightlyRunHasEveryDatabaseAndGateway(t *testing.T) {
 	for _, gateway := range gateways() {
 		assert.Contains(t, string(workflow), "\n          gateway: "+gateway.name+"\n")
 	}
+	assert.Contains(t, string(workflow), " -secrets all")
 }

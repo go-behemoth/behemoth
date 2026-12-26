@@ -50,6 +50,14 @@ func (l *Lab) ResetTwoFactor(u *User) error {
 	return err
 }
 
+// RetireVersion moves the sealed values off a version of the master secret, and
+// retires it. It returns an error, and retires nothing, while sessions, links, codes,
+// or hashes made under the version are left.
+func (l *Lab) RetireVersion(version int) error {
+	_, err := l.operate(controlRetireVersion, controlRequest{Version: version})
+	return err
+}
+
 // AccessToken returns an access token of u at a provider, as the application
 // gets one to call the provider's API. It checks that the provider knows it.
 func (l *Lab) AccessToken(u *User, provider string, who Identity) (string, error) {

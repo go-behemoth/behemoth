@@ -61,11 +61,30 @@ func (r *Replica) thaw() error {
 // take the requests meanwhile. With one replica, nothing does.
 func (l *Lab) Restart(n int) {
 	l.Helper()
+	if err := l.restart(n); err != nil {
+		l.Fatal(err)
+	}
+}
+
+// RestartFails is Restart for a replica that can't start, such as while the secret
+// manager is gone. It returns the reason, and ends the test when the replica starts.
+// The replica stays away until Restart.
+func (l *Lab) RestartFails(n int) error {
+	l.Helper()
+	err := l.restart(n)
+	if err == nil {
+		l.Fatalf("replica %d started, and should not have", n)
+	}
+	return err
+}
+
+func (l *Lab) restart(n int) error {
+	l.Helper()
 	replica := l.programOf(n)
 	if replica.frozen.Load() {
 		l.Fatalf("lab: %s is frozen: call Restore before Restart", replica.name)
 	}
-	cfg, wait := l.cfg, lastRequests
+	cfg, wait := l.settingsOf(n), lastRequests
 	if l.gateway != nil {
 		// The gateway knows the replica by its address.
 		cfg.Listen, wait = replica.now.Load().address, gatewayNotices
@@ -85,7 +104,7 @@ func (l *Lab) Restart(n int) {
 	}
 	p, err := startProgram(l.TB, replica.name, cfg, l.place, replica.lines, l.timeline.note)
 	if err != nil {
-		l.Fatal(err)
+		return err
 	}
 	replica.now.Store(p)
 	if l.sql && l.broken() {
@@ -97,6 +116,7 @@ func (l *Lab) Restart(n int) {
 		time.Sleep(wait)
 	}
 	replica.away.Store(false)
+	return nil
 }
 
 // programOf returns replica n, whose program the lab is about to kill, freeze, or

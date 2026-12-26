@@ -116,7 +116,7 @@ A new database, router, storage, or gateway is one entry in a table of the lab. 
 | Mail and SMS | nothing: a fake receiver | slow, hanging, refused, an error status, an answer that is lost |
 | OAuth provider | nothing: a fake provider | the same, for all of it or for one path such as `/token`; changed signing keys; a refresh token used twice |
 | Webhooks | nothing: a fake receiver | the same, the same event twice, an outage longer than the retries |
-| Secrets | files, the environment, or a fake secret manager | rotated under traffic, an unreadable file, a manager that is slow, gone, or behind |
+| Secrets | files, or a fake secret manager | rotated under traffic, removed too early, a manager that is gone, fails, or is behind |
 | Gateway | none, nginx, Traefik, or HAProxy | a forged client address, a replica that dies behind it |
 | HTTP | the five router adapters | a client that disconnects, a burst, the same request twice at once |
 | Replica | process or container, their number, memory and processor limits | killed during a request, frozen, restarted, stopped under load, out of memory |
@@ -323,11 +323,14 @@ An application can connect a secret manager today, such as Vault or a cloud's. T
 
 A KMS that never hands out its key can't be connected yet. `crypto.ExternalKeySet` leaves room for one that signs the external JWTs, but `Boot` always derives those keys from the master secret. [ADR-0002](../decisions/0002-deriving-external-jwt-keys.md) lists the steps to change that, and one is a new setting in `BootConfig`. The lab gets a fake KMS when that is built.
 
-The lab has a fake secret manager, which can be slow, gone, refusing, or behind on demand. With it, scenarios cover these cases:
+The lab has a fake secret manager, which can be slow, gone, refusing, or behind on demand. It also writes the secrets to files, and changes them as Kubernetes does, by moving a symbolic link. `-secrets` chooses between the two. The scenarios cover these cases:
 
-- A rotation reaches one replica before the other. Values that the first one sealed or signed must open on the second.
+- Each step of a rotation reaches one replica before the other. What one replica signs, hashes, or seals must work on the other.
+- A replica lacks the version that the others use. It refuses what they make, and accepts it once it has the version.
+- A version is taken out of use after a rotation. Everyone still gets in when the replicas run without it.
 - The manager is gone when a replica starts, and when it looks for a new version.
-- The files change as Kubernetes changes them, by moving a symbolic link.
+
+A master secret that comes from the environment can't change while a replica runs. The unit tests of `secretsource` cover that source, and files that can't be read.
 
 A real Vault, or a cloud's emulator, would test client code that isn't in Behemoth. It becomes useful when Behemoth ships such a client.
 
@@ -491,7 +494,7 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 | 7b | `-gateway`, with nginx, Traefik, and HAProxy. Scenario 15. | Done |
 | 7c | Scenario 16, and a nightly job for each gateway on PostgreSQL. | Done |
 | 8a | Killing, freezing, and restarting replicas. Scenarios 19 to 21. | Done |
-| 8b | The fake secret manager. Scenarios 17 and 18. | Not started |
+| 8b | The fake secret manager, rotations, and files that change. Scenarios 17 and 18. | Done |
 | 8c | Migrations that are killed or run twice at once. Scenarios 22 and 23. | Not started |
 | 9 | `-target`, run in CI against the `kind` example. | Not started |
 
@@ -508,6 +511,8 @@ The work is done in this order. Each step ends with its tests and its docs, and 
 - Step 7c first had two mistakes in the lab, which showed only with replicas in containers behind Traefik. The recovery check asked the replica that was gone, and Traefik waited 30 seconds for its address. The port of a process that was killed refuses a connection at once, and that hid both. Run a scenario that kills a replica with `-in container` too.
 - Step 8a found no bug in Behemoth (2026-12-26). To check the scenarios, six things in Behemoth were broken one at a time, and each one made a scenario fail in every run. In scenario 19, a sign-out was answered before it was stored, and an event was removed before it was sent. In scenario 21, a stop dropped the queued mail, didn't wait for the mail being sent, or kept its claims on events. In scenario 20, the session cache took an older copy of a session. That one shows only on a database server, because SQLite's delay comes before a read.
 - Four of the six went unnoticed at first, or in most runs. The lab's receivers answer within 2 ms, so a replica that stopped or died had no mail and no event in progress. The receivers in scenarios 19 and 21 are slow for that reason.
+- Step 8b found no bug in Behemoth (2026-12-26). Eleven bugs were put into Behemoth one at a time, such as a key manager that drops the old versions, a key set that publishes only the current key, a watch that ends at the first failed load, and a reseal that skips the two-factor plugin. With both sources, a scenario failed for each.
+- Scenario 17 is three tests: a rotation, a replica that lacks the current version, and a version that is retired.
 - Scenario 19 is two tests. The one with events takes more than a minute, because a claim on an event lasts that long. It is skipped with the default flags.
 
 ## Related entries

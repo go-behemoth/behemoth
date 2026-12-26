@@ -120,6 +120,9 @@ func commandOf(name string, c combination, seed uint64) string {
 	}
 	command += fmt.Sprintf(" %s -run '^%s$' -count 1 -artifacts -db %s -router %s -kv %s -replicas %d -in %s -gateway %s -seed %d",
 		packagePath(), test, c.database.Name, c.router.name, c.kv, c.replicas, c.in, c.gateway, seed)
+	if c.rotates {
+		command += " -secrets " + c.secrets
+	}
 	return command
 }
 

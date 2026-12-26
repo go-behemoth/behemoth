@@ -104,7 +104,7 @@ jobs:
       run: |
         go test ${{ matrix.flags }} -count=1 -timeout 40m -artifacts -outputdir "$RUNNER_TEMP" ./lab \
           -db ${{ matrix.database }} -router ${{ matrix.router || 'nethttp' }} -kv redis -replicas 2 -in container \
-          -gateway ${{ matrix.gateway || 'none' }}
+          -gateway ${{ matrix.gateway || 'none' }} -secrets all
 
     - name: Upload the timelines and the logs
       if: failure()

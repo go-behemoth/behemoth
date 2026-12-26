@@ -40,8 +40,10 @@
 //
 // Keep starts a system and leaves it running, to try things by hand.
 //
-// docs/internal/plans/scenario_tests.md has the plan. A secret manager that fails
-// is not built yet.
+// Secrets rotates the master secret.
+//
+// docs/internal/plans/scenario_tests.md has the plan. Migrations that are killed
+// are not built yet, and neither are runs against a deployment.
 package lab
 
 import (
@@ -129,6 +131,7 @@ type running struct {
 	redisServer string // the address of Redis itself
 	place       place  // where the replicas are
 	cfg         systemConfig
+	secrets     *secretKeeper // the master secrets, or nil when they never change
 
 	faultMu sync.Mutex
 	windows []window // when something was broken; the last one has no end until Restore
@@ -371,6 +374,9 @@ func (l *Lab) start(components combination) {
 	}
 	l.database, l.name, l.sql, l.dsn = proxy, components.database.Name, components.database.IsSQL(), dsn
 	cfg := newConfig(components, dsn)
+	if components.rotates {
+		l.startSecrets(components, &cfg)
+	}
 	cfg.Outside, cfg.Redis, cfg.Proxies = l.serve(l.outside), redis, l.host+"/32"
 	if components.gateway != gatewayNone {
 		cfg.Proxies = at.subnet // the gateway gets its address when it starts, after the replicas
@@ -379,7 +385,7 @@ func (l *Lab) start(components combination) {
 	l.cfg = cfg
 	for n := range components.replicas {
 		name := fmt.Sprintf("replica %d", n+1)
-		replica, err := startReplica(l.TB, name, cfg, at, l.timeline.note)
+		replica, err := startReplica(l.TB, name, l.settingsOf(n+1), l.place, l.timeline.note)
 		if err != nil {
 			l.Fatal(err)
 		}
@@ -395,6 +401,31 @@ func (l *Lab) start(components combination) {
 		}
 		l.timeline.note("%s answers", g.name)
 	}
+}
+
+// startSecrets moves the first master secret from cfg to where the replicas read
+// it. Call it before the fake services get requests.
+func (l *Lab) startSecrets(components combination, cfg *systemConfig) {
+	l.Helper()
+	if components.secrets == secretsFiles {
+		l.place.secrets = l.TempDir()
+	}
+	var err error
+	first := masterSecrets{Secrets: cfg.Secrets, Current: cfg.Current}
+	if l.secrets, err = newSecretKeeper(first, components.replicas, l.place.secrets); err != nil {
+		l.Fatal(err)
+	}
+	l.outside.secrets = l.secrets
+	cfg.Secrets, cfg.Current = nil, 0
+}
+
+// settingsOf returns the settings of replica n.
+func (l *Lab) settingsOf(n int) systemConfig {
+	cfg := l.cfg
+	if l.secrets != nil {
+		cfg.Source = l.secrets.at(n)
+	}
+	return cfg
 }
 
 // startOutside creates the fakes of the services around Behemoth.

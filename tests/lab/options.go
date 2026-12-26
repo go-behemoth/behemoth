@@ -26,6 +26,7 @@ type combination struct {
 	in       string // where a replica runs
 	limits   limits // of its container
 	gateway  string // in front of the replicas
+	secrets  string // where the replicas read the master secrets, when rotates is set
 
 	sessions    time.Duration // how long a session lasts, or 0 for Behemoth's default
 	connections int           // the most connections of a replica to a SQL database, or 0 for the lab's default
@@ -33,6 +34,7 @@ type combination struct {
 	calls       time.Duration // the limit of a call to another service, or 0 for Behemoth's default
 	events      bool          // whether a Bubble sends events
 	noEvents    bool          // whether Run sends no events
+	rotates     bool          // whether the master secrets can change
 }
 
 // name is the name of the subtest that runs on c.
@@ -46,6 +48,9 @@ func (c combination) name() string {
 	}
 	if c.in == inContainer {
 		name += "," + c.in
+	}
+	if c.rotates && c.secrets == secretsFiles {
+		name += "," + c.secrets
 	}
 	return name
 }
@@ -82,10 +87,10 @@ type choice struct {
 
 // options are the flags of the lab.
 type options struct {
-	database, router, kv, in, gateway choice
-	replicas                          *string
-	seed                              *uint64
-	keep                              *bool
+	database, router, kv, in, gateway, secrets choice
+	replicas                                   *string
+	seed                                       *uint64
+	keep                                       *bool
 }
 
 // choices are what the flags say.
@@ -105,6 +110,7 @@ func newOptions() *options {
 		kv:       choice{flag: "kv", variable: "BEHEMOTH_LAB_KV", usage: "the key-value storage", fallback: kvNone, values: []string{kvNone, kvRedis}},
 		in:       choice{flag: "in", variable: "BEHEMOTH_LAB_IN", usage: "where a replica runs", fallback: inProcess, values: []string{inProcess, inContainer}},
 		gateway:  choice{flag: "gateway", variable: "BEHEMOTH_LAB_GATEWAY", usage: "the gateway in front of the replicas", fallback: gatewayNone, values: []string{gatewayNone}},
+		secrets:  choice{flag: "secrets", variable: "BEHEMOTH_LAB_SECRETS", usage: "where a replica reads the master secrets, in a scenario that rotates them", fallback: secretsManager, values: []string{secretsManager, secretsFiles}},
 	}
 	for _, database := range testutils.Databases() {
 		o.database.values = append(o.database.values, database.Name)
@@ -122,7 +128,7 @@ func newOptions() *options {
 // from its variable, for a run of several packages: go test passes a flag to
 // all of them, and the others don't know it.
 func (o *options) register(flags *flag.FlagSet) {
-	for _, c := range []*choice{&o.database, &o.router, &o.kv, &o.in, &o.gateway} {
+	for _, c := range []*choice{&o.database, &o.router, &o.kv, &o.in, &o.gateway, &o.secrets} {
 		value := c.fallback
 		if set := os.Getenv(c.variable); set != "" {
 			value = set
@@ -188,6 +194,10 @@ func (o *options) combinations() ([]combination, error) {
 	if !slices.Equal(inFront, []string{gatewayNone}) && runtime.GOOS != "linux" {
 		return nil, fmt.Errorf("-gateway needs Linux: the gateway's container reaches the replicas at this machine's address")
 	}
+	sources, err := o.secrets.chosen()
+	if err != nil {
+		return nil, err
+	}
 	replicas, err := strconv.Atoi(*o.replicas)
 	if err != nil || replicas < 1 {
 		return nil, fmt.Errorf("-replicas is %q: it takes a number from 1", *o.replicas)
@@ -200,9 +210,11 @@ func (o *options) combinations() ([]combination, error) {
 			for _, kv := range kvs {
 				for _, in := range places {
 					for _, gateway := range inFront {
-						found = append(found, combination{
-							database: database, router: router, kv: kv, replicas: replicas, in: in, limits: defaultLimits(), gateway: gateway,
-						})
+						for _, source := range sources {
+							found = append(found, combination{
+								database: database, router: router, kv: kv, replicas: replicas, in: in, limits: defaultLimits(), gateway: gateway, secrets: source,
+							})
+						}
 					}
 				}
 			}

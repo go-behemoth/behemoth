@@ -49,6 +49,7 @@ type place struct {
 	image   string // of the replicas' containers, or empty for processes
 	limits  limits
 	folder  string // the folder of a SQLite database, or empty
+	secrets string // the folder of the master secrets, or empty
 }
 
 // host returns the address where the replicas reach the lab: the proxies and the
@@ -159,6 +160,9 @@ func (p place) command(name, listen string) (*exec.Cmd, error) {
 	}
 	if host, _, err := net.SplitHostPort(listen); err == nil {
 		args = append(args, "--ip", host)
+	}
+	if p.secrets != "" {
+		args = append(args, "--volume", p.secrets+":"+p.secrets+":ro")
 	}
 	if p.limits.cpus > 0 {
 		args = append(args, "--cpus", strconv.Itoa(p.limits.cpus))

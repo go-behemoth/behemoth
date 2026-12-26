@@ -160,7 +160,7 @@ To cover a new flow, add it to `faultFlows`: a function that prepares the applic
 
 ## Scenario tests
 
-A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and one or more replicas. A replica is a program with Behemoth and every plugin, behind the chosen router. It runs as a process, or in a container with a memory limit. The lab also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, and two OAuth providers. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
+A scenario in `tests/lab` is written once and runs on any combination of storage adapter, database, router, and Redis. The lab starts the database and one or more replicas. A replica is a program with Behemoth and every plugin, behind the chosen router. It runs as a process, or in a container with a memory limit. The lab also runs fakes of the services around Behemoth: a receiver of mail and text messages, a receiver of webhooks, two OAuth providers, and a secret manager. [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the design, and the steps that are still to come.
 
 ### Run a scenario
 
@@ -181,10 +181,11 @@ go test ./lab -run Flows -db all -timeout 30m                      # one databas
 | `-replicas` | `BEHEMOTH_LAB_REPLICAS` | a number | `1` |
 | `-in` | `BEHEMOTH_LAB_IN` | `process`, `container` | `process` |
 | `-gateway` | `BEHEMOTH_LAB_GATEWAY` | `none`, `nginx`, `traefik`, `haproxy` | `none` |
+| `-secrets` | `BEHEMOTH_LAB_SECRETS` | `manager`, `files`: see [Rotate the master secret](#rotate-the-master-secret) | `manager` |
 | `-seed` | | a number, which sets the order of random choices such as `users.Any()` | a new one in each run |
 | `-keep` | | see [Try things by hand](#try-things-by-hand) | off |
 
-`-db`, `-router`, `-kv`, `-in`, and `-gateway` take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
+`-db`, `-router`, `-kv`, `-in`, `-gateway`, and `-secrets` take one value, several with commas between them, or `all`. Give the package before the flags. In a run of several packages, use the variables, because the other packages don't know the flags.
 
 ### Write a scenario
 
@@ -303,6 +304,7 @@ The last arguments of `lab.Run` are what the scenario needs. They win over the f
 - `lab.MaxConnections(n)`: at most n connections from each replica to a SQL database, where the default is 20.
 - `lab.CallsLast(d)`: a call to an OAuth provider ends after `d`, where the default is 10 seconds.
 - `lab.NeedsMemoryLimit(n)`: replicas in containers with n MiB of memory each, and every processor of the machine.
+- `lab.RotatesSecrets`: master secrets that the scenario can change, as in [Rotate the master secret](#rotate-the-master-secret).
 - `lab.WithoutEvents`: the webhooks plugin sends no events, and the checks at the end expect none.
 - `lab.DefaultHashCost`: password hashing at its default cost, where the lab otherwise uses the lowest. The lab then accepts `503` with `server_busy`, which Behemoth answers when too many hashes wait.
 
@@ -386,6 +388,40 @@ func TestSignInsWhileAReplicaIsGone(t *testing.T) {
 - Cause a fault of the database before `Freeze`, because a frozen replica can't be told about it.
 
 `restarts_test.go` has the scenarios of this kind. Run one with `-in container` too. The address of a killed container gives no answer, so a gateway waits for its connection limit. The port of a killed process refuses a connection at once.
+
+### Rotate the master secret
+
+```go
+func TestSessionAfterARotation(t *testing.T) {
+	lab.Run(t, func(l *lab.Lab) {
+		c, u := l.SignedIn()
+		secrets := l.Secrets()
+		version := secrets.Add()
+		secrets.Await()
+		secrets.Use(version)
+		secrets.Await()
+		c.MustBe(u)
+	}, lab.NeedsReplicas(2), lab.RotatesSecrets)
+}
+```
+
+With `lab.RotatesSecrets`, each replica reads the master secrets when it starts and ten times a second. `-secrets` names the source: a fake secret manager over HTTP, or files that change as Kubernetes changes a mounted Secret. In any other scenario, the master secret never changes, and `-secrets` does nothing.
+
+| Method of `l.Secrets()` | What it does |
+| --- | --- |
+| `Add()` | adds a version, and returns its number. The current version stays |
+| `Use(version)` | makes a version the current one |
+| `Remove(version)` | removes a version, and returns a function that puts it back. A replica keeps the version until it restarts |
+| `HoldBack(n)` | keeps later changes from replica n |
+| `CatchUp()` | gives every replica the newest state. `l.Restore()` does this too |
+| `Await()` | waits until each replica holds what it was given |
+
+- A rotation is no fault, so every request has to work. The exception is `Use` with a version that `HoldBack` has kept from a replica. That replica answers `401` or `500` to what the others made, until `Restore`.
+- `l.RetireVersion(version)` runs `Reseal`, and then `RetireVersion` without `Drop`.
+- `l.SecretManager()` is the fake secret manager, with the methods of the other outside services. A scenario that uses it passes `lab.NeedsSecretManager`, and then ignores `-secrets`. `l.SecretManager().At("/2")` limits a fault to the requests of replica 2.
+- `l.RestartFails(n)` restarts replica n, expects that it can't start, and returns the reason.
+
+`secrets_test.go` has the scenarios of this kind.
 
 ### Send a request twice
 
@@ -487,6 +523,7 @@ It prints the address of each replica and the connection string of the database.
 - sign a user up
 - read the messages that Behemoth sent, and the log of a replica
 - cause each fault, and end it
+- rotate the master secret
 
 The lab doesn't know what you did, so it runs no checks at the end.
 
@@ -520,6 +557,6 @@ A contract test finds a change only in what it asserts. For a library that secur
 
 ## Deferred
 
-- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: key management, migrations that are killed or run twice at once, and a deployment that runs already.
+- **Scenario tests.** [`../plans/scenario_tests.md`](../plans/scenario_tests.md) has the steps of [`tests/lab`](#scenario-tests) that are not built: migrations that are killed or run twice at once, and a deployment that runs already.
 - **The storage suites as an importable package.** `Deferred:` until the extension guide for storage adapters, which defines the contract the suites test. `tests/storage/database_suite.go` and `kv_storage_suite.go` would move to a package such as `storage/storagetest`, so that a third-party adapter runs them in its own tests.
 - **The race detector in `go.yml`.** CI runs with `-race` only in one job of the [nightly scenarios](#the-nightly-scenarios). `GOFLAGS=-race` passes it to `coverage.sh test`.

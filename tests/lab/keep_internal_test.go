@@ -15,6 +15,7 @@ func TestDesk(t *testing.T) {
 	l := &Lab{TB: t, t: t, running: newRunning()}
 	components := chosen.combinations[0]
 	components.kv, components.replicas = kvNone, 1
+	NeedsSecretManager(&components)
 	l.start(components)
 	desk := l.desk()
 	ask := func(method, path string) (int, string) {
@@ -49,6 +50,14 @@ func TestDesk(t *testing.T) {
 	do("/replica/restart?n=1", 200, "done")
 	do("/restore", 200, "done")
 	l.Client().SignUp(l.NewUser()).MustBeDone()
+	do("/service/hang?name=secrets", 200, "done")
+	l.SecretManager().Await(1)
+	do("/restore", 200, "done")
+	do("/secrets/add", 200, "done")
+	do("/secrets/use?version=2", 200, "done")
+	do("/secrets/use?version=9", 409, "there is no version 9")
+	c, _ := l.SignedIn()
+	assert.NotEmpty(t, c.SessionToken().MustBeDone().Body["token"])
 	assert.False(t, t.Skipped())
 
 	l.Client().Mail(u, MailVerification) // it has arrived
