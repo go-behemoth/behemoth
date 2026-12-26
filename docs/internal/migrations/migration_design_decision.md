@@ -59,7 +59,7 @@ These two are the entry points for an application or the command line. They foll
 
 `Backend` is one database's side of a run in one value. A dialect module returns it from one constructor (`postgres.MigrationBackend(db, resolver)`), so the caller no longer passes the same driver three times and builds the runner itself. `core` still imports no database: the fields are its own interfaces.
 
-Both build what the paths share and the caller used to wire by hand: the `FilePresenter` on `DraftPath(cfg)` (`draft.json` inside `FolderPath`), the `DefaultMigrationGenerator` and, for `PathManaged`, the `MigrationRunner`. One presenter serves both the baseline and the generation after it, as `MigrationDeps` requires.
+Both build what the paths share and the caller used to wire by hand: the `FilePresenter` on `DraftPath(cfg)` (`draft.json` inside `FolderPath`), the `DefaultMigrationGenerator` and, for `PathManaged`, the `MigrationRunner`. The presenter serves planning only, because a baseline asks no questions.
 
 `[Convention]` Both return a configuration error, before they create the folder or read the database, when `Declared.Schemas` or `Backend.Introspector` is nil, when `PathManaged` lacks `Driver` or `DB`, or when the path is unknown.
 
@@ -828,7 +828,7 @@ The workflow depends on the context:
 - **Interactive context** (local developer machine) → each unresolved candidate is presented for explicit accept/reject; rejecting a proposed `OpRenameColumn` decomposes it back into independent `OpAddColumn` (auto) + `OpDropColumn` (now itself requiring its own separate confirmation).
 - **Non-interactive context** (CI) → `[Convention, important]` Plan fails closed. Any unresolved "Requires Confirmation" candidate blocks the run entirely with an explicit listing: there is no default answer, ever, for a destructive or ambiguous candidate in an unattended context.
 - **Multiple ambiguous rename candidates for one column** (Introspection's multi-candidate case) → surfaced as a named group in the same review mechanism; resolution requires the developer to manually pick a pairing or accept the fallback independent add/drop for all involved columns. `[Implementation Detail]`
-- Output of a resolved review session is a human-editable **draft**: the same mechanism regardless of Path, and the same mechanism used later for Baseline's own review step. It is never an immediately-finalized artifact. `[Convention]`
+- Output of a resolved review session is a human-editable **draft**: the same mechanism regardless of Path. It is never an immediately-finalized artifact. `[Convention]`
 
 
 ## Resolution stage
@@ -1053,18 +1053,9 @@ Step 1 does the following:
 
 `[Convention]` `trackExtraColumns` is always passed as `true` in this call. This differs from Path II's standing introspection call, which passes `false`.( *see the Path I/II Divergence Rule below for why the same function takes different arguments in each context*.)
 
-### Step 3: human review (deprecated)
-**Obsolete:** this step no longer applies, because Behemoth takes the existing table as it is. Behemoth does no type guessing. Only the database driver resolves types. The user can edit the generated migration. 
+### Step 3: types that can't be mapped
 
-This is a mandatory stage with no bypass, `[Convention, important]`, split into two calls mirroring the ordinary Resolution stage's shape:
-
-- **`BuildBaselineIssues(report)`** - the Issue Organizer half. Walks the `IntrospectionReport` and produces `(provisional map[string]TableSchema, issues []BaselineIssue, error)`. Unlike the ordinary Planning stage, this only concerns itself with **type reverse-mapping ambiguity**: a baseline has no "missing declared column" or "extra column" divergence to resolve, because there is no prior canonical record yet to diverge from. Those divergences are deliberately deferred to Step 5's first ordinary `generate` call, run immediately after baseline completes.
-- `ResolveBaselineIssues(ctx, provisional, issues, presenter, interactive)`: drives every `BaselineIssue` to a decided canonical `Column`, using the same `ResolutionPresenter` interface (and therefore the same `FilePresenter` draft file) as ordinary Resolution. Output is `*ResolvedBaseline`, a type that, like `ResolvedOperationSet`, cannot represent an unresolved decision.
-- **Non-interactive/CI baselining is refused entirely.** `[Convention, important]` No default answer exists for a guessed type: a wrong baseline poisons every migration generated on top of it, so unlike Path II's ordinary Resolution (which merely fails closed on unresolved issues), baseline additionally refuses to even _attempt_ a non-interactive run when any ambiguity exists.
-
-`[Limitation, important]` `ResolveBaselineIssues` currently reuses `ResolutionPresenter`/`FilePresenter` by wrapping each `BaselineIssue` into a `PlanIssue` shell purely to reuse the existing draft wire format (label list + chosen index). `PlanIssue.Options[].Operations` is left empty in this path and is never read: the presenter only ever serializes `Label` strings and reads back a selected index, so this works today, but it is a **borrowed shape, not a shared type**. If the draft file format is ever extended to carry richer per-option data (for example supporting the deferred "override with a specified type" option below), this adapter will need to be revisited: it currently has no way to carry a `BaselineFieldOption`'s eventual free-text override through the same channel.
-
-`[Deferred]` "Override with a specified type" is documented as a desired option for a type-ambiguity `BaselineIssue` but is not implemented: the current option-index-only draft format has no field for free-text input. Only "Accept guessed type" is currently offered as a real choice.
+A baseline asks no questions. Only the driver maps the types of the live columns, and Behemoth guesses none. If a column's type has no mapping, `RejectAmbiguousTypes` stops the run before a file is written, and the error names the column. *Branch: type reverse-mapping ambiguity* says what to do then.
 
 ### Step 4: recording
 
@@ -1076,7 +1067,7 @@ This is a mandatory stage with no bypass, `[Convention, important]`, split into 
 
 `[Convention]` `OpCreateTable.NewTable.ForeignKeys` is always empty here to prevent table-foreign-key cycles. `NewTable.Indexes` is empty too, so the snapshot built from the operations lists each index once.
 
-Before the migration is applied, the user can review and edit the file. Then `deps.Runner.Apply(ctx, []Migration{baselineMigration})` is called with this single migration. Because `IsBaseline` is `true`, the Runner's `applyOne` routes it to `driver.RecordBaseline` instead of `driver.ApplyMigration`. See Execution Semantics below for exactly what this means and does not mean.
+The user reviews the file before it is recorded. An edited file is refused, because `RunManagedApply` builds the baseline again from the live database and compares the operations. Then `deps.Runner.Apply(ctx, []Migration{baselineMigration})` is called with this single migration. Because `IsBaseline` is `true`, the Runner's `applyOne` routes it to `driver.RecordBaseline` instead of `driver.ApplyMigration`. See Execution Semantics below for exactly what this means and does not mean.
 
 
 ### Step 5: ordinary flow takeover
@@ -1104,14 +1095,12 @@ Before the migration is applied, the user can review and edit the file. Then `de
 type MigrationDeps struct {
 	Introspector SchemaIntrospector
 	Runner       MigrationRunner
-	GenerateDeps GenerateDeps       // reused verbatim from RunGenerate; Presenter, Generator live here
-	Presenter    ResolutionPresenter // same underlying instance as GenerateDeps.Presenter; one draft file per run, not two
+	GenerateDeps GenerateDeps         // Presenter and Generator live here
+	Telemetry    *telemetry.Telemetry // optional; used for non-fatal warnings
 }
 ```
 
-`[Convention]` `Presenter` is duplicated as a field only to make the Baseline Phase's dependency explicit without reaching into `GenerateDeps`: it must always be the same concrete instance, and not a second, independently-configured presenter, or Steps 3 and 5 would write to two different draft files in one run.
-
-`Generate` and `Migrate` fill this struct from a `Backend` and satisfy the rule above by construction (see *Entry points*).
+`Generate` and `Migrate` fill this struct from a `Backend` (see *Entry points*).
 
 ### Helper: `snapshotAsRegistry`
 
