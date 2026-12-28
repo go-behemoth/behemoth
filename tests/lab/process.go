@@ -260,10 +260,16 @@ func (r *process) read(stdout io.Reader, awaited string, logged chan struct{}) {
 	if r.container == "" {
 		return
 	}
-	if full, err := docker("inspect", "--format", "{{.State.OOMKilled}}", r.container); err == nil && full == "true" {
-		r.how += fmt.Sprintf(", because it used more memory than its limit of %d MiB", r.memory)
-	} else if r.byLab.Load() && r.cmd.ProcessState.ExitCode() == killedCode {
+	overLimit := fmt.Sprintf("because it used more memory than its limit of %d MiB", r.memory)
+	full, err := docker("inspect", "--format", "{{.State.OOMKilled}}", r.container)
+	switch {
+	case err == nil && full == "true":
+		r.how += ", " + overLimit
+	case r.cmd.ProcessState.ExitCode() != killedCode:
+	case r.byLab.Load():
 		r.how = "was killed by the lab"
+	default:
+		r.how += ", probably " + overLimit
 	}
 	_, _ = docker("rm", "--force", r.container) // Ryuk removes it otherwise
 }

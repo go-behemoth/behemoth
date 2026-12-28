@@ -1,10 +1,12 @@
 package lab
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -28,12 +30,13 @@ func TestContainer(t *testing.T) {
 
 // The lab says that a replica ran out of memory. This one can't hold one hash.
 func TestContainerOutOfMemory(t *testing.T) {
+	mem := 40
 	l := &Lab{TB: t, t: t, running: newRunning()}
-	l.start(meeting([]Need{NeedsMemoryLimit(60), DefaultHashCost}, chosen.combinations[:1])[0])
+	l.start(meeting([]Need{NeedsMemoryLimit(mem), DefaultHashCost}, chosen.combinations[:1])[0])
 	l.TB = &complaints{TB: t} // hears about the answer that did not arrive
 	assert.True(t, l.On(1).Client().SignUp(l.NewUser()).Unknown())
-	l.replicas[0].kill()
-	assert.Contains(t, l.replicas[0].exited(), "because it used more memory than its limit of 60 MiB")
+	require.Eventually(t, func() bool { return l.replicas[0].exited() != "" }, dockerLimit, 10*time.Millisecond)
+	assert.Contains(t, l.replicas[0].exited(), fmt.Sprintf("because it used more memory than its limit of %d MiB", mem))
 }
 
 // The timeline holds what happened, in order, and the artifact folder has it

@@ -183,7 +183,7 @@ The lab builds no image. It mounts the running test binary into `gcr.io/distrole
 
 Containers need Docker Engine on the same Linux machine. The proxies and the fake services listen on the machine's address in the containers' network, and with Docker Desktop that address is inside its virtual machine. A firewall that keeps containers from the host's ports stops the replicas from starting.
 
-When a replica runs out of memory, the test's output says so: `replica 1 ended with exit status 137, because it used more memory than its limit of 280 MiB`.
+When a replica runs out of memory, the test's reports it saying: `replica 1 ended with exit status 137, because it used more memory than its limit of 280 MiB`. On a busy machine, Docker can lose the reporting event. If the exis status is 137, and the lab didn't kill the replica, the message then defaults to `probably because`. 
 
 ## Put a gateway in front
 
