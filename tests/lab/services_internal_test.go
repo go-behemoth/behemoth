@@ -34,7 +34,8 @@ func TestServiceFaults(t *testing.T) {
 		"in memory":        inMemory{outside},
 	} {
 		t.Run(name, func(t *testing.T) {
-			l := &Lab{TB: t, t: t, running: newRunning()}
+			// l := &Lab{TB: t, t: t, running: newRunning()}
+			l := newLab(t)
 			l.outside = outside
 			client := &http.Client{Transport: transport}
 			ask := func(path string, limit time.Duration) (status int, err error) {
@@ -115,7 +116,8 @@ func TestServiceFaultsInABubble(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		outside, err := newOutside()
 		require.NoError(t, err)
-		l := &Lab{TB: t, t: t, running: newRunning()}
+		// l := &Lab{TB: t, t: t, running: newRunning()}
+		l := newLab(t)
 		l.outside = outside
 		client := &http.Client{Transport: inMemory{outside}, Timeout: time.Hour}
 		l.Provider(Acme).Hang()

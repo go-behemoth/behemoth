@@ -102,7 +102,8 @@ func clientAddresses() func(n int64) string {
 // runOn runs a scenario on a deployment.
 func runOn(t *testing.T, d *deployment, scenario func(l *Lab), needs []Need) {
 	t.Helper()
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	l.target, l.addressOf = d, clientAddresses()
 	l.mayBusy = true // it hashes passwords at the full cost, and a load can need too many at once
 	l.Cleanup(func() { l.explain(combination{}, chosen.seed) })

@@ -15,7 +15,8 @@ import (
 // gateway, which would hide which replica answers.
 func started(t *testing.T) *Lab {
 	t.Helper()
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// 	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	components.replicas, components.gateway = 2, gatewayNone
 	l.start(components)
@@ -57,7 +58,8 @@ func TestKillAndRestart(t *testing.T) {
 
 // A replica keeps its settings when it starts again, such as sending no events.
 func TestRestartKeepsTheSettings(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	components.gateway = gatewayNone
 	WithoutEvents(&components)

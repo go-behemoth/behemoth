@@ -50,7 +50,8 @@ func Bubble(t *testing.T, scenario func(l *Lab), needs ...Need) {
 			}
 			dsn := startDatabase(t, components.database) // a container needs the real time
 			synctest.Test(t, func(t *testing.T) {
-				l := &Lab{TB: t, t: t, running: newRunning()}
+				// 	// l := &Lab{TB: t, t: t, running: newRunning()}
+				l := newLab(t)
 				l.Cleanup(func() { l.explain(components, chosen.seed) })
 				l.bubble = true
 				l.startInside(components, dsn)

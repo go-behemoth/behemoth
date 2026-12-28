@@ -15,7 +15,8 @@ import (
 // A replica in a container has its memory limit, no privileges, and no port that
 // other machines reach.
 func TestContainer(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	l.start(meeting([]Need{NeedsMemoryLimit(200)}, chosen.combinations[:1])[0])
 	l.Client().SignUp(l.NewUser()).MustBeDone()
 	replica := l.replicas[0]
@@ -31,7 +32,8 @@ func TestContainer(t *testing.T) {
 // The lab says that a replica ran out of memory. This one can't hold one hash.
 func TestContainerOutOfMemory(t *testing.T) {
 	mem := 40
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	l.start(meeting([]Need{NeedsMemoryLimit(mem), DefaultHashCost}, chosen.combinations[:1])[0])
 	l.TB = &complaints{TB: t} // hears about the answer that did not arrive
 	assert.True(t, l.On(1).Client().SignUp(l.NewUser()).Unknown())
@@ -42,7 +44,8 @@ func TestContainerOutOfMemory(t *testing.T) {
 // The timeline holds what happened, in order, and the artifact folder has it
 // next to the log of each replica.
 func TestArtifacts(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	components.replicas, components.gateway = 1, gatewayNone
 	l.start(components)
