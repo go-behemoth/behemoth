@@ -102,7 +102,7 @@ func (l *Lab) restart(n int) error {
 		}
 		l.timeline.note("%s stopped within %s", replica.name, time.Since(start).Round(time.Millisecond))
 	}
-	p, err := startProgram(l.TB, replica.name, cfg, l.place, replica.lines, l.timeline.note)
+	p, err := startProgram(l.TB, l.coverDir, replica.name, cfg, l.place, replica.lines, l.timeline.note)
 	if err != nil {
 		return err
 	}

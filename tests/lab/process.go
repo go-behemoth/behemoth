@@ -155,10 +155,10 @@ type process struct {
 
 // startReplica starts a replica at a place, and returns once it answers
 // requests. It passes the replica's start and end to note, for the timeline.
-func startReplica(t testing.TB, name string, cfg systemConfig, at place, note func(format string, args ...any)) (*Replica, error) {
+func startReplica(t testing.TB, coverDir, name string, cfg systemConfig, at place, note func(format string, args ...any)) (*Replica, error) {
 	t.Helper()
 	lines := &logLines{}
-	p, err := startProgram(t, name, cfg, at, lines, note)
+	p, err := startProgram(t, coverDir, name, cfg, at, lines, note)
 	if err != nil {
 		return nil, err
 	}
@@ -167,9 +167,9 @@ func startReplica(t testing.TB, name string, cfg systemConfig, at place, note fu
 
 // startProgram starts the program of the replica called name, which logs to
 // lines. It does the rest of startReplica.
-func startProgram(t testing.TB, name string, cfg systemConfig, at place, lines *logLines, note func(format string, args ...any)) (*program, error) {
+func startProgram(t testing.TB, coverDir, name string, cfg systemConfig, at place, lines *logLines, note func(format string, args ...any)) (*program, error) {
 	t.Helper()
-	r, serving, err := launch(t, name, cfg, at, lines, logServing, note)
+	r, serving, err := launch(t, coverDir, name, cfg, at, lines, logServing, note)
 	if err != nil {
 		return nil, err
 	}
@@ -192,7 +192,7 @@ func startProgram(t testing.TB, name string, cfg systemConfig, at place, lines *
 
 // launch starts a program, and doesn't wait for it. It closes the channel that it
 // returns when the program logs the message awaited.
-func launch(t testing.TB, name string, cfg systemConfig, at place, lines *logLines, awaited string, note func(format string, args ...any)) (*process, chan struct{}, error) {
+func launch(t testing.TB, coverDir, name string, cfg systemConfig, at place, lines *logLines, awaited string, note func(format string, args ...any)) (*process, chan struct{}, error) {
 	t.Helper()
 	config, err := json.Marshal(cfg)
 	if err != nil {
@@ -211,7 +211,7 @@ func launch(t testing.TB, name string, cfg systemConfig, at place, lines *logLin
 	r.cmd.Env = append(os.Environ(), replicaVariable+"="+string(config))
 	if testing.CoverMode() != "" {
 		// A binary built with -cover complains on standard error without it.
-		r.cmd.Env = append(r.cmd.Env, "GOCOVERDIR="+t.TempDir())
+		r.cmd.Env = append(r.cmd.Env, "GOCOVERDIR="+coverDir)
 	}
 	r.cmd.Stderr = &r.stderr
 	if r.stdin, err = r.cmd.StdinPipe(); err != nil {
