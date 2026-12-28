@@ -12,7 +12,8 @@ import (
 
 // The desk causes and ends faults for someone who tries things by hand.
 func TestDesk(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	components.kv, components.replicas = kvNone, 1
 	NeedsSecretManager(&components)
@@ -70,5 +71,6 @@ func TestDesk(t *testing.T) {
 	for _, fault := range faultsByHand() {
 		assert.Equal(t, l.redis != nil || fault.path[:7] != "/redis/", strings.Contains(l.instructions("http://desk"), "http://desk"+fault.path), fault.path)
 	}
+	t.Log(l.coverDir)
 	require.NoError(t, l.replicas[0].stop())
 }

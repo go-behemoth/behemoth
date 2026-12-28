@@ -42,7 +42,8 @@ func TestGatewaysPassTheClientOn(t *testing.T) {
 			components := combination{in: inProcess, gateway: g.name}
 			at, err := newPlace(t, components, "")
 			require.NoError(t, err)
-			l := &Lab{TB: t, t: t, running: newRunning()}
+			// l := &Lab{TB: t, t: t, running: newRunning()}
+			l := newLab(t)
 			l.host = at.host()
 			var addresses []string
 			var dying atomic.Bool

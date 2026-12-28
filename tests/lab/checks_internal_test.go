@@ -76,7 +76,8 @@ func ends(t *testing.T, l *Lab, do func()) string {
 // the end complain about.
 func broken(t *testing.T, change func(l *Lab)) string {
 	t.Helper()
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// 	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	l.start(chosen.combinations[0])
 	heard := &complaints{TB: t}
 	l.TB = heard
@@ -317,7 +318,8 @@ func TestLogChecks(t *testing.T) {
 
 // An error in the log is excused while something is broken, and only then.
 func TestErrorsDuringAFaultAreExcused(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// 	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	at := time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
 	l.windows = []window{{from: at, to: at.Add(time.Minute)}, {from: at.Add(time.Hour)}}
 	for after, want := range map[time.Duration]bool{-time.Second: false, 0: true, time.Second: true, 2 * time.Minute: false, 2 * time.Hour: true} {
@@ -351,7 +353,8 @@ func TestAFaultReplacesTheOneBefore(t *testing.T) {
 
 // Restore fails the test when the system doesn't work again.
 func TestRestoreFindsASystemThatStaysBroken(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	l.recoveryLimit = 50 * time.Millisecond
 	l.start(chosen.combinations[0])
 	l.breaks("the database is unreachable")
@@ -400,7 +403,8 @@ func TestMisuse(t *testing.T) {
 
 // A failure in a KnownIssue skips its part, and the scenario goes on.
 func TestKnownIssue(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	var ran []string
 	l.KnownIssue("M1", "an error", func(l *Lab) {
 		l.Errorf("one")
@@ -429,7 +433,8 @@ func TestTOTPCode(t *testing.T) {
 
 // A replica that died is reported when the lab stops it.
 func TestStopFindsAReplicaThatDied(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	l.start(chosen.combinations[0])
 	l.replicas[0].kill()
 	assert.ErrorContains(t, l.replicas[0].stop(), "replica 1 ")
@@ -444,7 +449,8 @@ func TestStartReplicaReportsAFailure(t *testing.T) {
 // The replicas take turns, and On chooses one of them. A gateway would send some
 // requests of the dead replica to the other one.
 func TestReplicas(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	components.replicas, components.gateway = 2, gatewayNone
 	l.start(components)
@@ -475,7 +481,8 @@ func TestReplicas(t *testing.T) {
 // The visits of a Load start on time, although none of the earlier ones has
 // ended. A visit that fails ends alone, and fails the test.
 func TestLoad(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	l.start(chosen.combinations[0])
 	heard := &complaints{TB: t}
 	l.TB = heard
@@ -508,7 +515,8 @@ func TestLoad(t *testing.T) {
 // An operation that ends a user's sessions can overlap a sign-in. The session
 // may then have ended or not, except after a deletion, which leaves none.
 func TestSessionsThatOverlapTheirEnd(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	c, u := l.Client(), l.NewUser()
 	u.created("1")
 	r := l.record

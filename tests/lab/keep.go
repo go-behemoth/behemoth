@@ -36,7 +36,8 @@ func Keep(t *testing.T) {
 	}
 	interrupted, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	RotatesSecrets(&components)
 	l.start(components)
@@ -190,7 +191,13 @@ func (l *Lab) try(do func(l *Lab) error) (err error) {
 			panic(ended)
 		}
 	}()
-	return do(&Lab{TB: attempt{l.TB}, t: l.t, running: l.running, only: l.only})
+	return do(&Lab{
+		TB:       attempt{l.TB},
+		t:        l.t,
+		running:  l.running,
+		only:     l.only,
+		coverDir: l.coverDir,
+	})
 }
 
 // refusal is the error of something that would have ended the test.

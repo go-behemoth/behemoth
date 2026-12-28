@@ -43,7 +43,8 @@ func TestMountedSecrets(t *testing.T) {
 // Await notices a replica that doesn't hold what it was given. Use with a version
 // that a replica lacks is a fault until Restore.
 func TestAwaitNoticesAReplicaThatIsBehind(t *testing.T) {
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	components.replicas, components.gateway = 2, gatewayNone
 	NeedsSecretManager(&components)

@@ -17,14 +17,16 @@ import (
 // returns a Lab for which it is a deployment.
 func deployed(t *testing.T) (system, l *Lab) {
 	t.Helper()
-	system = &Lab{TB: t, t: t, running: newRunning()}
+	// system = &Lab{TB: t, t: t, running: newRunning()}
+	system = newLab(t)
 	components := chosen.combinations[0]
 	components.gateway = gatewayNone
 	system.start(components)
 	d, err := newDeployment("http://"+system.replicas[0].now.Load().address, authURL)
 	require.NoError(t, err)
 	require.NoError(t, d.answers())
-	l = &Lab{TB: t, t: t, running: newRunning()}
+	// l = &Lab{TB: t, t: t, running: newRunning()}
+	l = newLab(t)
 	l.target, l.addressOf = d, clientAddresses()
 	return system, l
 }

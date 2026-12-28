@@ -13,7 +13,8 @@ import (
 // empty starts a system as StartsEmpty does, on the first combination of the flags.
 func empty(t *testing.T) *Lab {
 	t.Helper()
-	l := &Lab{TB: t, t: t, running: newRunning()}
+	// l := &Lab{TB: t, t: t, running: newRunning()}
+	l := newLab(t)
 	components := chosen.combinations[0]
 	StartsEmpty(&components)
 	l.start(components)
@@ -60,7 +61,8 @@ func TestDeadlockWithAMigration(t *testing.T) {
 	const lost = "SessionManager.Create: Error 1213 (40001): Deadlock found when trying to get lock"
 	failed := &Answer{Status: 500, Code: "database_error"}
 	for name, has := range map[string]bool{"sql/mysql": true, "bun/sqlserver": true, "sql/postgres": false, "sql/sqlite": false, "mongo": false} {
-		l := &Lab{TB: t, t: t, running: newRunning()}
+		// l := &Lab{TB: t, t: t, running: newRunning()}
+		l := newLab(t)
 		l.name = name
 		done := make(chan struct{})
 		l.alters(done)

@@ -106,6 +106,18 @@ type Lab struct {
 	coverDir string // coverage directory
 }
 
+// newLab returns a root Lab for t. Whatever starts replicas goes through it.
+func newLab(t *testing.T) *Lab {
+	t.Helper()
+	l := &Lab{
+		TB: t, t: t,
+		running: newRunning(),
+	}
+	// First, so that it is deleted after every replica has stopped.
+	l.coverDir = t.TempDir()
+	return l
+}
+
 // running is what the parts of one run share.
 type running struct {
 	replicas   []*Replica
@@ -235,7 +247,8 @@ func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 	}
 	for _, components := range meeting(needs, chosen.combinations) {
 		t.Run(components.name(), func(t *testing.T) {
-			l := &Lab{TB: t, t: t, running: newRunning()}
+			// 	// l := &Lab{TB: t, t: t, running: newRunning()}
+			l := newLab(t)
 			l.Cleanup(func() { l.explain(components, chosen.seed) })
 			l.coverDir = t.TempDir()
 			l.start(components)
