@@ -136,7 +136,7 @@ func (l *Lab) startMigration(hangAt int, hangFor time.Duration) *Migration {
 	cfg.Migrate, cfg.HangAt, cfg.HangFor = true, hangAt, hangFor
 	m := &Migration{l: l, name: fmt.Sprintf("migration %d", len(l.migrations)+1), lines: &logLines{}}
 	var err error
-	if m.process, m.waits, err = launch(l.TB, m.name, cfg, l.place, m.lines, logWaiting, l.timeline.note); err != nil {
+	if m.process, m.waits, err = launch(l.TB, l.coverDir, m.name, cfg, l.place, m.lines, logWaiting, l.timeline.note); err != nil {
 		l.Fatal(err)
 	}
 	l.alters(m.process.done)

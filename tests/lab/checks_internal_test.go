@@ -437,7 +437,7 @@ func TestStopFindsAReplicaThatDied(t *testing.T) {
 
 // A replica that can't start says why.
 func TestStartReplicaReportsAFailure(t *testing.T) {
-	_, err := startReplica(t, "replica 1", systemConfig{Database: "sql/sqlite", Router: "none"}, place{}, new(timeline).note)
+	_, err := startReplica(t, t.TempDir(), "replica 1", systemConfig{Database: "sql/sqlite", Router: "none"}, place{}, new(timeline).note)
 	assert.ErrorContains(t, err, `no router "none"`)
 }
 

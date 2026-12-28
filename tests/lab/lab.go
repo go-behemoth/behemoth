@@ -102,7 +102,8 @@ type Lab struct {
 	*running
 	only *Replica // takes the requests and the operations of this Lab, or nil when the replicas take turns
 
-	failover bool // see Failover
+	failover bool   // see Failover
+	coverDir string // coverage directory
 }
 
 // running is what the parts of one run share.
@@ -236,6 +237,7 @@ func Run(t *testing.T, scenario func(l *Lab), needs ...Need) {
 		t.Run(components.name(), func(t *testing.T) {
 			l := &Lab{TB: t, t: t, running: newRunning()}
 			l.Cleanup(func() { l.explain(components, chosen.seed) })
+			l.coverDir = t.TempDir()
 			l.start(components)
 			scenario(l)
 			l.finish()
@@ -428,7 +430,7 @@ func (l *Lab) start(components combination) {
 			l.add(newReplica(name, &logLines{}, nil))
 			continue
 		}
-		replica, err := startReplica(l.TB, name, l.settingsOf(n+1), l.place, l.timeline.note)
+		replica, err := startReplica(l.TB, l.coverDir, name, l.settingsOf(n+1), l.place, l.timeline.note)
 		if err != nil {
 			l.Fatal(err)
 		}
