@@ -15,7 +15,7 @@
 #
 # docs/api/service.md has the rest: the secrets, migrate, and serve.
 
-FROM --platform=$BUILDPLATFORM golang:1.26-bookworm AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-bookworm AS build
 WORKDIR /src
 
 # Module files first, so the downloads are cached across source edits.
